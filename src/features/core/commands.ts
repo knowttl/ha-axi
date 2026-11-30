@@ -5,14 +5,13 @@ import {
   type Profile,
   removeProfile,
   resolveToken,
-  type SecretRef,
   secretSource,
   selectProfile,
   setProfile,
 } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { configPath, type Host, writeLogPath } from "../../core/credentials/paths.ts";
-import type { FileKind, PrivateFiles, Protection } from "../../core/credentials/private-file.ts";
+import type { PrivateFiles } from "../../core/credentials/private-file.ts";
 import type { Redactor } from "../../core/credentials/redact.ts";
 import { grantIdSchema } from "../../core/registry/types.ts";
 
@@ -25,22 +24,24 @@ const INSECURE_HTTP_WARNING = "allowInsecureHttp is on: the token travels unencr
 const CONFIG = { config: { type: "string" } } as const;
 const SELECT = { ...CONFIG, profile: { type: "string" } } as const;
 
+export function refusedFlag(arg: string): AxiError {
+  const flag = arg.split("=")[0] ?? arg;
+  return SECRET_FLAG.test(flag)
+    ? new AxiError("INVALID_ARGUMENT", `${flag} is refused: secrets are never accepted as command-line arguments`, [
+        "Reference the token with `ha-axi profile set <name> --token-env <VAR>` or `--token-file <path>`",
+      ])
+    : new AxiError("INVALID_ARGUMENT", `Unknown flag ${flag}`, ["Run `ha-axi --help` to list commands"]);
+}
+
 function parse<T extends ParseArgsOptionsConfig>(args: readonly string[], options: T, positionals: number) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
     if (!arg.startsWith("-")) continue;
     const name = arg.startsWith("--") ? (arg.slice(2).split("=")[0] ?? "") : "";
     const option = Object.hasOwn(options, name) ? options[name] : undefined;
-    if (option === undefined) {
-      const flag = arg.split("=")[0] ?? arg;
-      if (SECRET_FLAG.test(flag)) {
-        throw new AxiError("INVALID_ARGUMENT", `${flag} is refused: secrets are never accepted as command-line arguments`, [
-          "Reference the token with `ha-axi profile set <name> --token-env <VAR>` or `--token-file <path>`",
-        ]);
-      }
-      throw new AxiError("INVALID_ARGUMENT", `Unknown flag ${flag}`, ["Run `ha-axi --help` to list commands"]);
-    }
-    if (option.type === "string" && !arg.includes("=")) index++;
+    if (option === undefined) throw refusedFlag(arg);
+    const next = args[index + 1];
+    if (option.type === "string" && !arg.includes("=") && (next === "-" || !next?.startsWith("-"))) index++;
   }
   let parsed;
   try {
@@ -62,12 +63,10 @@ const selector = (values: { readonly config?: string | undefined; readonly profi
 const authStatus: Handler = (args, { host, files, redactor }) => {
   const { values } = parse(args, SELECT, 0);
   const selection = selectProfile(selector(values), host, files);
-  resolveToken(selection.token, host, files, redactor);
-  const checked: [string, FileKind][] = [];
-  if (selection.fromFile) checked.push([selection.config.path, "config"]);
-  if ("file" in selection.token) checked.push([selection.token.file, "secret"]);
-  let fileProtection: Protection | "none" = "none";
-  for (const [path, kind] of checked) fileProtection = files.verify(path, kind);
+  resolveToken(selection.token, host, files, redactor, true);
+  const fileProtection = selection.fromFile || "file" in selection.token
+    ? host.platform === "win32" ? "windows-dacl-verified" : "posix-owner-and-mode"
+    : "none";
   return {
     profile: selection.name,
     selectedBy: selection.selectedBy,
@@ -111,7 +110,11 @@ const profileSet: Handler = (args, { host, files }) => {
   if (values.origin === undefined) throw new AxiError("INVALID_ARGUMENT", "--origin <url> is required");
   const tokenEnv = values["token-env"];
   const tokenFile = values["token-file"];
-  if (tokenEnv !== undefined && tokenFile !== undefined) throw new AxiError("INVALID_ARGUMENT", "Use only one of --token-env and --token-file");
+  const token = tokenEnv !== undefined && tokenFile === undefined ? { env: tokenEnv }
+    : tokenFile !== undefined && tokenEnv === undefined ? { file: tokenFile } : undefined;
+  if (token === undefined) {
+    throw new AxiError("INVALID_ARGUMENT", "Use exactly one of --token-env and --token-file");
+  }
   const operations = values["allow-op"] ?? [];
   for (const operation of operations) {
     if (!grantIdSchema.safeParse(operation).success) {
@@ -119,11 +122,9 @@ const profileSet: Handler = (args, { host, files }) => {
     }
   }
   const allowWrites = values["allow-writes"] ?? false;
-  const token: SecretRef | undefined =
-    tokenEnv !== undefined ? { env: tokenEnv } : tokenFile !== undefined ? { file: tokenFile } : undefined;
   const profile: Profile = {
     origin: values.origin,
-    ...(token === undefined ? {} : { token }),
+    token,
     ...(values["allow-insecure-http"] === true ? { allowInsecureHttp: true } : {}),
     ...(allowWrites || operations.length > 0 ? { writes: { allowWrites, operations } } : {}),
   };
@@ -132,7 +133,7 @@ const profileSet: Handler = (args, { host, files }) => {
     profile: name,
     config: location.path,
     origin: profile.origin,
-    token: secretSource(token ?? DEFAULT_TOKEN),
+    token: secretSource(token),
     ...(profile.allowInsecureHttp === true ? { warnings: [INSECURE_HTTP_WARNING] } : {}),
     help: [`Run \`ha-axi auth status --profile ${name}\` to check it`],
   };

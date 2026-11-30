@@ -14,7 +14,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi --version`: print the installed version.
 - `ha-axi auth status [--profile <name>] [--config <path>]`: show the selected profile, how it was selected, the origin, the token source (`env:<VAR>` or `file:<path>`), file protection, read-only state and write grants. It resolves the token but never prints it.
 - `ha-axi profile list [--config <path>]`: list the profiles in `config.json`.
-- `ha-axi profile set <name> --origin <url> [--token-env <VAR> | --token-file <path>] [--allow-insecure-http] [--allow-writes] [--allow-op <grantId>...]`: create or replace a profile; it writes `config.json` atomically with private permissions and never accepts a token value.
+- `ha-axi profile set <name> [--config <path>] --origin <url> (--token-env <VAR> | --token-file <path>) [--allow-insecure-http] [--allow-writes] [--allow-op <grantId>...]`: create or replace a profile; it writes `config.json` atomically with private permissions and never accepts a token value.
 - `ha-axi profile remove <name> [--config <path>]`: remove a profile.
 - `ha-axi config path [--config <path>]`: print the `config.json` and `writes.log` paths.
 
@@ -23,6 +23,8 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 ## Credentials
 
 - Profiles live in `$XDG_CONFIG_HOME/ha-axi/config.json` (default `~/.config/ha-axi/config.json`, `%APPDATA%\ha-axi\config.json` on Windows); `--config` or `HA_AXI_CONFIG` overrides the path.
+- Profile changes preserve the permissions of an existing override directory and require an owner-controlled directory.
+- If a profile change reports an existing temporary file, retry after the active change finishes. If a process was interrupted, remove the temporary file only after confirming that no profile change is running.
 - The profile is chosen by `--profile`, then `HA_AXI_PROFILE`, then a complete environment profile (`HA_AXI_ORIGIN` plus `HA_AXI_TOKEN`), then `defaultProfile`, then the only profile.
 - The token is a Home Assistant long-lived access token referenced by a SecretRef (`{"env": "NAME"}` or `{"file": "/absolute/path"}`, default `{"env": "HA_AXI_TOKEN"}`); secrets are never accepted as flags or inline values.
 - Origins must be `https://`; `allowInsecureHttp: true` (or `HA_AXI_ALLOW_INSECURE_HTTP=true`) permits `http://` only for loopback, private, link-local, `.local` or single-label LAN hosts, and `auth status` warns while it is on.

@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -28,13 +28,19 @@ function failure(action: () => unknown): AxiError {
   throw new Error("expected an AxiError");
 }
 
-function recordingAcl(options: { failOnFile?: boolean; verified?: boolean } = {}): Acl & { calls: [string, boolean][] } {
+function recordingAcl(options: { failOnFile?: boolean; verified?: boolean; reparsePath?: string } = {}): Acl & { calls: [string, boolean][] } {
   const calls: [string, boolean][] = [];
   return {
     calls,
+    checkPath(path) {
+      if (path === options.reparsePath) throw new Error("reparse point");
+    },
     restrict(path, directory) {
       calls.push([path, directory]);
-      if (!directory && options.failOnFile === true) throw new Error("simulated interruption");
+      if (!directory) {
+        expect(readFileSync(path, "utf8")).toBe("");
+        if (options.failOnFile === true) throw new Error("simulated interruption");
+      }
     },
     verify: () => options.verified ?? true,
   };
@@ -54,6 +60,9 @@ describe("CRED-007 core redaction", () => {
       `pem ${pem}`,
       "sas https://acct.blob.core.windows.net/c?sv=2022-11-02&sp=r&sig=AbC%2Fde%3D&se=2026",
       "conn DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=c2VjcmV0a2V5==;EndpointSuffix=core",
+      'quoted AccountKey="c2VjcmV0"',
+      'json ' + JSON.stringify('AccountKey="c2VjcmV0"'),
+      "conn SharedAccessKey=other-contract",
       "header Authorization: Bearer opaque.bearer-value_1",
     ].join("\n");
     expect(redactor.text(input)).toBe(
@@ -65,6 +74,9 @@ describe("CRED-007 core redaction", () => {
         "pem [REDACTED]",
         "sas https://acct.blob.core.windows.net/c?sv=2022-11-02&sp=r&sig=[REDACTED]&se=2026",
         "conn DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=[REDACTED];EndpointSuffix=core",
+        'quoted AccountKey="[REDACTED]"',
+        'json ' + JSON.stringify('AccountKey="[REDACTED]"'),
+        "conn SharedAccessKey=other-contract",
         "header Authorization: Bearer [REDACTED]",
       ].join("\n"),
     );
@@ -92,11 +104,11 @@ describe("CRED-005 Windows branch with an injected DACL function", () => {
   it("applies the protected DACL to the directory and the temp file before content lands", () => {
     const acl = recordingAcl();
     const target = join(dir, "ha-axi", "config.json");
-    new PrivateFiles("win32", acl).write(target, "{}\n");
+    new PrivateFiles("win32", acl).update(target, true, () => "{}\n");
     expect(readFileSync(target, "utf8")).toBe("{}\n");
-    expect(acl.calls.map(([path, directory]) => [path.replace(/[0-9a-f-]{36}/, "<uuid>"), directory])).toEqual([
+    expect(acl.calls).toEqual([
       [join(dir, "ha-axi"), true],
-      [join(dir, "ha-axi", ".config.json.<uuid>.tmp"), false],
+      [join(dir, "ha-axi", ".config.json.tmp"), false],
     ]);
   });
 
@@ -104,29 +116,42 @@ describe("CRED-005 Windows branch with an injected DACL function", () => {
     const target = join(dir, "config.json");
     writeFileSync(target, "prior\n");
     const error = failure(() => {
-      new PrivateFiles("win32", recordingAcl({ failOnFile: true })).write(target, "next\n");
+      new PrivateFiles("win32", recordingAcl({ failOnFile: true })).update(target, true, () => "next\n");
     });
     expect(error.code).toBe("CONFIG_INSECURE");
     expect(readFileSync(target, "utf8")).toBe("prior\n");
     expect(readdirSync(dir)).toEqual(["config.json"]);
   });
 
-  it("refuses a reparse point and ignores mode bits when reading", () => {
+  it("refuses a regular-looking reparse file and ignores mode bits on ordinary files", () => {
     const file = join(dir, "token");
     writeFileSync(file, "canary");
     chmodSync(file, 0o644);
-    const link = join(dir, "link");
-    symlinkSync(file, link);
-    const files = new PrivateFiles("win32", recordingAcl());
-    expect(files.read(file, "secret")).toBe("canary");
-    expect(failure(() => files.read(link, "secret")).message).toBe(`${link} is a symlink or reparse point`);
+    expect(new PrivateFiles("win32", recordingAcl()).read(file, "secret")).toBe("canary");
+    const files = new PrivateFiles("win32", recordingAcl({ reparsePath: file }));
+    expect(failure(() => files.read(file, "secret")).code).toBe("CONFIG_INSECURE");
+    expect(failure(() => files.read(file, "config")).code).toBe("CONFIG_INSECURE");
   });
 
-  it("verifies the DACL in auth status and fails with CONFIG_INSECURE when it is not protected", () => {
-    expect(new PrivateFiles("win32", recordingAcl()).verify("C:\\cfg\\config.json", "config")).toBe("windows-dacl-verified");
-    const error = failure(() => new PrivateFiles("win32", recordingAcl({ verified: false })).verify("C:\\cfg\\config.json", "config"));
-    expect(error.code).toBe("CONFIG_INSECURE");
-    expect(error.help).toEqual(["Fix: re-run `ha-axi profile set` so ha-axi rewrites it with a protected DACL"]);
+  it("refuses to read a token with an unprotected DACL", () => {
+    const file = join(dir, "token");
+    writeFileSync(file, "canary");
+    const files = new PrivateFiles("win32", recordingAcl({ verified: false }));
+    expect(failure(() => files.read(file, "secret", true)).code).toBe("CONFIG_INSECURE");
+  });
+
+  it("holds exclusive access until the new credentials replace the prior file", () => {
+    const target = join(dir, "config.json");
+    writeFileSync(target, "prior");
+    const files = new PrivateFiles("win32", recordingAcl());
+    files.update(target, true, () => {
+      const competing = failure(() => files.update(target, true, () => "competing"));
+      expect(competing.message).toContain("already exists");
+      expect(readFileSync(target, "utf8")).toBe("prior");
+      return "updated";
+    });
+    expect(readFileSync(target, "utf8")).toBe("updated");
+    expect(readdirSync(dir)).toEqual(["config.json"]);
   });
 
   it.each(["\\\\server\\share\\token", "\\\\?\\C:\\token", "token", "/abs/posix/token"])("refuses the file SecretRef %s", (file) => {

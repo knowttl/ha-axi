@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -15,43 +14,65 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import { AxiError, errnoCode } from "./errors.ts";
 
-export type Acl = { restrict(path: string, directory: boolean): void; verify(path: string): boolean };
+export type Acl = {
+  checkPath(path: string): void;
+  restrict(path: string, directory: boolean): void;
+  verify(path: string, directory?: boolean): boolean;
+};
 export type FileKind = "config" | "secret";
-export type Protection = "windows-dacl-verified" | "posix-owner-and-mode";
+
+const CHECK_PATH =
+  "$ErrorActionPreference='Stop'; $path=[IO.Path]::GetFullPath($env:HA_AXI_ACL_PATH); " +
+  "$paths=[Collections.Generic.Stack[string]]::new(); " +
+  "for ($entry=$path; $entry; $entry=[IO.Path]::GetDirectoryName($entry)) { $paths.Push($entry) }; " +
+  "foreach ($entry in $paths) { " +
+  "try { $attrs=[IO.File]::GetAttributes($entry) } catch [IO.FileNotFoundException],[IO.DirectoryNotFoundException] { break }; " +
+  "if ($attrs -band [IO.FileAttributes]::ReparsePoint) { exit 2 } }; ";
+
+const TRUSTEES = "$allowed=@([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544'); ";
+const FILE_ITEM = "$directory=$env:HA_AXI_ACL_KIND -eq 'directory'; $item=if ($directory) { [IO.DirectoryInfo]::new($path) } else { [IO.FileInfo]::new($path) }; ";
 
 const RESTRICT =
-  "$ErrorActionPreference='Stop'; $path=$env:HA_AXI_ACL_PATH; $directory=$env:HA_AXI_ACL_KIND -eq 'directory'; " +
+  FILE_ITEM + TRUSTEES +
   "$acl=if ($directory) { [System.Security.AccessControl.DirectorySecurity]::new() } else { [System.Security.AccessControl.FileSecurity]::new() }; " +
-  "$acl.SetAccessRuleProtection($true,$false); $user=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; " +
+  "$acl.SetAccessRuleProtection($true,$false); " +
   "$inherit=if ($directory) { [System.Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit' } else { [System.Security.AccessControl.InheritanceFlags]::None }; " +
-  "foreach ($sid in @($user,[System.Security.Principal.SecurityIdentifier]::new('S-1-5-18'),[System.Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) { " +
+  "foreach ($id in $allowed) { $sid=[System.Security.Principal.SecurityIdentifier]::new($id); " +
   "$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl',$inherit,'None','Allow')) }; " +
-  "$item=if ($directory) { [System.IO.DirectoryInfo]::new($path) } else { [System.IO.FileInfo]::new($path) }; $item.SetAccessControl($acl)";
+  "$item.SetAccessControl($acl)";
 
 const VERIFY =
-  "$ErrorActionPreference='Stop'; $acl=Get-Acl -LiteralPath $env:HA_AXI_ACL_PATH; " +
-  "$allowed=@([System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544'); " +
+  FILE_ITEM + TRUSTEES +
+  "$acl=$item.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Access); " +
   "$rules=@($acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])); " +
-  "$foreign=@($rules | Where-Object { $_.AccessControlType -ne 'Allow' -or $allowed -notcontains $_.IdentityReference.Value }); " +
-  "if ($acl.AreAccessRulesProtected -and $rules.Count -gt 0 -and $foreign.Count -eq 0) { 'protected' } else { 'unprotected' }";
+  "if (-not $acl.AreAccessRulesProtected) { 'unprotected'; return }; " +
+  "foreach ($rule in $rules) { if ($rule.IsInherited -or $rule.AccessControlType -ne 'Allow' -or " +
+  "$rule.FileSystemRights -ne 'FullControl' -or ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -or " +
+  "$allowed -notcontains $rule.IdentityReference.Value) { 'unprotected'; return } }; " +
+  "foreach ($id in $allowed) { if ($rules.IdentityReference.Value -notcontains $id) { 'unprotected'; return } }; 'protected'";
 
-function powershell(script: string, path: string, kind: string): string {
+function powershell(script: string, path: string, directory = false): string {
+  const systemRoot = process.env["SystemRoot"];
+  if (systemRoot === undefined || !/^[a-z]:[\\/]/i.test(systemRoot)) throw new Error("Windows SystemRoot is unavailable");
   return execFileSync(
-    "powershell.exe",
-    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, HA_AXI_ACL_PATH: path, HA_AXI_ACL_KIND: kind } },
+    win32.join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(CHECK_PATH + script, "utf16le").toString("base64")],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { SystemRoot: systemRoot, HA_AXI_ACL_PATH: path, HA_AXI_ACL_KIND: directory ? "directory" : "file" } },
   );
 }
 
 export const windowsAcl: Acl = {
-  restrict(path, directory) {
-    powershell(RESTRICT, path, directory ? "directory" : "file");
+  checkPath(path) {
+    powershell("", path);
   },
-  verify(path) {
-    return powershell(VERIFY, path, "file").trim() === "protected";
+  restrict(path, directory) {
+    powershell(RESTRICT, path, directory);
+  },
+  verify(path, directory) {
+    return powershell(VERIFY, path, directory).trim() === "protected";
   },
 };
 
@@ -78,54 +99,80 @@ export class PrivateFiles {
     return new AxiError("CONFIG_INSECURE", `${path} ${reason}`, [`Fix: ${fix}`]);
   }
 
-  read(path: string, kind: FileKind): string | undefined {
+  read(path: string, kind: FileKind, verify = false): string | undefined {
     let before;
     try {
-      before = lstatSync(path);
-    } catch (error) {
-      if (errnoCode(error) === "ENOENT") return undefined;
-      throw this.#insecure(path, kind, `cannot be inspected (${errnoCode(error) ?? "unknown error"})`);
-    }
-    if (before.isSymbolicLink()) throw this.#insecure(path, kind, "is a symlink or reparse point");
-    if (!before.isFile()) throw this.#insecure(path, kind, "is not a regular file");
-    if (this.#platform === "win32") return readFileSync(path, "utf8");
-    const mask = kind === "config" ? 0o022 : 0o077;
-    if (before.uid !== process.getuid?.()) throw this.#insecure(path, kind, "is not owned by the current user");
-    if ((before.mode & mask) !== 0) throw this.#insecure(path, kind, `is accessible by group or other (mode ${(before.mode & 0o777).toString(8)})`);
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
-    try {
-      const opened = fstatSync(fd);
-      if (opened.ino !== before.ino || opened.dev !== before.dev) throw this.#insecure(path, kind, "changed while it was being read");
-      return readFileSync(fd, "utf8");
-    } finally {
-      closeSync(fd);
-    }
-  }
-
-  verify(path: string, kind: FileKind): Protection {
-    if (this.#platform !== "win32") return "posix-owner-and-mode";
-    if (!this.#acl.verify(path)) throw this.#insecure(path, kind, "does not carry a protected DACL for the current user, SYSTEM and Administrators only");
-    return "windows-dacl-verified";
-  }
-
-  write(path: string, content: string): void {
-    const directory = dirname(path);
-    const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
-    try {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      if (this.#platform === "win32") this.#acl.restrict(directory, true);
-      else chmodSync(directory, 0o700);
-      const fd = openSync(temporary, "wx", 0o600);
+      if (this.#platform === "win32") this.#acl.checkPath(path);
       try {
-        if (this.#platform === "win32") this.#acl.restrict(temporary, false);
-        else fchmodSync(fd, 0o600);
-        writeFileSync(fd, content);
-        fsyncSync(fd);
+        before = lstatSync(path);
+      } catch (error) {
+        if (errnoCode(error) === "ENOENT") return undefined;
+        throw error;
+      }
+      if (before.isSymbolicLink()) throw this.#insecure(path, kind, "is a symlink or reparse point");
+      if (!before.isFile()) throw this.#insecure(path, kind, "is not a regular file");
+      if (this.#platform === "win32") {
+        if (verify) this.#verify(path, kind);
+        return readFileSync(path, "utf8");
+      }
+      const mask = kind === "config" ? 0o022 : 0o077;
+      if (before.uid !== process.getuid?.()) throw this.#insecure(path, kind, "is not owned by the current user");
+      if ((before.mode & 0o400) === 0) throw this.#insecure(path, kind, "is not readable by its owner");
+      if ((before.mode & mask) !== 0) throw this.#insecure(path, kind, `is accessible by group or other (mode ${(before.mode & 0o777).toString(8)})`);
+      const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+      try {
+        const opened = fstatSync(fd);
+        if (opened.ino !== before.ino || opened.dev !== before.dev) throw this.#insecure(path, kind, "changed while it was being read");
+        return readFileSync(fd, "utf8");
       } finally {
         closeSync(fd);
       }
+    } catch (error) {
+      if (error instanceof AxiError) throw error;
+      throw this.#insecure(path, kind, `cannot be read privately (${errnoCode(error) ?? "path or access check failed"})`);
+    }
+  }
+
+  #verify(path: string, kind: FileKind, directory = false): void {
+    try {
+      if (this.#acl.verify(path, directory)) return;
+    } catch {
+      throw this.#insecure(path, kind, "could not be checked for a protected DACL or reparse points");
+    }
+    throw this.#insecure(path, kind, "does not carry a protected DACL granting FullControl to the current user, SYSTEM and Administrators only");
+  }
+
+  update(path: string, defaultDirectory: boolean, content: () => string, create = true): void {
+    const directory = dirname(path);
+    const temporary = join(directory, `.${basename(path)}.tmp`);
+    let fd: number | undefined;
+    let ownsTemporary = false;
+    try {
+      const windows = this.#platform === "win32";
+      if (windows) this.#acl.checkPath(directory);
+      const created = create && mkdirSync(directory, { recursive: true, mode: 0o700 }) !== undefined;
+      const parent = lstatSync(directory, { throwIfNoEntry: false });
+      if (parent === undefined && !create) return void content();
+      if (parent === undefined || !parent.isDirectory()) throw this.#insecure(directory, "config", "is not a regular directory");
+      if (windows) {
+        if (defaultDirectory || created) this.#acl.restrict(directory, true);
+        else this.#verify(directory, "config", true);
+      } else {
+        if (parent.uid !== process.getuid?.()) throw this.#insecure(directory, "config", "is not owned by the current user");
+        if (defaultDirectory || created) chmodSync(directory, 0o700);
+        else if ((parent.mode & 0o022) !== 0) throw this.#insecure(directory, "config", "is writable by group or other");
+      }
+      fd = openSync(temporary, "wx", 0o600);
+      ownsTemporary = true;
+      if (windows) this.#acl.restrict(temporary, false);
+      else fchmodSync(fd, 0o600);
+      writeFileSync(fd, content());
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
       this.#rename(temporary, path);
-      if (this.#platform !== "win32") {
+      ownsTemporary = false;
+      if (!windows) {
         const dir = openSync(directory, constants.O_RDONLY);
         try {
           fsyncSync(dir);
@@ -134,10 +181,21 @@ export class PrivateFiles {
         }
       }
     } catch (error) {
+      try {
+        if (fd !== undefined) closeSync(fd);
+      } catch (cleanupError) {
+        error ??= cleanupError;
+      }
+      try {
+        if (ownsTemporary) rmSync(temporary, { force: true });
+      } catch (cleanupError) {
+        error ??= cleanupError;
+      }
       if (error instanceof AxiError) throw error;
+      if (errnoCode(error) === "EEXIST" && !ownsTemporary) {
+        throw this.#insecure(path, "config", `could not be updated because ${temporary} already exists`);
+      }
       throw this.#insecure(path, "config", `could not be written privately (${errnoCode(error) ?? "unknown error"})`);
-    } finally {
-      rmSync(temporary, { force: true });
     }
   }
 

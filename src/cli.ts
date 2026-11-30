@@ -6,7 +6,7 @@ import { AxiError } from "./core/credentials/errors.ts";
 import { currentHost } from "./core/credentials/paths.ts";
 import { PrivateFiles } from "./core/credentials/private-file.ts";
 import { Redactor } from "./core/credentials/redact.ts";
-import { handlers } from "./features/core/commands.ts";
+import { handlers, refusedFlag } from "./features/core/commands.ts";
 import { registry } from "./generated/registry.ts";
 
 const packageSchema = z.object({ version: z.string() });
@@ -46,15 +46,15 @@ function main(args: readonly string[]): number {
   try {
     const handler = name === undefined ? undefined : handlers[name];
     if (name === undefined || handler === undefined) {
-      const words = args.slice(0, 2).filter((arg) => !arg.startsWith("-"));
-      const target = words.length > 0 ? `command: ${words.join(" ")}` : `flag: ${(first ?? "").split("=")[0] ?? ""}`;
-      throw new AxiError("INVALID_ARGUMENT", `Unknown ${target}`, ["Run `ha-axi --help` to list commands"]);
+      const flag = args.slice(0, 2).find((arg) => arg.startsWith("-"));
+      if (flag !== undefined) throw refusedFlag(flag);
+      throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
     }
     print(handler(args.slice(name.split(" ").length), { host: currentHost(), files: new PrivateFiles(), redactor }));
     return 0;
   } catch (error) {
     if (!(error instanceof AxiError)) {
-      process.stderr.write(`${redactor.text(error instanceof Error ? (error.stack ?? error.message) : String(error))}\n`);
+      process.stderr.write("Unexpected error\n");
       return 1;
     }
     print({ error: { code: error.code, message: error.message }, ...(error.help.length > 0 ? { help: error.help } : {}) });
