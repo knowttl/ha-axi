@@ -1,0 +1,234 @@
+import { z } from "zod";
+import { AxiError } from "./errors.ts";
+import { configPath, type Environment, type Host, type Located, pathApi } from "./paths.ts";
+import type { PrivateFiles } from "./private-file.ts";
+import type { Redactor } from "./redact.ts";
+
+const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const SECRET_REF_HINT =
+  'must be a SecretRef {"env": "NAME"} or {"file": "/absolute/path"}; inline secret values and {"stored": true} are not accepted';
+
+const secretRefSchema = z.union([
+  z.strictObject({ env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) }),
+  z.strictObject({ file: z.string().min(1) }),
+]);
+const writesSchema = z.strictObject({ allowWrites: z.boolean(), operations: z.array(z.string().regex(/^[a-z]+\.[a-z]+$/)) });
+const profileSchema = z.strictObject({
+  origin: z.string(),
+  token: secretRefSchema.optional(),
+  allowInsecureHttp: z.boolean().optional(),
+  writes: writesSchema.optional(),
+});
+const configSchema = z.strictObject({
+  version: z.literal(1),
+  defaultProfile: z.string().regex(PROFILE_NAME).optional(),
+  profiles: z.record(z.string().regex(PROFILE_NAME), profileSchema),
+});
+
+export type SecretRef = z.infer<typeof secretRefSchema>;
+export type Writes = z.infer<typeof writesSchema>;
+export type Profile = z.infer<typeof profileSchema>;
+export type Config = z.infer<typeof configSchema>;
+export type SelectedBy = "flag" | "HA_AXI_PROFILE" | "env-profile" | "defaultProfile" | "sole";
+export type Selection = {
+  readonly name: string;
+  readonly selectedBy: SelectedBy;
+  readonly config: Located;
+  readonly fromFile: boolean;
+  readonly origin: string;
+  readonly allowInsecureHttp: boolean;
+  readonly token: SecretRef;
+  readonly writes: Writes;
+  readonly readOnly: boolean;
+};
+
+export const DEFAULT_TOKEN: SecretRef = { env: "HA_AXI_TOKEN" };
+const READ_ONLY_WRITES: Writes = { allowWrites: false, operations: [] };
+
+const invalid = (message: string, help: readonly string[] = []): AxiError => new AxiError("CONFIG_INVALID", message, help);
+
+export function envBoolean(env: Environment, name: string): boolean {
+  const value = env[name]?.toLowerCase();
+  if (value === undefined || value === "" || value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  throw invalid(`${name} must be 1, true, 0 or false`);
+}
+
+function privateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase();
+  if (host.startsWith("[")) {
+    const ip = host.slice(1, -1);
+    return ip === "::1" || /^f[cd][0-9a-f]{2}:/.test(ip) || /^fe[89ab][0-9a-f]:/.test(ip);
+  }
+  const octets = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(host);
+  if (octets !== null) {
+    const a = Number(octets[1]);
+    const b = Number(octets[2]);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  return host === "localhost" || host.endsWith(".local") || !host.includes(".");
+}
+
+export function originProblem(origin: string, allowInsecureHttp: boolean): string | undefined {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return "is not a valid URL";
+  }
+  if (url.origin !== origin) return "must be a bare origin such as https://ha.example.com:8123, with no path, query, userinfo, fragment or trailing slash";
+  if (url.protocol === "https:") return undefined;
+  if (url.protocol !== "http:") return "must use https://";
+  if (!allowInsecureHttp) return "uses http://, which needs allowInsecureHttp: true and a local or private host";
+  if (!privateHost(url.hostname)) {
+    return "uses http:// with a host that is not loopback, RFC 1918, link-local, IPv6 ULA, .local or a single-label LAN name";
+  }
+  return undefined;
+}
+
+function filePathProblem(path: string, platform: NodeJS.Platform): string | undefined {
+  if (platform === "win32") {
+    return /^[A-Za-z]:[\\/]/.test(path) ? undefined : "must be an absolute drive path such as C:\\secrets\\ha-token; relative, UNC and device paths are refused";
+  }
+  return pathApi(platform).isAbsolute(path) ? undefined : "must be an absolute path";
+}
+
+export function profileProblems(profile: Profile, platform: NodeJS.Platform): string[] {
+  const problems: string[] = [];
+  const origin = originProblem(profile.origin, profile.allowInsecureHttp ?? false);
+  if (origin !== undefined) problems.push(`origin ${origin}`);
+  if (profile.token !== undefined && "file" in profile.token) {
+    const file = filePathProblem(profile.token.file, platform);
+    if (file !== undefined) problems.push(`token.file ${file}`);
+  }
+  return problems;
+}
+
+function issueText(error: z.ZodError): string {
+  const [issue] = error.issues;
+  const path = issue?.path.map(String).join(".") ?? "";
+  const tokenField = issue?.path.at(-1) === "token" && (issue.path.length === 1 || issue.path.length === 3);
+  const message = tokenField ? SECRET_REF_HINT : (issue?.message ?? "is invalid");
+  return `field ${path === "" ? "(root)" : path}: ${message}`;
+}
+
+export function parseConfig(raw: string, location: string, platform: NodeJS.Platform): Config {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    throw invalid(`${location} is not valid JSON`);
+  }
+  const parsed = configSchema.safeParse(json);
+  if (!parsed.success) throw invalid(`${location} ${issueText(parsed.error)}`);
+  const config = parsed.data;
+  for (const [name, profile] of Object.entries(config.profiles)) {
+    const [problem] = profileProblems(profile, platform);
+    if (problem !== undefined) throw invalid(`${location} field profiles.${name}.${problem}`);
+  }
+  if (config.defaultProfile !== undefined && !Object.hasOwn(config.profiles, config.defaultProfile)) {
+    throw invalid(`${location} field defaultProfile names a profile that does not exist`);
+  }
+  return config;
+}
+
+export function loadConfig(location: Located, files: PrivateFiles, platform: NodeJS.Platform): Config {
+  const raw = files.read(location.path, "config");
+  if (raw !== undefined) return parseConfig(raw, location.path, platform);
+  if (location.source !== "default") throw invalid(`${location.path} (selected by ${location.source === "flag" ? "--config" : "HA_AXI_CONFIG"}) does not exist`);
+  return { version: 1, profiles: {} };
+}
+
+function fromFile(config: Config, location: Located, name: string, selectedBy: SelectedBy, readOnly: boolean): Selection {
+  const profile = config.profiles[name];
+  if (profile === undefined) {
+    throw new AxiError("PROFILE_NOT_FOUND", `Profile ${name} is not defined in ${location.path}`, ["Run `ha-axi profile list` to see the defined profiles"]);
+  }
+  return {
+    name,
+    selectedBy,
+    config: location,
+    fromFile: true,
+    origin: profile.origin,
+    allowInsecureHttp: profile.allowInsecureHttp ?? false,
+    token: profile.token ?? DEFAULT_TOKEN,
+    writes: profile.writes ?? READ_ONLY_WRITES,
+    readOnly,
+  };
+}
+
+export function selectProfile(options: { config?: string; profile?: string }, host: Host, files: PrivateFiles): Selection {
+  const readOnly = envBoolean(host.env, "HA_AXI_READ_ONLY");
+  const location = configPath(host, options.config);
+  const config = loadConfig(location, files, host.platform);
+  const envName = host.env["HA_AXI_PROFILE"];
+  const requested = options.profile ?? (envName === "" ? undefined : envName);
+  if (requested !== undefined) {
+    const selectedBy = options.profile === undefined ? "HA_AXI_PROFILE" : "flag";
+    if (!PROFILE_NAME.test(requested)) {
+      const code = selectedBy === "flag" ? "INVALID_ARGUMENT" : "CONFIG_INVALID";
+      throw new AxiError(code, `${selectedBy === "flag" ? "--profile" : "HA_AXI_PROFILE"} must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`);
+    }
+    return fromFile(config, location, requested, selectedBy, readOnly);
+  }
+  const origin = host.env["HA_AXI_ORIGIN"];
+  const insecureSet = (host.env["HA_AXI_ALLOW_INSECURE_HTTP"] ?? "") !== "";
+  if ((origin ?? "") !== "" || insecureSet) {
+    if (origin === undefined || origin === "" || (host.env["HA_AXI_TOKEN"] ?? "") === "") {
+      throw invalid("The environment profile is incomplete: set both HA_AXI_ORIGIN and HA_AXI_TOKEN, or unset HA_AXI_ORIGIN and HA_AXI_ALLOW_INSECURE_HTTP");
+    }
+    const allowInsecureHttp = envBoolean(host.env, "HA_AXI_ALLOW_INSECURE_HTTP");
+    const problem = originProblem(origin, allowInsecureHttp);
+    if (problem !== undefined) throw invalid(`HA_AXI_ORIGIN ${problem}`);
+    return { name: "env", selectedBy: "env-profile", config: location, fromFile: false, origin, allowInsecureHttp, token: DEFAULT_TOKEN, writes: READ_ONLY_WRITES, readOnly };
+  }
+  if (config.defaultProfile !== undefined) return fromFile(config, location, config.defaultProfile, "defaultProfile", readOnly);
+  const names = Object.keys(config.profiles);
+  const [sole] = names;
+  if (names.length === 1 && sole !== undefined) return fromFile(config, location, sole, "sole", readOnly);
+  const help = ["Run `ha-axi profile set <name> --origin <url> --token-env <VAR>`, or pass --profile <name>"];
+  if (names.length === 0) throw new AxiError("PROFILE_REQUIRED", `No profile is configured in ${location.path} or the environment`, help);
+  throw new AxiError("PROFILE_AMBIGUOUS", `${location.path} defines ${String(names.length)} profiles and no defaultProfile`, help);
+}
+
+export const secretSource = (ref: SecretRef): string => ("env" in ref ? `env:${ref.env}` : `file:${ref.file}`);
+
+export function resolveToken(ref: SecretRef, host: Host, files: PrivateFiles, redactor: Redactor): string {
+  const source = secretSource(ref);
+  const raw = "env" in ref ? host.env[ref.env] : files.read(ref.file, "secret")?.replace(/^\uFEFF/, "").trimEnd();
+  if (raw === undefined || raw === "") {
+    throw new AxiError("AUTH_REQUIRED", `No token found at ${source}`, ["Provide the Home Assistant long-lived access token through the profile's SecretRef"]);
+  }
+  redactor.register(raw);
+  if (!/^[\x21-\x7e]+$/.test(raw)) throw invalid(`The token from ${source} contains whitespace, control or non-ASCII characters`);
+  return raw;
+}
+
+function saveConfig(location: Located, files: PrivateFiles, config: Config): void {
+  files.write(location.path, `${JSON.stringify(config, null, 2)}\n`);
+}
+
+export function setProfile(options: { config?: string }, name: string, profile: Profile, host: Host, files: PrivateFiles): Located {
+  if (!PROFILE_NAME.test(name)) throw new AxiError("INVALID_ARGUMENT", "Profile names must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$");
+  const checked = profileSchema.safeParse(profile);
+  if (!checked.success) throw invalid(`Profile ${name} ${issueText(checked.error)}`);
+  const [problem] = profileProblems(profile, host.platform);
+  if (problem !== undefined) throw invalid(`Profile ${name} field ${problem}`);
+  const location = configPath(host, options.config);
+  const raw = files.read(location.path, "config");
+  const config: Config = raw === undefined ? { version: 1, profiles: {} } : parseConfig(raw, location.path, host.platform);
+  saveConfig(location, files, { ...config, profiles: { ...config.profiles, [name]: profile } });
+  return location;
+}
+
+export function removeProfile(options: { config?: string }, name: string, host: Host, files: PrivateFiles): Located {
+  const location = configPath(host, options.config);
+  const config = loadConfig(location, files, host.platform);
+  if (!Object.hasOwn(config.profiles, name)) {
+    throw new AxiError("PROFILE_NOT_FOUND", `Profile ${name} is not defined in ${location.path}`, ["Run `ha-axi profile list` to see the defined profiles"]);
+  }
+  const profiles = Object.fromEntries(Object.entries(config.profiles).filter(([key]) => key !== name));
+  const { defaultProfile, ...rest } = config;
+  saveConfig(location, files, defaultProfile === name ? { ...rest, profiles } : { ...config, profiles });
+  return location;
+}

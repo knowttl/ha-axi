@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 
 export type Run = { code: number | null; stdout: string; stderr: string };
 
-export function runNode(args: readonly string[]): Promise<Run> {
+export function runNode(args: readonly string[], env?: NodeJS.ProcessEnv): Promise<Run> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [...args], { stdio: ["ignore", "pipe", "pipe"], ...(env === undefined ? {} : { env }) });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
@@ -16,4 +16,4 @@ export function runNode(args: readonly string[]): Promise<Run> {
   });
 }
 
-export const runCli = (args: readonly string[]): Promise<Run> => runNode(["src/cli.ts", ...args]);
+export const runCli = (args: readonly string[], env?: NodeJS.ProcessEnv): Promise<Run> => runNode(["src/cli.ts", ...args], env);

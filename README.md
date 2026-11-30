@@ -8,6 +8,7 @@ It follows the AXI Credential Standard v2 (with one approved standalone deviatio
 ## Status
 
 Unit `S1a` is in place: the repository scaffold, the `pnpm run check` gate with rule-proofs for `TYPE-001` to `TYPE-009`, the feature registry generator, the packaged skill and `--help` contract, and the offline network guard.
+Unit `S1b` adds the credentials core (`src/core/credentials/`): Credential Standard v2 paths, profiles and SecretRefs, the local LAN HTTP deviation, the private-file and Windows DACL module, core redaction, and the `auth status`, `profile list`, `profile set`, `profile remove` and `config path` commands.
 Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup

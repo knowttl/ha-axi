@@ -22,6 +22,10 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **`S1a` as built:** `TYPE-003` also gets a static rule-proof in `S1a` (external JSON typed as anything but `unknown` fails ESLint with `@typescript-eslint/no-unsafe-assignment`), so all nine `TYPE` cases have rule-proofs; the runtime `INVALID_RESPONSE` proof stays in `S1c` and `S3`.
   `S1a` also adds `.no-mistakes.yaml` (test command `pnpm install --frozen-lockfile && pnpm run check`, used from `S1b` on) and this amended design and plan under `docs/design/`.
   Actual size: about 650 hand-written code lines plus about 100 lines of rule-proof fixtures, above the ~400 estimate and within the ~800 ceiling.
+- **`S1b` as built:** No Windows build of Node is available on the WSL development host, so the native Windows DACL run of `CRED-005` is recorded as unverified.
+  The Windows branch of the private-file module (DACL on the directory and temp file, interrupted-write preservation, reparse-point refusal, DACL verification, drive-path SecretRefs, `APPDATA`/`LOCALAPPDATA` paths) is proved on Linux through its injectable platform and DACL function, as Credential Standard v2 section 4.3 allows.
+  `profile set` and `profile remove` register with effect `read` because they send no Home Assistant request; `S1f` blocks them for hosted Artium.
+  Actual size: about 690 hand-written source lines plus about 390 test lines, above the ~450 estimate and within the ~800 ceiling.
 
 ## Compact unit overview
 
