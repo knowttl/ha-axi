@@ -180,7 +180,8 @@ export class PrivateFiles {
           closeSync(dir);
         }
       }
-    } catch (error) {
+    } catch (cause) {
+      let error = cause;
       try {
         if (fd !== undefined) closeSync(fd);
       } catch (cleanupError) {

@@ -145,7 +145,9 @@ describe("CRED-005 Windows branch with an injected DACL function", () => {
     writeFileSync(target, "prior");
     const files = new PrivateFiles("win32", recordingAcl());
     files.update(target, true, () => {
-      const competing = failure(() => files.update(target, true, () => "competing"));
+      const competing = failure(() => {
+        files.update(target, true, () => "competing");
+      });
       expect(competing.message).toContain("already exists");
       expect(readFileSync(target, "utf8")).toBe("prior");
       return "updated";
