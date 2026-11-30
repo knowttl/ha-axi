@@ -1,0 +1,2 @@
+commands:
+  test: 'pnpm install --frozen-lockfile && pnpm run check'

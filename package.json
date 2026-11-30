@@ -1,0 +1,57 @@
+{
+  "name": "ha-axi",
+  "version": "0.0.0",
+  "description": "Home Assistant OS core admin AXI CLI for agents (strict TypeScript, standalone and via artium-axi)",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/knowttl/ha-axi.git"
+  },
+  "bin": {
+    "ha-axi": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills/ha-axi",
+    "artium-inventory.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=24.11.0"
+  },
+  "packageManager": "pnpm@10.34.6",
+  "imports": {
+    "#core/*": "./src/core/*",
+    "#features/*": "./src/features/*",
+    "#generated/*": "./src/generated/*"
+  },
+  "scripts": {
+    "check": "node scripts/check.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "lint": "eslint --flag unstable_native_nodejs_ts_config --max-warnings 0 .",
+    "check:comments": "node scripts/checks/comments.ts",
+    "check:file-length": "node scripts/checks/file-length.ts",
+    "check:layout": "node scripts/checks/layout.ts",
+    "check:boundaries": "node scripts/checks/boundaries.ts",
+    "registry:generate": "node scripts/registry.ts --write",
+    "registry:check": "node scripts/registry.ts",
+    "rule-proofs": "node scripts/rule-proofs.ts",
+    "test": "vitest run",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@toon-format/toon": "4.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.4",
+    "eslint": "10.16.0",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0",
+    "vitest": "5.1.2"
+  }
+}

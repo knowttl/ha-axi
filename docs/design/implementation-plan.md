@@ -1,0 +1,160 @@
+<!-- snapshot as_of=2026-11-30 truth=none -->
+
+# Implementation plan: ha-axi
+
+Status: approved on 2026-11-30 (after 3-round council review), amended on 2026-11-30 for the owner decisions in [design.md](design.md#amendments-2026-11-30).
+Source: copied from the approved pack at `knowttl/brytton@14ca0f54`, `projects/ha-axi/api-evidence/implementation-plan.md` (private repository); this copy in `knowttl/ha-axi` is now the authoritative plan.
+Authoritative design: [design.md](design.md).
+Foundation and bstack checks: [foundation.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/foundation.md).
+Credential contract: [credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md).
+Evidence index: [manifest.json](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/manifest.json).
+
+**Counts:** 5 build stages, 14 outcome units (`S1a` to `S1f`, `S2`, `S3`, `S4a`, `S4b`, `S5`, `S6`, `S7`, `S8`), 26 operations (`OP-001` to `OP-026`), 48 named acceptance cases (31 functional `AC-001` to `AC-031`, 9 static/bstack `TYPE-001` to `TYPE-009`, 8 credential `CRED-001` to `CRED-008`).
+Every build unit stays within bstack's ~500 target / ~800 hand-written LOC ceiling (`bstack/skills/plan/references/plan.md`).
+All units exit on the single paved aggregate command `pnpm run check` (provisional until `S1a` creates and verifies it), with no filtered-only exits. Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout (`ARTIUM_AXI_REPO` env var, failing closed if absent during hosted checks). `S1a` created the gate; it is no longer provisional.
+
+## Amendments (2026-11-30)
+
+- **Raw passthrough:** Raw `api` and `ws` writes follow the axi passthrough policy ([design.md](design.md#amendments-2026-11-30)), so they move out of `S1e` and ship with their read paths: `S1c` delivers the complete `OP-022` (`AC-024` amended) and `S1d` the complete `OP-023` (`AC-025` amended).
+  `S1e` keeps the write coordinator, intent journal and crash recovery for the dedicated commands only, and its gate matrix drops the raw-grant dimension.
+- **Public MIT repository:** Units deliver to `knowttl/ha-axi` (public, MIT) by direct pull request; nothing private from the pack is committed.
+- **WSL development:** The gate runs on Linux under WSL 2; `S1b` verifies the native Windows DACL path with Windows Node against the same checkout, or records it as unverified when Windows Node is unavailable.
+- **`S1a` as built:** `TYPE-003` also gets a static rule-proof in `S1a` (external JSON typed as anything but `unknown` fails ESLint with `@typescript-eslint/no-unsafe-assignment`), so all nine `TYPE` cases have rule-proofs; the runtime `INVALID_RESPONSE` proof stays in `S1c` and `S3`.
+  `S1a` also adds `.no-mistakes.yaml` (test command `pnpm install --frozen-lockfile && pnpm run check`, used from `S1b` on) and this amended design and plan under `docs/design/`.
+  Actual size: about 650 hand-written code lines plus about 100 lines of rule-proof fixtures, above the ~400 estimate and within the ~800 ceiling.
+
+## Compact unit overview
+
+| Unit | Stage | Est. LOC | User outcome | Prerequisites | Exit check |
+|---|---|---|---|---|---|
+| **S1a** | Stage 1 | ~400 | Repo scaffold, `README.md`, `docs/testing.md` (canonical test-quality rules), `AGENTS.md` (pointer + link), feature-folder registry generator, packaged skill/help, loopback-only Vitest + subprocess guard, and `TYPE-001` to `TYPE-009` rule-proofs, `.no-mistakes.yaml`, amended `docs/design/` | None | `pnpm run check` |
+| **S1b** | Stage 1 | ~450 | `src/core/credentials/` implementing Credential Standard v2 + standalone LAN HTTP deviation, `profile set/remove/list`, `auth status`, `config path`, core redaction (incl. SAS/`AccountKey=`), and offline Windows DACL test (`CRED-001` to `CRED-003`, `CRED-004` resolver, `CRED-005`, `CRED-006`, `CRED-007` core) | `S1a` | `pnpm run check` |
+| **S1c** | Stage 1 | ~350 | `src/core/transport/rest.ts`, `src/core/output/`, `doctor`, `status`, `config check`, Zod runtime validation (`TYPE-003`), REST SecretRef (`CRED-004`), raw REST redaction (`CRED-007`), and raw `api` passthrough reads and writes (`OP-001`, `OP-002`, `OP-022`) | `S1b` | `pnpm run check` |
+| **S1d** | Stage 1 | ~350 | `src/core/transport/ws.ts` (spike on custom `User-Agent` + 16 MiB bound + `ws` fallback), WS SecretRef (`CRED-004`), raw WS redaction (`CRED-007`), `id`/`type` demux ignoring interleaved events, reserved envelope fields, and raw `ws` passthrough reads and writes (`OP-023`) | `S1b` | `pnpm run check` |
+| **S1e** | Stage 1 | ~400 | `src/core/writes/` for dedicated commands (preview under `HA_AXI_READ_ONLY=true`, 5-min TTL RFC 8785 digest, pre-dispatch intent journal, `writes status <entryId>`, orphaned-intent `--request-id` crash recovery, `writes.log` redaction `CRED-007`, exhaustive gate-matrix table test, `AC-026`) | `S1c`, `S1d` | `pnpm run check` |
+| **S1f** | Stage 1 | ~400 | Cross-repo `artium-axi` local-branch admission (`src/shared/api.ts`, `tools/package.json`, `tools/pnpm-lock.yaml`, `tools/integrity.json`, `tools/inventories/ha-axi.json`, `tools/offered-review.json`, `credential-profile.ts`, `docs/tool-credentials.md`, `docs/safety.md`) + fake HTTPS HA with test CA proving `CRED-008` and Artium's `pnpm check` | `S1e` | `pnpm run check` (incl. Artium `pnpm check`) |
+| **S2** | Stage 2 | ~350 | Diagnostics feature: `logs list` (`system_log/list`), `repairs list`, `integrations list`, `template render` (`text/plain`), `history get`, and `logbook list` (`OP-003` to `OP-006`) | `S1f` | `pnpm run check` |
+| **S3** | Stage 2 | ~450 | States, bare `ha-axi` home summary, `actions list/call` (entity, async, non-entity, `--return-response`), `states set`, and `events fire` (`OP-007` to `OP-010`, `OP-026`) | `S1f`, `S2` | `pnpm run check` |
+| **S4a** | Stage 3 | ~450 | Automations feature: `GET /api/states` ID mapping, YAML-only `NOT_EDITABLE`, `traces` + `trace-get`, and CRUD with `ALREADY_EXISTS`, stale-preview check, readback, and 404 delete (`OP-011`, `OP-012`) | `S1f`, `S3` | `pnpm run check` |
+| **S4b** | Stage 3 | ~350 | Scripts & scenes features: state-based listing, YAML-only `NOT_EDITABLE`, empty scene state, and CRUD with readback and 404 delete (`OP-013`, `OP-014`, `OP-024`, `OP-025`) | `S4a` | `pnpm run check` |
+| **S5** | Stage 4a | ~450 | Registries feature: all 5 list commands plus label/area/floor CRUD and entity/device metadata updates with disable/rename hazard warnings (`OP-015` to `OP-017`) | `S1f`, `S3` | `pnpm run check` |
+| **S6** | Stage 4b | ~550 | Helpers feature: table-driven contract across all 9 helper types with read-modify-write update preservation, `--clear-<field>`, and stale-preview rejection (`OP-018`, `OP-019`) | `S1f`, `S3` | `pnpm run check` |
+| **S7** | Stage 4c | ~400 | Dashboards feature: `views` vs `strategy` discriminated union, `url_path: null` default overview, metadata `update`, `--replace-strategy` guard, and `url_path`/`dashboard_id` mapping (`OP-020`, `OP-021`) | `S1f`, `S3` | `pnpm run check` |
+| **S8** | Stage 5 | n/a | Opt-in live commissioning against real HAOS (standalone + Artium) using explicit per-case live checklist and per-run unique probe IDs | `S1a` to `S7`, owner approval | Live commissioning record (separate from offline `pnpm run check`) |
+
+---
+
+## Detailed unit specifications
+
+### S1a - Scaffold, bstack checks, feature registry generator, and skill/help (~400 LOC estimated, ~650 built)
+
+- **Stage:** Stage 1 | **Prerequisites:** None
+- **Cases:** `TYPE-001` to `TYPE-009` (`TYPE-003` static rule-proof only; runtime proof in `S1c` and `S3`)
+- **Touched boundaries:** `package.json` (`engines: >=24.11.0`, `vitest`, `zod`, `@toon-format/toon`), `tsconfig.json`, ESLint config, bstack check scripts (`check:comments`, `check:file-length`, `check:layout`, `check:boundaries`, `registry:check`) with seeded fixtures under `test/rule-proofs/`, `README.md`, `docs/testing.md` (canonical test-quality block from `knowttl/bstack@4054b10`), `AGENTS.md` (single pointer line + link to `docs/testing.md`), packaged `SKILL.md` / `--help` contract, Vitest + subprocess `NODE_OPTIONS` loopback-only network guard, `.no-mistakes.yaml`, amended `docs/design/design.md` and `docs/design/implementation-plan.md`.
+- **Observable pass condition:** `pnpm run check` passes on the clean repo, rejects every seeded violation in `test/rule-proofs/` with the exact diagnostic named in [foundation.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/foundation.md), and rejects a seeded subprocess non-loopback network call (`NETWORK_BLOCKED`).
+
+### S1b - Credentials, private-file/DACL module, and core redaction (~450 LOC)
+
+- **Stage:** Stage 1 | **Prerequisites:** `S1a`
+- **Cases:** `CRED-001`, `CRED-002`, `CRED-003`, `CRED-004` (resolver), `CRED-005`, `CRED-006`, `CRED-007` (core redactor)
+- **Touched boundaries:** `src/core/credentials/` (`paths.ts`, `config.ts`, `private-file.ts`, `redact.ts`), `src/features/core/` (`auth status`, `profile list/set/remove`, `config path`).
+- **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-005` (including native Windows `profile set` + `auth status` DACL verification when run on Windows, offline), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
+
+### S1c - REST transport, output boundary, core health, and raw `api` reads (~350 LOC)
+
+- **Stage:** Stage 1 | **Prerequisites:** `S1b`
+- **Operations:** `OP-001`, `OP-002`, `OP-022` | **Cases:** `TYPE-003` (config), `CRED-004` (REST), `CRED-007` (raw REST output), `AC-001`, `AC-002`, `AC-023`, `AC-024` (amended)
+- **Fixtures:** `fixtures/core-config.json`, `fixtures/check-config-valid.json`, `fixtures/raw-api-calendars.json`, `fixtures/synthetic-rest-401.json`, `fixtures/synthetic-cloudflare-1010.json`
+- **Touched boundaries:** `src/core/transport/rest.ts`, `src/core/output/`, `src/features/core/` (`doctor`, `status`, `config check`), `src/features/raw/` (`api` classifier and passthrough), fake HA HTTP server.
+- **Observable pass condition:** `pnpm run check` proves `doctor` (single `GET /api/config`), `config check`, explicit `User-Agent`, `AUTH_FAILED` on 401, raw `api` read allowlist, raw writes dispatched once with no preview or confirmation and refused with `WRITE_DISABLED` under `HA_AXI_READ_ONLY=true`, URL-normalized rejection of all deferred-family routes (`/api/hassio*`, `/api/hassio_ingress/*`, `/api/backup*`, `/api/hacs*`, `/api/config/config_entries/*flow*`, `/api/services/hassio/*`), forbidden headers, traversal, and redirects.
+
+### S1d - WebSocket transport spike and raw `ws` passthrough (~350 LOC)
+
+- **Stage:** Stage 1 | **Prerequisites:** `S1b`
+- **Operations:** `OP-023` | **Cases:** `CRED-004` (WS), `CRED-007` (raw WS output), `AC-025` (amended)
+- **Fixtures:** `fixtures/ws-unknown-command.json`, `fixtures/synthetic-ws-auth-invalid.json`, `fixtures/synthetic-ws-interleaved-event.json`
+- **Touched boundaries:** `src/core/transport/ws.ts`, `src/features/raw/` (`ws` classifier and passthrough), fake HA WebSocket server.
+- **Spike pass condition:** Confirm whether Node 24 built-in `WebSocket` supports custom `User-Agent`, 16 MiB frame bound, and timeouts under strict types without `as`; otherwise adopt `ws` package.
+- **Observable pass condition:** `pnpm run check` proves WS auth handshake, `auth_invalid` -> `AUTH_FAILED`, `id`/`type` demux ignoring interleaved `event` frames, reserved `id`/`type` rejection, all deferred-family prefixes (`hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, `call_service` on `hassio.*`), closed exact-string read allowlist, and non-allowlisted commands sent once with no preview or confirmation, refused with `WRITE_DISABLED` under `HA_AXI_READ_ONLY=true`.
+
+### S1e - Write coordinator, pre-dispatch intent journal, and crash recovery (~400 LOC)
+
+- **Stage:** Stage 1 | **Prerequisites:** `S1c`, `S1d`
+- **Operations:** `OP-009` (coordinator contract) | **Cases:** `CRED-007` (`writes.log`), `AC-026`
+- **Touched boundaries:** `src/core/writes/`, `src/features/core/writes-status.ts`.
+- **Key requirement:** Exhaustive table test over `HA_AXI_READ_ONLY` (true/false) x `writes.allowWrites` (true/false) x grant-in-`writes.operations` (yes/no) x mode (preview/execute) x digest (missing/valid/expired/mismatched/stale-before-state) x journal append (ok/fail) x killed-process orphaned intent + fresh-process `--request-id` retry (`UNKNOWN_OUTCOME`, 1 total upstream mutation, `writes status <entryId>` recovery).
+- **Observable pass condition:** `pnpm run check` proves the full gate matrix, `writes.log` redaction, and orphaned-intent recovery for the dedicated write commands.
+
+### S1f - Cross-repo Artium admission and hosted verification (~400 LOC)
+
+- **Stage:** Stage 1 | **Prerequisites:** `S1e`
+- **Cases:** `CRED-008`
+- **Touched boundaries (local `artium-axi` branch referenced via `ARTIUM_AXI_REPO`, failing closed if unset, no hosted CI):** `src/shared/api.ts` (closed `toolSchema` + per-invocation write-policy mapping), `tools/package.json`, `tools/pnpm-lock.yaml`, `tools/integrity.json`, `tools/inventories/ha-axi.json` (`confirmedWrites` + `blockedCommands`), `tools/offered-review.json`, `src/server/adapters/credential-profile.ts` (reject `http://`/`allowInsecureHttp`, block `--config`/`--profile`/`--header`/`profile set`/`profile remove`, strip caller `writes` and re-inject host-authorized `writes`), `docs/tool-credentials.md`, `docs/safety.md`, plus `ha-axi` `test:artium` driving fake **HTTPS** HA (test CA via `NODE_EXTRA_CA_CERTS`).
+- **Observable pass condition:** `pnpm run check` (including Artium's own `pnpm check`) proves `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api`/`ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`/`--payload-file`/`--stdin` (and outside-directory refusal), output bounds, `SIGTERM` mid-write leaving intent journal intact after temp cleanup, and blocked flags/`http://` rejection.
+
+### S2 - Diagnostics feature (~350 LOC)
+
+- **Stage:** Stage 2 | **Prerequisites:** `S1f`
+- **Operations:** `OP-003`, `OP-004`, `OP-005`, `OP-006` | **Cases:** `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-031`
+- **Fixtures:** `fixtures/system-log-list.json`, `fixtures/repairs-list.json`, `fixtures/template-response.txt`, `fixtures/history-minimal.json`, `fixtures/logbook-empty.json`
+- **Touched boundaries:** `src/features/diagnostics/`, generated registry + `artium-axi` inventory sync.
+- **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, `text/plain` template render, history rows, and Artium dispatch.
+
+### S3 - States, bare home summary, actions, and events (~450 LOC)
+
+- **Stage:** Stage 2 | **Prerequisites:** `S1f`, `S2`
+- **Operations:** `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-026` | **Cases:** `TYPE-003` (malformed state), `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-026`, `AC-027`, `AC-028`
+- **Fixtures:** `fixtures/state-sun.json`, `fixtures/rest-404-entity.json`, `fixtures/synthetic-malformed-state.json`, `fixtures/services-ws.json`, `fixtures/call-service-result.json`, `fixtures/synthetic-state-set.json`, `fixtures/synthetic-event-fire.json`
+- **Touched boundaries:** `src/features/states/`, `src/features/actions/`, `src/features/core/home.ts`, generated registry + `artium-axi` inventory sync.
+- **Observable pass condition:** `pnpm run check` proves bare `ha-axi` home summary, `INVALID_RESPONSE` on malformed state, `actions call` (entity readback, async unchanged state -> `executed_unverified`, non-entity target, `--return-response`, dangerous-service hard-deny), `states set` readback, and `events fire` (`executed_unverified`, no entity readback).
+
+### S4a - Automations and execution traces (~450 LOC)
+
+- **Stage:** Stage 3 | **Prerequisites:** `S1f`, `S3`
+- **Operations:** `OP-011`, `OP-012` | **Cases:** `AC-012`, `AC-013`
+- **Fixtures:** `fixtures/automation-config.json`, `fixtures/automation-write-ok.json`, `fixtures/trace-list-sample.json`, `fixtures/trace-get-sample.json`, `fixtures/rest-404-resource.json`
+- **Touched boundaries:** `src/features/automations/`, generated registry + `artium-axi` inventory sync.
+- **Observable pass condition:** `pnpm run check` proves state-based listing (`attributes.id`), YAML-only `NOT_EDITABLE` on 404, `traces` + `trace-get <id> <run_id>`, `ALREADY_EXISTS` on create, stale-preview `CONFIRMATION_MISMATCH` on update, readback, and 404 delete confirmation.
+
+### S4b - Scripts and scenes (~350 LOC)
+
+- **Stage:** Stage 3 | **Prerequisites:** `S4a`
+- **Operations:** `OP-013`, `OP-014`, `OP-024`, `OP-025` | **Cases:** `AC-014`, `AC-015`, `AC-029`, `AC-030`
+- **Fixtures:** `fixtures/script-config.json`, `fixtures/synthetic-scene-config.json`, `fixtures/automation-write-ok.json`, `fixtures/rest-404-resource.json`
+- **Touched boundaries:** `src/features/scripts/`, `src/features/scenes/`, generated registry + `artium-axi` inventory sync.
+- **Observable pass condition:** `pnpm run check` proves object_id / `attributes.id` resolution, empty scene `0 results`, YAML-only `NOT_EDITABLE`, and full CRUD with readback and 404 delete confirmation.
+
+### S5 - Registries (entity, device, area, floor, label) (~450 LOC)
+
+- **Stage:** Stage 4a | **Prerequisites:** `S1f`, `S3`
+- **Operations:** `OP-015`, `OP-016`, `OP-017` | **Cases:** `AC-016`, `AC-017`, `AC-018`
+- **Fixtures:** `fixtures/registry-entity-sample.json`, `fixtures/label-create-result.json`, `fixtures/synthetic-registry-writes.json`
+- **Touched boundaries:** `src/features/registries/`, generated registry + `artium-axi` inventory sync.
+- **Key implementation requirements:** Entity `update` supports `area_id`, `labels`, `name`, `icon`, `disabled_by`, `hidden_by`, `new_entity_id` (preview warns explicitly on disable/rename hazards); device `update` supports `area_id`, `labels`, `name_by_user`, `disabled_by`; area/floor `create` returns generated `area_id`/`floor_id`; delete verifies absence via subsequent list readback.
+- **Observable pass condition:** `pnpm run check` proves all 5 list filters, label/area/floor CRUD, entity/device updates with hazard warnings, and Artium dispatch.
+
+### S6 - Helpers across all 9 types with read-modify-write (~550 LOC)
+
+- **Stage:** Stage 4b | **Prerequisites:** `S1f`, `S3`
+- **Operations:** `OP-018`, `OP-019` | **Cases:** `AC-019`, `AC-020`
+- **Fixtures:** `fixtures/helper-input-boolean.json`, `fixtures/synthetic-helpers-other.json`
+- **Touched boundaries:** `src/features/helpers/`, generated registry + `artium-axi` inventory sync.
+- **Key implementation requirements:** Table-driven Zod schema map and public CLI lifecycle test covering **all 9 helper types** (`input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`), each using its exact `<type>_id` key, proving read-modify-write field preservation, explicit `--clear-icon` removal, stale-preview `CONFIRMATION_MISMATCH`, and delete readback.
+- **Observable pass condition:** `pnpm run check` passes the 9-type helper table test and Artium dispatch.
+
+### S7 - Strategy-safe Lovelace dashboards (~400 LOC)
+
+- **Stage:** Stage 4c | **Prerequisites:** `S1f`, `S3`
+- **Operations:** `OP-020`, `OP-021` | **Cases:** `AC-021`, `AC-022`
+- **Fixtures:** `fixtures/dashboard-config-strategy.json`, `fixtures/dashboard-config-views.json`
+- **Touched boundaries:** `src/features/dashboards/`, generated registry + `artium-axi` inventory sync.
+- **Observable pass condition:** `pnpm run check` proves `views` vs `strategy` union (`TYPE-002`), default overview (`url_path: null`), `lovelace/dashboards/update` metadata edit, `STRATEGY_OVERWRITE_REFUSED` without `--replace-strategy`, successful save + readback with `--replace-strategy --execute --confirm <digest>`, stale-preview rejection, and `url_path` vs `dashboard_id` mapping.
+
+### S8 - Opt-in live commissioning against HAOS
+
+- **Stage:** Stage 5 | **Prerequisites:** `S1a` to `S7` green offline, explicit owner approval for live writes, dedicated admin Long-Lived Access Token via SecretRef.
+- **Live checklist (excludes offline-only fault/hostile-input cases `AC-008`, `AC-024` hostile inputs, `AC-026`, `CRED-002`, `CRED-005`, `CRED-007`):**
+  1. Read-only live replay: `AC-001` to `AC-007`, `AC-009`, `AC-012`, `AC-014`, `AC-016`, `AC-019`, `AC-021`, `AC-023`, `AC-025` (allowlisted WS read such as `get_config`, since `P-023` is vendor-error evidence), `AC-027`, `AC-031`, and live `CRED-008` (`doctor` + preview under `HA_AXI_READ_ONLY=true` through Artium HTTPS).
+  2. Approved self-cleaning writes using per-run unique IDs (`ha_axi_probe_<run_id>`), pre-create absence checks, and run-owned cleanup following [probes/self-cleaning-writes.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/probes/self-cleaning-writes.md): replays `AC-010`, `AC-013`, `AC-017`, `AC-020`, `AC-022` and closes `P-010`, `P-026`, `P-024`, `P-017`, `P-017E`, `P-019B` (all 8 helper types), `P-021B`, `P-022W`, `P-023W`.
+  3. **Disposable HA container mandatory** for `P-014` / `P-025` (scene config writes, because HA Core `scene.py` assigns IDs to unrelated scenes lacking them; keep pending if no disposable container is available) and `P-017D` (device registry update, which requires a disposable test device).
+- **Exit check:** Results recorded separately from offline passes with timestamp, HAOS version, and per-probe outcome; skipped probes remain marked pending.

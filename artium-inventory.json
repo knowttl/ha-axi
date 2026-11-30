@@ -1,0 +1,11 @@
+{
+  "tool": "ha-axi",
+  "commands": [
+    {
+      "name": "help",
+      "effect": "read",
+      "summary": "List every ha-axi command with its effect"
+    }
+  ],
+  "confirmedWrites": []
+}

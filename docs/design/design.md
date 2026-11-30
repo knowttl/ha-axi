@@ -1,0 +1,181 @@
+<!-- snapshot as_of=2026-11-30 truth=none -->
+
+# Design: ha-axi
+
+Status: approved on 2026-11-30 (revised after Council Round 2), amended on 2026-11-30 for the owner decisions recorded in [Amendments](#amendments-2026-11-30).
+Source: copied from the approved pack at `knowttl/brytton@14ca0f54`, `projects/ha-axi/api-evidence/design.md` (private repository); this copy in `knowttl/ha-axi` is now the authoritative design.
+Authoritative foundation: [foundation.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/foundation.md).
+Authoritative credentials: [credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md).
+Evidence index: [manifest.json](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/manifest.json).
+Single owner for: command surface, write grant vocabulary, preview/execute/intent-journal semantics, error/exit codes, raw fallback policy, and Artium hosted contract.
+
+## 1. Expected user outcome and recorded decisions
+
+**User outcome:** Give an AI agent full, safe, UI-free command-line management of a Home Assistant OS (HAOS) instance, both standalone and through `artium-axi`, with strong TypeScript typing, read + write coverage in v1, preview-before-write safety, durable intent journaling, readback verification, and raw REST/WebSocket fallbacks for any uncovered endpoint.
+
+### Recorded decisions (approved 2026-11-30)
+
+1. **Stack & layout:** Strict TypeScript (ESM) on Node `>=24.11.0`, feature-folder architecture, zero telemetry ([foundation.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/foundation.md)).
+2. **Hosted Artium TLS:** Hosted Artium is **HTTPS-only in v1**; `allowInsecureHttp: true` is a standalone-only deviation restricted to local/private targets ([credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md)).
+3. **Preview vs execute under read-only:** `HA_AXI_READ_ONLY=true` blocks **execution only**, allowing previews (which perform read-only before-state lookups and send zero mutating requests) to produce time-bounded confirmation digests under Artium.
+4. **Pre-dispatch intent journaling:** Every dedicated write command persists and fsyncs a redacted `intent` entry in `writes.log` **before** dispatching the mutation, then appends an `outcome` entry afterwards.
+
+## Amendments (2026-11-30)
+
+Brytton decided the following on 2026-11-30, after the council-approved design.
+Where this section and older text in the approved pack disagree, this section and the amended text below win.
+
+1. **Public repository, MIT:** The product repository is `knowttl/ha-axi`, public, under the MIT licence.
+   Only sanitized, synthetic or already-published material may be committed; raw private captures stay in the private pack.
+2. **Raw fallbacks follow the axi passthrough policy:** `ha-axi api` and `ha-axi ws` send writes through exactly like reads.
+   There is no write grant, no preview, no `--confirm` digest and no intent journal on the raw fallbacks.
+   The only refusal of a raw write is an operator-set `HA_AXI_READ_ONLY` with the explicit value `true` (or `1`), which fails with `WRITE_DISABLED` (exit `4`) before any request is sent.
+   The dedicated commands keep the approved preview, `--execute --confirm <digest>` and pre-dispatch intent-journal design unchanged.
+   The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, integration config flows, user and auth management, and YAML file edits) stay out of scope: the raw fallbacks still refuse them for reads and writes alike, as a scope boundary rather than a write gate.
+   The former raw grants `api.raw.write` and `ws.raw.write` are removed from the grant vocabulary.
+   Raw dangerous-service blocks that are not part of a deferred family (`homeassistant.restart`, `homeassistant.stop`, `execute_script`) no longer apply to the raw fallbacks; `ha-axi actions call` keeps its own hard-deny of `homeassistant.restart` and `homeassistant.stop`.
+3. **Development runs on WSL:** Day-to-day development and the `pnpm run check` gate run on Linux under WSL 2.
+   Native Windows behaviour (for example the `CRED-005` DACL check) is verified by running the Windows build of Node against the same checkout when that unit needs it, and is reported as unverified when Windows Node is unavailable.
+
+Consequences for the typed contracts:
+
+- `TYPE-002` operation effect is `read`, `write` or `passthrough`; the raw `api` and `ws` commands are `passthrough` and carry no grant ID (implemented in `src/core/registry/types.ts`).
+- `TYPE-005` requires a grant ID for every `write` command only; `passthrough` commands are listed in the generated inventory without one.
+- `AC-024` (amended): given a full URL, percent-encoded or `..` traversal, a deferred-family route (`/api/hassio*`, `/api/hassio_ingress/*`, `/api/backup*`, `/api/hacs*`, `/api/config/config_entries/flow*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*`, `/api/services/hassio/*`), a forbidden header, a redirect response, an unknown REST route or a mutating route, `ha-axi api` normalizes the path and rejects invalid, deferred-family and forbidden-header requests before resolving credentials, rejects redirects, refuses non-allowlisted routes with `WRITE_DISABLED` and zero requests sent when `HA_AXI_READ_ONLY=true`, and otherwise dispatches the request once and returns the HTTP status and vendor body.
+- `AC-025` (amended): given interleaved event frames, a reserved `id`/`type` override, a deferred-family command (`hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, `call_service` on `hassio.*`), or a command outside the read-safe allowlist, `ha-axi ws` demultiplexes by `id` and `type: "result"`, rejects overrides and deferred-family commands, maps `unknown_command` and `auth_invalid` cleanly, refuses non-allowlisted commands with `WRITE_DISABLED` when `HA_AXI_READ_ONLY=true`, and otherwise sends the command once and returns the result frame.
+- The private pack's `manifest.json` still carries the pre-amendment `AC-024` and `AC-025` text and the `api.raw.write`/`ws.raw.write` wording; it is reconciled in the pack, not in this repository.
+
+## 2. Scope: v1 capabilities and v2 exclusions
+
+Every selected v1 capability ships its reads and documented writes together in the same build stage.
+
+### In scope for v1 (`OP-001` through `OP-026`)
+
+| Family | Reads | Writes | Operations |
+|---|---|---|---|
+| **Core & Diagnostics** | Instance status/config (`GET /api/config`), `doctor`, `writes status <entryId>`, config validation (`POST /api/config/core/check_config`), structured logs (`WS system_log/list`), repairs & integrations (`WS repairs/list_issues`, `config_entries/get`), template render (`POST /api/template`), history & logbook (`GET /api/history/period/...`, `GET /api/logbook/...`) | None in this family (config validation and template render are read-only POSTs) | `OP-001` to `OP-006` |
+| **States, Actions & Events** | List/get entity states (`GET /api/states`), bare `ha-axi` home summary, discover domain actions (`WS get_services`) | Execute actions (`WS call_service` with optional `return_response`), set synthetic state (`POST /api/states/{id}`), fire custom event (`POST /api/events/{type}`) | `OP-007` to `OP-010`, `OP-026` |
+| **Automations, Scripts & Scenes** | List via `GET /api/states` (`attributes.id` for UI automations/scenes; object_id for scripts), get storage configs (`/api/config/{component}/config/{id}`), execution traces (`WS trace/list`, `trace/get`) | Create, update, and delete storage automations, scripts, and scenes (`POST` / `DELETE /api/config/{component}/config/{id}`) | `OP-011` to `OP-014`, `OP-024`, `OP-025` |
+| **Registries** | List entity, device, area, floor, and label registries (`WS config/*_registry/list`) | CRUD labels, areas, and floors; update entity and device metadata (`WS config/*_registry/{create,update,delete}`) | `OP-015` to `OP-017` |
+| **Helpers** | List all 9 helper types (`input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`) | Create, read-modify-write update, and delete across all 9 helper types (live CRUD verified for `input_boolean`; other 8 types pending live commissioning) | `OP-018` to `OP-019` |
+| **Dashboards (Lovelace)** | List dashboards, inspect config (`views` and `strategy` shapes, plus `url_path: null` for default overview), list resources | Create, update metadata (`lovelace/dashboards/update`), and delete storage dashboards; save dashboard config with strategy-overwrite guard | `OP-020` to `OP-021` |
+| **Raw Fallbacks** | `ha-axi api` (REST under `/api/`) and `ha-axi ws` (WebSocket commands) | Same commands under the axi passthrough policy: writes go through like reads with no grant, preview, confirmation or journal, and are refused only when `HA_AXI_READ_ONLY=true` | `OP-022` to `OP-023` |
+
+### Deferred to v2 (refused as out of scope on raw fallbacks in v1, for reads and writes alike)
+
+- **Supervisor add-ons & OS management:** REST `/api/hassio`, `/api/hassio/*`, `/api/hassio_ingress/*`; WS `hassio/*`, `supervisor/*`
+- **Backups:** REST `/api/backup`, `/api/backup/*`; WS `backup/*`
+- **HACS & custom repository management:** REST `/api/hacs`, `/api/hacs/*`; WS `hacs/*`
+- **Integration config flows:** REST `/api/config/config_entries/flow`, `/api/config/config_entries/flow/*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*`; WS `config_entries/flow/*`
+- **User & auth management:** WS `auth/*`, `config/auth/*`, `config/auth_provider/*`
+- **Direct `/config/*.yaml` file edits:** Not exposed by HA Core REST/WS APIs.
+
+## 3. Live API findings and verification limits
+
+Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and direct LAN `http://<lan-host>:8123`) surfaced these behaviours:
+
+1. **Cloudflare Error 1010 on default HTTP user agents (`P-022`):** Default `Python-urllib` returned HTTP 403 (`browser_signature_banned`). Explicit `User-Agent: ha-axi-probe/0.1` returned HTTP 200. `ha-axi` always sends `User-Agent: ha-axi/<version>` on REST requests (and on WS handshakes, to be verified in the `S1d` transport spike).
+2. **`GET /api/error_log` returned HTTP 404 (`P-003`):** Observed on HAOS 2026.11.3 over both Cloudflare and LAN (likely specific to Supervisor/HAOS installs). `ha-axi logs list` uses WS `system_log/list`, which returned structured entries.
+3. **WebSocket subscription commands interleave `event` frames:** Observed during `system_health/info` probing and documented in HA WebSocket API docs (captured as synthetic `fixtures/synthetic-ws-interleaved-event.json`). WS transport demultiplexes strictly by `id` and `type: "result"`.
+4. **Helper `update` drops omitted optional fields (`P-019`):** `input_boolean/update` with only `name` wiped `icon`. `ha-axi helpers update` performs read-modify-write and requires `--clear-<field>` to drop fields. Only `input_boolean` was non-empty and CRUD-probed live; the other 8 helper types (`P-019B`) remain pending live commissioning.
+5. **Lovelace `strategy` vs `views`, `url_path: null`, and ID normalization (`P-020`, `P-021`):** Default (`url_path: null`) and custom dashboards returned `{"strategy": ...}`. `dashboards save` refuses to overwrite a strategy dashboard without `--replace-strategy` (`STRATEGY_OVERWRITE_REFUSED`). `lovelace/dashboards/create` normalizes hyphens to underscores (`ha-axi-probe` -> `ha_axi_probe`), and `delete`/`update` take `dashboard_id` while `config`/`config/save` take `url_path`.
+6. **Non-JSON, YAML-only, and shape differences (`P-005`, `P-008`, `P-011`, `P-012`, `P-013`):** `POST /api/template` returns `200 text/plain`. REST `/api/services` returns a list while WS `get_services` returns a domain-keyed object. Automations use plural keys (`triggers`, `conditions`, `actions`). HA has no collection GET endpoint for automations/scripts/scenes; listing uses `GET /api/states` (`attributes.id` for UI automations/scenes; object_id for scripts). Missing storage config returns `404 {"message": "Resource not found"}` (observed in `P-012`); for an existing entity, `ha-axi` maps this to `NOT_EDITABLE` (YAML-only).
+7. **Pending live probes (12 unrun probes across 26 operations):** `P-010`, `P-026`, `P-024`, `P-014`, `P-025`, `P-017`, `P-017E`, `P-017D`, `P-019B`, `P-021B`, `P-022W`, `P-023W`. None of these have been run live yet; they will be exercised offline against the fake HA server once implemented (not claiming vendor verification from fakes), and exercised live only during opt-in Stage 5 (`S8`) commissioning.
+
+## 4. Command contract and write-safety semantics
+
+### Global conventions
+
+- **Content first:** Bare `ha-axi` renders a compact home summary (version, entity counts by domain, active repairs, recent warnings, next steps).
+- **Output:** TOON default (3 to 5 columns, pre-computed counts, explicit `0 results`, truncation with `--full`), `--json` for structured output, fail loud (`INVALID_ARGUMENT`) on unknown flags.
+- **Auth & config commands:** Defined in [credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) (`auth status`, `profile list`, `profile set`, `profile remove`, `config path`, `doctor`).
+- **Write journal inspection:** `ha-axi writes status <entryId>` reads `writes.log` for one record, and `ha-axi writes pending` lists unresolved intents (both read-only).
+
+### Native command groups
+
+- **Diagnostics:** `status`, `config check`, `logs list [--level ...]`, `repairs list`, `integrations list`, `template render <expr>`, `history get <entity_id> --since <dur>`, `logbook list [--entity ...] --since <dur>`
+- **States, actions & events:** `states {list,get,set}`, `actions {list,call [--payload-file <path> | --stdin]}`, `events fire <event_type> [--payload-file <path> | --stdin]`
+- **Automations, scripts & scenes:** `automations {list,get,traces,trace-get,create,update,delete}`, `scripts {list,get,create,update,delete}`, `scenes {list,get,create,update,delete}` (all create/update accept `--payload-file <path> | --stdin`)
+- **Registries:** `registries {entities,devices,areas,floors,labels} list`, plus `create`/`update`/`delete` on labels, areas, floors and `update` on entities/devices
+- **Helpers:** `helpers list [--type <type>]`, `helpers {create,update,delete} <type> ...` (`--clear-<field>` on update)
+- **Dashboards:** `dashboards {list,get,resources,create,update,save,delete}` (`--url-path <path>` or default `null`; `--replace-strategy` on save; `save` accepts `--payload-file <path> | --stdin`)
+
+### Authoritative write grant vocabulary (single owner)
+
+Every dedicated write command maps to exactly one grant ID checked by `TYPE-005`; the raw `passthrough` commands have no grant ID:
+
+| Grant ID | Scope | Notes |
+|---|---|---|
+| `actions.call` | `ha-axi actions call` | Hard-denies `hassio.*`, `homeassistant.restart`, and `homeassistant.stop` in v1 (dedicated command only; the raw fallbacks follow the passthrough policy) |
+| `states.set` | `ha-axi states set` | Synthetic state write |
+| `events.fire` | `ha-axi events fire` | Custom event fire |
+| `automations.write` / `automations.delete` | `automations {create,update}` / `delete` | `create` fails with `ALREADY_EXISTS` if ID exists |
+| `scripts.write` / `scripts.delete` | `scripts {create,update}` / `delete` | `create` fails with `ALREADY_EXISTS` if ID exists |
+| `scenes.write` / `scenes.delete` | `scenes {create,update}` / `delete` | `create` fails with `ALREADY_EXISTS` if ID exists |
+| `registries.write` / `registries.delete` | `registries {create,update}` / `delete` | Entity/device updates warn on disable/rename hazards |
+| `helpers.create` / `helpers.update` / `helpers.delete` | `helpers {create,update,delete}` | Delete gated separately from create/update |
+| `dashboards.write` / `dashboards.delete` | `dashboards {create,update,save}` / `delete` | `save` on strategy dashboard requires `--replace-strategy` |
+
+### Write lifecycle: preview, confirmation, pre-dispatch intent, and crash recovery
+
+This lifecycle applies to the dedicated write commands only; the raw fallbacks follow the passthrough policy below.
+
+
+1. **Preview (allowed under `HA_AXI_READ_ONLY=true`):** Any mutating command without `--execute` validates arguments, performs only the read calls needed to capture before-state (showing diffs for updates), computes a self-describing confirmation token `<issuedAtEpoch>.<sha256>` where `<sha256>` is the canonical RFC 8785 JSON hash over `(grantId, origin, normalizedRequest, baseStateHash, issuedAtEpoch)` with a **5-minute TTL** (stateless writes like `events fire` use `baseStateHash: "none"`), prints the preview, token, and `expiresAt`, and exits `0` with **zero mutating requests sent**. (Write grants are the security control; the token is a confirmation and drift guardrail.)
+2. **Authorization & `--request-id` lookup order (before new-dispatch TTL/state checks):** Running with `--execute` first checks `HA_AXI_READ_ONLY !== true`, `writes.allowWrites === true`, and exact `grantId` in `writes.operations`. Next, under a short check-and-append journal lock (with stale-PID cleanup for dead holders), if `--request-id <id>` is present:
+   - If `requestId` matches an existing terminal outcome (`executed_verified`, `executed_unverified`, `executed_mismatch`, `failed`) for the same normalized request, return that recorded outcome without re-dispatching (even if the original confirmation token has expired or state has since changed).
+   - If `requestId` matches an orphaned `intent` (no outcome) **or** a recorded `unknown_outcome`, **refuse duplicate dispatch**, exit with `UNKNOWN_OUTCOME` (exit `7`), and print the existing `entryId` plus `ha-axi writes status <entryId>` and the reconciliation hint.
+3. **Confirmation validation (new dispatches only):** Require `--confirm <issuedAtEpoch>.<sha256>` (missing -> `CONFIRMATION_REQUIRED`; `now - issuedAtEpoch > 300s` -> `CONFIRMATION_EXPIRED`; recomputed hash mismatch or changed before-state on re-read -> `CONFIRMATION_MISMATCH`).
+4. **Pre-dispatch durable intent:** Append and `fsync` a redacted `intent` JSONL record (`entryId`, `requestId`, `grantId`, `target`, `digest`, `timestamp`) to `writes.log` **before** sending any mutating request, then release the check-and-append lock. If appending fails, abort immediately before dispatch.
+5. **Dispatch & outcome recording:** After dispatch, append a redacted `outcome` record with one of the exact states in `TYPE-002`:
+   - `executed_verified`: readback confirmed expected state/object or `404` absence after delete.
+   - `executed_unverified`: write acknowledged (`200` / WS `success: true`) where deterministic readback does not apply (`events fire`, non-entity `actions call`, or async entity transition still in progress after bounded wait); prints a check hint.
+   - `executed_mismatch`: write acknowledged but readback observed a conflicting state (exits `6` with `READBACK_MISMATCH`).
+   - `unknown_outcome`: timeout, disconnect, or process interruption after intent append (or outcome-append failure after dispatch); exits `7` with `UNKNOWN_OUTCOME`, prints `entryId` + `ha-axi writes status <entryId>` + reconciliation hint, and never auto-retries.
+   - `failed`: upstream rejected the write cleanly (`UPSTREAM_ERROR`, `FORBIDDEN`, etc.).
+   - (`preview` and `refused` complete the 7-member `TYPE-002` union for non-dispatched paths.)
+6. **Idempotency rules:** `create` refuses an existing ID with `ALREADY_EXISTS`; `delete` of a missing ID returns `NOT_FOUND` (or succeeds idempotently when `--if-exists` is passed). Residual external race window where HA lacks server-side CAS is documented.
+
+### Raw API fallbacks (passthrough policy, single classifier)
+
+Both `ha-axi api` and `ha-axi ws` share one classifier over the final normalized request, exposed identically in the CLI and generated Artium inventory. **Precedence order: (1) Normalization & structural validation -> (2) Deferred-family scope refusal (reads and writes alike) -> (3) Closed read-safe allowlist -> (4) Everything else is a write, refused with `WRITE_DISABLED` only when `HA_AXI_READ_ONLY=true` and otherwise dispatched once like a read.**
+Raw calls never enter the write coordinator: no grant check, preview, confirmation digest or `writes.log` intent.
+
+- **`ha-axi api <METHOD> <path> [--query k=v] [--header k:v] [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>]`**
+  - Normalizes path relative to `/api/` (percent-decoding traversal checks, collapsing `//`, lowercase prefix checks) BEFORE resolving credentials. Rejects full URLs, host/scheme overrides, `..` / `%2e%2e` traversal, credentials in path/query/args, and forbidden `--header` keys (`Authorization`, `Proxy-Authorization`, `Cookie`, `Host`).
+  - **Out of scope in v1 (refused for every method):** `/api/hassio`, `/api/hassio/*`, `/api/hassio_ingress/*`, `/api/backup`, `/api/backup/*`, `/api/hacs`, `/api/hacs/*`, `/api/config/config_entries/flow`, `/api/config/config_entries/flow/*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*`, and `/api/services/hassio/*`.
+  - Never follows HTTP redirects on raw calls (rejects any 3xx redirect response with `UPSTREAM_ERROR`).
+  - **Closed read-safe allowlist:** `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/*`, `/api/services`, `/api/history/period/*`, `/api/logbook/*`, `/api/calendars`, `/api/calendars/*`; `POST` on `/api/config/core/check_config`, `/api/template`. Every other allowed route is a write and passes through unless `HA_AXI_READ_ONLY=true`.
+  - Bounds response size (default 512 KiB with truncation notice), applies mandatory redaction ([credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md)), and returns HTTP status + vendor body without reshaping.
+- **`ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>]`**
+  - Transport owns and reserves envelope fields `id` and `type`; caller payloads containing `id` or `type` are rejected with `INVALID_ARGUMENT`.
+  - **Out of scope in v1 (refused for reads and writes):** `hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, and `call_service` targeting `hassio.*`.
+  - **Guardrail note (also documented in Artium `docs/safety.md`):** Under the passthrough policy the raw fallbacks are not a safety boundary: a full HA admin token can perform any in-scope write through them, and the only operator control is `HA_AXI_READ_ONLY=true`. The deferred-family refusal keeps v2 surfaces out of v1, and is not a security boundary either, because stored scripts and automations can still invoke services indirectly.
+  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only). Every other allowed WS command is a write and passes through unless `HA_AXI_READ_ONLY=true`.
+  - Demultiplexes by `id` and `type: "result"` (ignoring interleaved `event` frames) and applies mandatory redaction.
+
+## 5. Error codes, exit codes, and Artium hosted contract
+
+| Exit code | Error codes | Meaning |
+|---|---|---|
+| `0` | (none) | Success or clean preview |
+| `2` | `INVALID_ARGUMENT`, `CONFIG_INVALID`, `CONFIG_INSECURE`, `CONFIG_MOVED` (reserved), `PROFILE_REQUIRED`, `PROFILE_AMBIGUOUS`, `PROFILE_NOT_FOUND` | Usage, configuration, or profile error |
+| `3` | `AUTH_REQUIRED`, `AUTH_FAILED`, `FORBIDDEN` | Missing/rejected token or insufficient HA role |
+| `4` | `WRITE_DISABLED`, `CONFIRMATION_REQUIRED`, `CONFIRMATION_MISMATCH`, `CONFIRMATION_EXPIRED`, `STRATEGY_OVERWRITE_REFUSED` | Write-policy or confirmation refusal |
+| `5` | `NOT_FOUND`, `NOT_EDITABLE`, `ALREADY_EXISTS` | Resource state error |
+| `6` | `INVALID_RESPONSE`, `READBACK_MISMATCH`, `UPSTREAM_ERROR`, `UPSTREAM_UNREACHABLE`, `UPSTREAM_TIMEOUT` | Upstream transport, schema, or readback failure |
+| `7` | `UNKNOWN_OUTCOME` | Dispatched write with uncertain remote outcome (intent journaled) |
+
+### Artium hosted contract (`S1f`)
+
+- **Package artifacts:** Ships `axi-credential.schema.json`, generated `artium-inventory.json` (with `confirmedWrites` mapped from grant IDs and `blockedCommands`), and packaged skill guidance.
+- **Host-side `artium-axi` adapter updates (`S1f`):** Adds `ha-axi` to closed `toolSchema` and per-invocation write-policy mapping in `src/shared/api.ts`, pins package in `tools/package.json` + `tools/pnpm-lock.yaml` + `tools/integrity.json`, imports `tools/inventories/ha-axi.json` + `tools/offered-review.json`, registers hosted restrictions in `src/server/adapters/credential-profile.ts` (blocking `--config`, `--profile`, `--header`, `profile set`, `profile remove`, and rejecting `http://` / `allowInsecureHttp`), configures `ha-axi doctor` as the fixed credential test, documents setup in `docs/tool-credentials.md` and `docs/safety.md`, and passes Artium's own `pnpm check`.
+- **Hosted raw passthrough:** The generated inventory marks `api` and `ws` as `passthrough` with no grant ID; Artium runs them with `HA_AXI_READ_ONLY=true` unless its own host policy authorizes a write-capable invocation, in which case it sets `HA_AXI_READ_ONLY=false`.
+- **Hosted inputs, bounds & cancellation:** File inputs (`--body-file`, `--payload-file`) are materialized by Artium inside the per-call private `TMPDIR`/`HOME` (any path outside is rejected); `--stdin` is size-bounded; stdout/stderr enforce Artium output bounds; mid-write cancellation sends `SIGTERM` after the pre-dispatch `intent` journal is on disk, leaving the recoverable intent entry intact after per-call temp cleanup.
+
+## 6. Complete operation and acceptance-case coverage map
+
+- **Operations (26):** `OP-001`, `OP-002`, `OP-003`, `OP-004`, `OP-005`, `OP-006`, `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-011`, `OP-012`, `OP-013`, `OP-014`, `OP-015`, `OP-016`, `OP-017`, `OP-018`, `OP-019`, `OP-020`, `OP-021`, `OP-022`, `OP-023`, `OP-024`, `OP-025`, `OP-026` ([manifest.json](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/manifest.json)).
+- **Functional acceptance cases (31):** `AC-001`, `AC-002`, `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-012`, `AC-013`, `AC-014`, `AC-015`, `AC-016`, `AC-017`, `AC-018`, `AC-019`, `AC-020`, `AC-021`, `AC-022`, `AC-023`, `AC-024`, `AC-025`, `AC-026`, `AC-027`, `AC-028`, `AC-029`, `AC-030`, `AC-031`.
+- **Static & bstack cases (9):** `TYPE-001`, `TYPE-002`, `TYPE-003`, `TYPE-004`, `TYPE-005`, `TYPE-006`, `TYPE-007`, `TYPE-008`, `TYPE-009` ([foundation.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/foundation.md)).
+- **Credential conformance cases (8):** `CRED-001`, `CRED-002`, `CRED-003`, `CRED-004`, `CRED-005`, `CRED-006`, `CRED-007`, `CRED-008` ([credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md)).
