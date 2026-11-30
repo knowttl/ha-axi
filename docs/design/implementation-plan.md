@@ -63,7 +63,7 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **Stage:** Stage 1 | **Prerequisites:** `S1a`
 - **Cases:** `CRED-001`, `CRED-002`, `CRED-003`, `CRED-004` (resolver), `CRED-005`, `CRED-006`, `CRED-007` (core redactor)
 - **Touched boundaries:** `src/core/credentials/` (`paths.ts`, `config.ts`, `private-file.ts`, `redact.ts`), `src/features/core/` (`auth status`, `profile list/set/remove`, `config path`).
-- **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-005` (including native Windows `profile set` + `auth status` DACL verification when run on Windows, offline), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
+- **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-004` resolver behavior, `CRED-005` (see the `S1b` amendment for Windows coverage), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
 
 ### S1c - REST transport, output boundary, core health, and raw `api` reads (~350 LOC)
 

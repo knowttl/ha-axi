@@ -8,7 +8,7 @@ It follows the AXI Credential Standard v2 (with one approved standalone deviatio
 ## Status
 
 Unit `S1a` is in place: the repository scaffold, the `pnpm run check` gate with rule-proofs for `TYPE-001` to `TYPE-009`, the feature registry generator, the packaged skill and `--help` contract, and the offline network guard.
-Unit `S1b` adds the credentials core (`src/core/credentials/`): Credential Standard v2 paths, profiles and SecretRefs, the local LAN HTTP deviation, the private-file and Windows DACL module, core redaction, and the `auth status`, `profile list`, `profile set`, `profile remove` and `config path` commands.
+Unit `S1b` adds local credential and profile management.
 Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup
@@ -35,6 +35,16 @@ It must pass before a change is complete; [docs/testing.md](docs/testing.md) des
 pnpm run build
 node dist/cli.js --help
 ```
+
+Set `HA_AXI_TOKEN` in your environment to a Home Assistant long-lived access token, then save a profile that references it and check credential resolution locally.
+Replace `https://ha.example.com:8123` with your Home Assistant origin.
+
+```sh
+node dist/cli.js profile set home --origin https://ha.example.com:8123 --token-env HA_AXI_TOKEN
+node dist/cli.js auth status --profile home
+```
+
+The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
 
 ## Documentation
 
