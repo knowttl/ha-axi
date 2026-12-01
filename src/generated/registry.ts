@@ -34,6 +34,31 @@ export const registry: Registry = {
           "name": "config path",
           "effect": "read",
           "summary": "Print the config.json and writes.log paths"
+        },
+        {
+          "name": "doctor",
+          "effect": "read",
+          "summary": "Check the profile and credentials with one bounded GET /api/config"
+        },
+        {
+          "name": "status",
+          "effect": "read",
+          "summary": "Show the Home Assistant version, state, location and component count"
+        },
+        {
+          "name": "config check",
+          "effect": "read",
+          "summary": "Validate the Home Assistant configuration (read-only POST)"
+        }
+      ]
+    },
+    {
+      "name": "raw",
+      "commands": [
+        {
+          "name": "api",
+          "effect": "passthrough",
+          "summary": "Send a REST request under /api/; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused"
         }
       ]
     }

@@ -27,6 +27,17 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Native Windows tests exercise the system DACL and junction checks when run with Windows Node.
   `profile set` and `profile remove` register with effect `read` because they send no Home Assistant request; `S1f` blocks them for hosted Artium.
   Actual size: about 790 hand-written source lines plus about 490 credential test lines, above the ~450 estimate and within the ~800 ceiling.
+- **`S1c` as built:** The foundation's boundary rule (only `src/core/writes` may import `src/core/transport/mutate*`) still holds for raw writes.
+  `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
+  Raw `api` writes go through `src/core/writes/passthrough.ts`, which applies the single read-only gate after token resolution.
+  `S1e` builds the dedicated write coordinator beside it.
+  The [raw REST contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) describes the CLI behavior.
+  REST attaches the bearer after constructing the request.
+  The sender requests identity encoding and derives HTTP framing from the actual body buffer.
+  Typed JSON reads have a 16 MiB bound and use Zod to validate the response.
+  For raw responses, redaction runs before applying `--max-bytes` and before TOON encoding.
+  Valid JSON is parsed before applying secret-field redaction and redacting decoded strings.
+  Actual size is about 500 net hand-written source lines and 700 added TypeScript test and support lines, above the ~350 source estimate and within the ~800 source ceiling.
 
 ## Compact unit overview
 
@@ -65,13 +76,13 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **Touched boundaries:** `src/core/credentials/` (`paths.ts`, `config.ts`, `private-file.ts`, `redact.ts`), `src/features/core/` (`auth status`, `profile list/set/remove`, `config path`).
 - **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-004` resolver behavior, `CRED-005` (see the `S1b` amendment for Windows coverage), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
 
-### S1c - REST transport, output boundary, core health, and raw `api` reads (~350 LOC)
+### S1c - REST transport, output boundary, core health, and raw `api` passthrough (~350 LOC)
 
 - **Stage:** Stage 1 | **Prerequisites:** `S1b`
 - **Operations:** `OP-001`, `OP-002`, `OP-022` | **Cases:** `TYPE-003` (config), `CRED-004` (REST), `CRED-007` (raw REST output), `AC-001`, `AC-002`, `AC-023`, `AC-024` (amended)
 - **Fixtures:** `fixtures/core-config.json`, `fixtures/check-config-valid.json`, `fixtures/raw-api-calendars.json`, `fixtures/synthetic-rest-401.json`, `fixtures/synthetic-cloudflare-1010.json`
-- **Touched boundaries:** `src/core/transport/rest.ts`, `src/core/output/`, `src/features/core/` (`doctor`, `status`, `config check`), `src/features/raw/` (`api` classifier and passthrough), fake HA HTTP server.
-- **Observable pass condition:** `pnpm run check` proves `doctor` (single `GET /api/config`), `config check`, explicit `User-Agent`, `AUTH_FAILED` on 401, raw `api` read allowlist, raw writes dispatched once with no preview or confirmation and refused with `WRITE_DISABLED` under `HA_AXI_READ_ONLY=true`, URL-normalized rejection of all deferred-family routes (`/api/hassio*`, `/api/hassio_ingress/*`, `/api/backup*`, `/api/hacs*`, `/api/config/config_entries/*flow*`, `/api/services/hassio/*`), forbidden headers, traversal, and redirects.
+- **Touched boundaries:** `src/core/transport/`, `src/core/output/`, `src/core/writes/passthrough.ts`, `src/features/core/` (`doctor`, `status`, `config check`), `src/features/raw/` (`api` classifier and passthrough), fake Home Assistant server.
+- **Observable pass condition:** `pnpm run check` proves `doctor` (single `GET /api/config`), `config check`, explicit `User-Agent`, `AUTH_FAILED` on 401, and the [raw REST acceptance cases](design.md#raw-api-fallbacks-passthrough-policy-single-classifier).
 
 ### S1d - WebSocket transport spike and raw `ws` passthrough (~350 LOC)
 

@@ -17,7 +17,13 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi profile set <name> [--config <path>] --origin <url> (--token-env <VAR> | --token-file <path>) [--allow-insecure-http] [--allow-writes] [--allow-op <grantId>]...`: create or replace a profile; it writes `config.json` atomically with private permissions and never accepts a token value.
 - `ha-axi profile remove <name> [--config <path>]`: remove a profile.
 - `ha-axi config path [--config <path>]`: print the `config.json` and `writes.log` paths.
+- `ha-axi doctor [--profile <name>] [--config <path>]`: check the profile and token with one bounded `GET /api/config`; reports the Home Assistant version, state and component count.
+- `ha-axi status [--profile <name>] [--config <path>]`: show the version, state, location, time zone, config source and component count.
+- `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
+  A configuration reported as `invalid` is a validation result with exit `0`.
+- `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 
+`doctor`, `status` and `config check` return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
 ## Credentials
@@ -39,5 +45,4 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 ## Safety model
 
 - Dedicated write commands preview by default and execute only with `--execute --confirm <digest>` and an exact write grant.
-- The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` refuses them.
-- Supervisor, backups, HACS, integration config flows and YAML file edits are out of scope in v1.
+- Check the [raw fallback contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) before calling `api` for its write passthrough, read-only setting, supported routes, refused inputs and response limits.

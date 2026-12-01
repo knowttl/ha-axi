@@ -9,12 +9,14 @@ It follows the AXI Credential Standard v2 (with one approved standalone deviatio
 
 Unit `S1a` is in place: the repository scaffold, the `pnpm run check` gate with rule-proofs for `TYPE-001` to `TYPE-009`, the feature registry generator, the packaged skill and `--help` contract, and the offline network guard.
 Unit `S1b` adds local credential and profile management.
-Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
+Unit `S1c` adds the REST transport, `doctor`, `status`, `config check` and the raw `api` fallback.
+More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup
 
 Requires Node `>=24.11.0` and pnpm `10.34.6` (Corepack reads `packageManager` from `package.json`).
 Development runs on Linux, including WSL 2.
+The test suite also needs `openssl` on `PATH` to create the fake Home Assistant server's test CA.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -42,9 +44,12 @@ Replace `https://ha.example.com:8123` with your Home Assistant origin.
 ```sh
 node dist/cli.js profile set home --origin https://ha.example.com:8123 --token-env HA_AXI_TOKEN
 node dist/cli.js auth status --profile home
+node dist/cli.js doctor --profile home
+node dist/cli.js api GET /api/calendars --profile home
 ```
 
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
+The [raw REST contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` calls can write and how to enable read-only mode.
 
 ## Documentation
 

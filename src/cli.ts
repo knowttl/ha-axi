@@ -1,15 +1,19 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
+import { buffer } from "node:stream/consumers";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import { AxiError } from "./core/credentials/errors.ts";
 import { currentHost } from "./core/credentials/paths.ts";
 import { PrivateFiles } from "./core/credentials/private-file.ts";
 import { Redactor } from "./core/credentials/redact.ts";
-import { handlers, refusedFlag } from "./features/core/commands.ts";
+import { errorOutput, type Handler, refusedFlag, render } from "./core/output/command.ts";
+import { handlers as coreHandlers } from "./features/core/commands.ts";
+import { handlers as rawHandlers } from "./features/raw/commands.ts";
 import { registry } from "./generated/registry.ts";
 
 const packageSchema = z.object({ version: z.string() });
+const handlers: Readonly<Record<string, Handler>> = { ...coreHandlers, ...rawHandlers };
 
 function version(): string {
   const raw: unknown = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
@@ -28,7 +32,7 @@ function help(): string {
   });
 }
 
-function main(args: readonly string[]): number {
+async function main(args: readonly string[]): Promise<number> {
   const [first, ...rest] = args;
   if (rest.length === 0 && (first === undefined || first === "help" || first === "--help" || first === "-h")) {
     process.stdout.write(`${help()}\n`);
@@ -39,9 +43,6 @@ function main(args: readonly string[]): number {
     return 0;
   }
   const redactor = new Redactor();
-  const print = (value: Record<string, unknown>): void => {
-    process.stdout.write(`${redactor.text(encode(value))}\n`);
-  };
   const name = Object.keys(handlers).find((key) => key.split(" ").every((word, index) => args[index] === word));
   try {
     const handler = name === undefined ? undefined : handlers[name];
@@ -50,16 +51,17 @@ function main(args: readonly string[]): number {
       if (flag !== undefined) throw refusedFlag(flag);
       throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
     }
-    print(handler(args.slice(name.split(" ").length), { host: currentHost(), files: new PrivateFiles(), redactor }));
+    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: () => buffer(process.stdin) };
+    process.stdout.write(render(await handler(args.slice(name.split(" ").length), context), redactor));
     return 0;
   } catch (error) {
     if (!(error instanceof AxiError)) {
       process.stderr.write("Unexpected error\n");
       return 1;
     }
-    print({ error: { code: error.code, message: error.message }, ...(error.help.length > 0 ? { help: error.help } : {}) });
+    process.stdout.write(render(errorOutput(error), redactor));
     return error.exitCode;
   }
 }
 
-process.exitCode = main(process.argv.slice(2));
+process.exitCode = await main(process.argv.slice(2));
