@@ -1,0 +1,15 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": [
+    {
+      "entity_id": "light.example_lamp",
+      "area_id": "living_room",
+      "device_id": "01EXAMPLEDEVICE01",
+      "disabled_by": null,
+      "hidden_by": null,
+      "labels": []
+    }
+  ]
+}

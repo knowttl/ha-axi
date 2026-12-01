@@ -1,0 +1,54 @@
+{
+  "area_create": {
+    "id": 1,
+    "type": "result",
+    "success": true,
+    "result": {
+      "area_id": "ha_axi_probe_area",
+      "name": "ha_axi_probe_area",
+      "floor_id": null,
+      "icon": null,
+      "labels": [],
+      "aliases": []
+    }
+  },
+  "floor_create": {
+    "id": 2,
+    "type": "result",
+    "success": true,
+    "result": {
+      "floor_id": "ha_axi_probe_floor",
+      "name": "ha_axi_probe_floor",
+      "level": 1,
+      "icon": null,
+      "aliases": []
+    }
+  },
+  "entity_update": {
+    "id": 3,
+    "type": "result",
+    "success": true,
+    "result": {
+      "entity_entry": {
+        "entity_id": "input_boolean.ha_axi_probe_flag",
+        "area_id": "ha_axi_probe_area",
+        "labels": [
+          "ha_axi_probe_label"
+        ]
+      }
+    }
+  },
+  "device_update": {
+    "id": 4,
+    "type": "result",
+    "success": true,
+    "result": {
+      "id": "01EXAMPLEDEVICE01",
+      "area_id": "ha_axi_probe_area",
+      "labels": [
+        "ha_axi_probe_label"
+      ],
+      "disabled_by": null
+    }
+  }
+}

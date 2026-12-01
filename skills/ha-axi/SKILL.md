@@ -75,7 +75,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   A stored-config `404 Resource not found` returns `NOT_EDITABLE` when the state list has a script with that object ID or a scene with that `id` attribute, and `NOT_FOUND` otherwise.
   The same mapping applies to `update` and `delete`.
   Other HTTP 404 responses return `UPSTREAM_ERROR`.
-- Every `states`, `actions`, `events`, `automations`, `scripts` and `scenes` command accepts `--profile <name>` and `--config <path>`.
+- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes` and `registries` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
   The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
@@ -132,6 +132,28 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi scripts delete <id>` (grant `scripts.delete`) and `ha-axi scenes delete <id>` (grant `scenes.delete`) preview the redacted stored config with `after: null` and verify the `404 Resource not found` readback like automations.
 - For an update or delete, a change to the still-stored config between preview and execution returns `CONFIRMATION_MISMATCH` before dispatch.
   If an acknowledged automation, script or scene write cannot read back the config because the read request fails, the outcome is `executed_unverified`.
+- `ha-axi registries {entities,devices,areas,floors,labels} list` lists a registry sorted by its ID with a `count`, over the WebSocket registry list commands.
+  Entities show `entity_id`, `name`, `area_id`, `labels` and `status` (`enabled`, `disabled` or `hidden`), devices show `id`, `name` (the user's name first), `area_id`, `manufacturer` and `model`, areas show `area_id`, `name`, `floor_id` and `labels`, floors show `floor_id`, `name` and `level`, and labels show `label_id`, `name`, `color` and `description`.
+  Labels are joined with commas.
+  Filters match exactly: entities take `--domain`, `--area`, `--device` and `--label`, devices take `--area`, `--label` and `--manufacturer`, and areas take `--floor` and `--label`.
+  An entity's `--area` matches its own area assignment, not an area it inherits from its device, so use `--device` for those.
+  Floors and labels take no filters, and a filter a registry lacks returns `INVALID_ARGUMENT`.
+  An empty result prints `0 results` with the filters used.
+- `ha-axi registries {areas,floors,labels} create (--payload-file <path> | --stdin)` (grant `registries.write`) sends the JSON object to Home Assistant, which generates the ID.
+  Areas accept `name` (required), `aliases`, `floor_id`, `icon`, `labels`, `picture`, `temperature_entity_id` and `humidity_entity_id`, floors accept `name` (required), `level`, `icon` and `aliases`, and labels accept `name` (required), `icon`, `color` and `description`.
+  Any other key returns `INVALID_ARGUMENT` before credentials are resolved.
+  A registry entry whose name differs only by letter case returns `ALREADY_EXISTS` during preview or before dispatch on execute.
+  The readback lists the registry again and returns `executed_verified` with the generated ID (`area_id`, `floor_id` or `label_id`) under `details` when the entry has every requested field.
+  Otherwise it returns `READBACK_MISMATCH`.
+- `ha-axi registries {areas,floors,labels} update <id> (--payload-file <path> | --stdin)`, `ha-axi registries entities update <entity_id> (--payload-file <path> | --stdin)` and `ha-axi registries devices update <device_id> (--payload-file <path> | --stdin)` (grant `registries.write`) change only the fields in the payload, which must contain at least one.
+  Areas, floors and labels accept the same fields as `create`.
+  Entities accept `area_id`, `labels`, `name`, `icon`, `disabled_by` (`user` or `null`), `hidden_by` (`user` or `null`) and `new_entity_id`, and devices accept `area_id`, `labels`, `name_by_user` and `disabled_by`.
+  The preview shows the current and requested values of the changed fields under `changes`.
+  It adds `warnings` when an update disables an entity or a device, or renames an entity ID, because automations, scripts, scenes, dashboards and templates keep using the old name or lose the disabled entities.
+  An unknown ID returns `NOT_FOUND`, and a change to the changed fields between preview and execution returns `CONFIRMATION_MISMATCH` before dispatch.
+  The readback lists the registry again and compares the requested fields, treating `labels` and `aliases` as sets, and finds a renamed entity under its new ID.
+- `ha-axi registries {areas,floors,labels} delete <id>` (grant `registries.delete`) previews the stored entry with `after: null` and returns `executed_verified` when the registry list no longer has it, or `READBACK_MISMATCH` when it does.
+  Entities and devices have no delete command.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
