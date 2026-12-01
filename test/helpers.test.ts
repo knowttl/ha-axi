@@ -197,6 +197,16 @@ describe("helpers update safety", () => {
     expect(sends(ha, "/update")).toEqual([]);
   });
 
+  it("clears an optional counter bound by leaving it out of the sent record and verifies its absence", async () => {
+    store["counter"] = [samples["counter"] ?? {}];
+    const ha = await serve();
+    const counterArgs = ["helpers", "update", "counter", "example_cnt", "--clear-maximum"];
+    const { confirm } = await confirmFor(counterArgs, ha);
+    const run = await apply(counterArgs, ha, confirm);
+    expect([run.code, decode(run.stdout)]).toMatchObject([0, { outcome: "executed_verified" }]);
+    expect(sends(ha, "/update")).toEqual([{ type: "counter/update", counter_id: "example_cnt", ...withoutKeys(withoutId(samples["counter"] ?? {}), ["maximum"]) }]);
+  });
+
   it("drops null fields from a stored record instead of sending them back", async () => {
     store["input_text"] = [samples["input_text"] ?? {}];
     const ha = await serve();
@@ -279,7 +289,9 @@ describe("helpers update safety", () => {
     { name: "an empty options list", args: ["create", "input_select", "--stdin"], input: { name: "x", options: [] }, message: undefined },
     { name: "an empty update", args: ["update", "input_boolean", "flag", "--stdin"], input: {}, message: "Pass at least one field to change with --payload-file <path> or --stdin, or a --clear-<field> flag" },
     { name: "a clear flag the type lacks", args: ["update", "input_button", "press", "--clear-initial"], input: {}, message: "--clear-initial is not available for input_button; clearable fields: icon" },
-    { name: "a required field cleared", args: ["update", "input_number", "temp", "--clear-name"], input: {}, message: "--clear-name is not available for input_number; clearable fields: icon, initial, step, mode, unit_of_measurement" },
+    { name: "a timer setting Home Assistant defaults when omitted", args: ["update", "timer", "tea", "--clear-restore"], input: {}, message: "--clear-restore is not available for timer; clearable fields: icon" },
+    { name: "a counter step Home Assistant defaults when omitted", args: ["update", "counter", "cnt", "--clear-step"], input: {}, message: "--clear-step is not available for counter; clearable fields: icon, minimum, maximum" },
+    { name: "a required field cleared", args: ["update", "input_number", "temp", "--clear-name"], input: {}, message: "--clear-name is not available for input_number; clearable fields: icon, initial, unit_of_measurement" },
     { name: "a field both set and cleared", args: ["update", "input_boolean", "flag", "--stdin", "--clear-icon"], input: { icon: "mdi:flag" }, message: "icon is both set in the payload and cleared with --clear-icon" },
     { name: "a bad ID", args: ["delete", "input_boolean", "../x"], input: {}, message: "<id> must look like example_flag (lowercase letters, digits and underscores)" },
     { name: "an unknown flag", args: ["delete", "input_boolean", "flag", "--force"], input: {}, message: "Unknown flag --force" },

@@ -19,7 +19,7 @@ const icon = z.string().optional();
 const count = z.number().int();
 const day = z.array(z.strictObject({ from: z.string(), to: z.string(), data: z.record(z.string(), z.unknown()).optional() })).optional();
 
-function define(type: HelperType, required: z.ZodRawShape, optional: z.ZodRawShape): Helper {
+function define(type: HelperType, required: z.ZodRawShape, optional: z.ZodRawShape, clearable: readonly string[]): Helper {
   const shape = { name: z.string().min(1), ...required, ...optional };
   return {
     type,
@@ -27,20 +27,20 @@ function define(type: HelperType, required: z.ZodRawShape, optional: z.ZodRawSha
     idKey: `${type}_id`,
     create: z.strictObject(shape),
     update: z.strictObject(shape).partial(),
-    clearable: Object.keys(optional),
+    clearable,
     fields: Object.keys(shape).join(", "),
   };
 }
 
 export const HELPERS: readonly Helper[] = [
-  define("input_boolean", {}, { icon, initial: z.boolean().optional() }),
+  define("input_boolean", {}, { icon, initial: z.boolean().optional() }, ["icon", "initial"]),
   define("input_number", { min: z.number(), max: z.number() }, {
     icon,
     initial: z.number().optional(),
     step: z.number().positive().optional(),
     mode: z.enum(["box", "slider"]).optional(),
     unit_of_measurement: z.string().optional(),
-  }),
+  }, ["icon", "initial", "unit_of_measurement"]),
   define("input_text", {}, {
     icon,
     initial: z.string().optional(),
@@ -48,10 +48,10 @@ export const HELPERS: readonly Helper[] = [
     max: count.min(1).optional(),
     pattern: z.string().optional(),
     mode: z.enum(["text", "password"]).optional(),
-  }),
-  define("input_select", { options: z.array(z.string()).min(1) }, { icon, initial: z.string().optional() }),
-  define("input_datetime", {}, { icon, has_date: z.boolean().optional(), has_time: z.boolean().optional(), initial: z.string().optional() }),
-  define("input_button", {}, { icon }),
+  }, ["icon", "pattern"]),
+  define("input_select", { options: z.array(z.string()).min(1) }, { icon, initial: z.string().optional() }, ["icon", "initial"]),
+  define("input_datetime", {}, { icon, has_date: z.boolean().optional(), has_time: z.boolean().optional(), initial: z.string().optional() }, ["icon", "initial"]),
+  define("input_button", {}, { icon }, ["icon"]),
   define("counter", {}, {
     icon,
     initial: count.optional(),
@@ -59,8 +59,8 @@ export const HELPERS: readonly Helper[] = [
     minimum: count.optional(),
     maximum: count.optional(),
     restore: z.boolean().optional(),
-  }),
-  define("timer", {}, { icon, duration: z.string().optional(), restore: z.boolean().optional() }),
+  }, ["icon", "minimum", "maximum"]),
+  define("timer", {}, { icon, duration: z.string().optional(), restore: z.boolean().optional() }, ["icon"]),
   define("schedule", {}, {
     icon,
     monday: day,
@@ -70,5 +70,5 @@ export const HELPERS: readonly Helper[] = [
     friday: day,
     saturday: day,
     sunday: day,
-  }),
+  }, ["icon"]),
 ];

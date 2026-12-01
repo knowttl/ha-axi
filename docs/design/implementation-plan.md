@@ -128,6 +128,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Fields stored as `null` are dropped from the merged record, because Home Assistant rejects `null` for optional helper fields.
   The write coordinator gains an optional `send` on a WebSocket plan, which builds the request sent at dispatch from the state read during `before`, while the digest and the `--request-id` hash cover the requested change (payload plus cleared fields) and the before-state hash covers the stored helper.
   Rejected: building the merged record when the plan is created, because a retried `--request-id` after the write was applied would then hash a different request.
+  `--clear-<field>` is accepted only for fields that stay absent when omitted, because Home Assistant restores a default for the others (such as a timer's `restore` and `duration`), so an absence readback would report a false mismatch; those fields are set to a value instead.
   Create returns the generated helper ID under `details`, and every readback lists the type again, requiring each merged field to match and each cleared field to be absent.
   Create sends no duplicate-name check, because Home Assistant generates a unique ID for a repeated name.
   The Artium dispatch proof and the `artium-axi` inventory re-sync wait for a published release that includes `S6`, as for `S4a` to `S5`.

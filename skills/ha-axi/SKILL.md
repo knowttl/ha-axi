@@ -163,7 +163,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The readback lists the type again and returns `executed_verified` with the generated ID under `details` when the helper has every requested field, or `READBACK_MISMATCH` otherwise.
 - `ha-axi helpers update <type> <id> [--payload-file <path> | --stdin] [--clear-<field>]...` (grant `helpers.update`) changes only the fields given, because Home Assistant replaces the whole stored helper and drops omitted optional fields.
   The command reads the helper, merges the payload over it, removes each `--clear-<field>` field and sends the whole record, so unrelated fields such as `icon` survive.
-  `--clear-<field>` accepts any optional field of the type, such as `--clear-icon`, and cannot clear `name` or a required field.
+  `--clear-<field>` accepts only fields that stay absent when omitted: `icon` for every type, `initial` (`input_boolean`, `input_number`, `input_select`, `input_datetime`), `unit_of_measurement` (`input_number`), `pattern` (`input_text`), and `minimum` and `maximum` (`counter`).
+  Fields Home Assistant defaults when omitted (such as `mode`, `step`, `restore`, `duration`, `has_date` and the schedule days) cannot be cleared, so set them to a value instead.
   A field both set and cleared, a call with no field to change, an unknown ID format or an unknown type returns `INVALID_ARGUMENT`, and an unknown helper returns `NOT_FOUND`.
   The preview shows the current and requested values under `changes`, with `null` for a cleared field.
   A change to the helper between preview and execution returns `CONFIRMATION_MISMATCH` before dispatch.
