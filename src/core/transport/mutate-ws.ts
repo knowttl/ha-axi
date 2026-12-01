@@ -109,13 +109,9 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
         settle(new AxiError("INVALID_RESPONSE", `${label} received a binary WebSocket message`));
         return;
       }
-      if (!Buffer.isBuffer(data)) {
-        settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket text message with an unexpected representation`));
-        return;
-      }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(data.toString("utf8"));
+        parsed = JSON.parse(data.toString());
       } catch {
         settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message that is not JSON`));
         return;

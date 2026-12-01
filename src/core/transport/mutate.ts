@@ -28,15 +28,15 @@ export const authFailed = (label: string, reason: string): AxiError =>
   ]);
 
 export function transportError(error: unknown, origin: string, timedOut: boolean, unknownOutcome: boolean): AxiError {
-  const help = unknownOutcome ? [UNKNOWN_OUTCOME] : [];
+  const help = unknownOutcome ? [UNKNOWN_OUTCOME] : ["Check the profile origin and that Home Assistant is running"];
   if (timedOut) return new AxiError("UPSTREAM_TIMEOUT", `${origin} did not respond in time`, help);
   const code = errnoCode(error) ?? "network error";
   if (unknownOutcome) return new AxiError("UPSTREAM_UNREACHABLE", `Lost the connection to ${origin} (${code})`, help);
-  return new AxiError("UPSTREAM_UNREACHABLE", `Cannot reach ${origin} (${code})`, [
+  return new AxiError("UPSTREAM_UNREACHABLE", `Cannot reach ${origin} (${code})`,
     CERTIFICATE_ERROR.test(code)
-      ? "Trust a private CA with NODE_EXTRA_CA_CERTS; certificate verification is never disabled"
-      : "Check the profile origin and that Home Assistant is running",
-  ]);
+      ? ["Trust a private CA with NODE_EXTRA_CA_CERTS; certificate verification is never disabled"]
+      : help,
+  );
 }
 
 export async function mutateRest(session: Session, request: RestRequest, effect: "read" | "write"): Promise<RestResponse> {
