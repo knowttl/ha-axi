@@ -2,18 +2,16 @@ import { readFileSync } from "node:fs";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError, errnoCode } from "../../core/credentials/errors.ts";
 import { type Redactor, redactJsonPrefix, redactPayload } from "../../core/credentials/redact.ts";
-import { type Handler, parse, secretName, selector } from "../../core/output/command.ts";
+import { type Handler, parse, SELECT, secretName, selector } from "../../core/output/command.ts";
 import { connect, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
 import { passthroughRest } from "../../core/writes/passthrough.ts";
 import { classifyRest } from "./classify.ts";
 
-const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"]);
-const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "host"]);
-const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding"]);
+const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const OPTIONS = {
-  config: { type: "string" },
-  profile: { type: "string" },
+  ...SELECT,
   query: { type: "string", multiple: true },
   header: { type: "string", multiple: true },
   "body-file": { type: "string" },
@@ -34,8 +32,9 @@ function pairs(items: readonly string[] | undefined, separator: string, flag: st
       }
       return [key, value];
     }
-    if (!HEADER_NAME.test(key) || FORBIDDEN_HEADERS.has(key.toLowerCase())) {
-      throw new AxiError("INVALID_ARGUMENT", `--header ${key} is refused: ha-axi owns the Authorization, Proxy-Authorization, Cookie and Host headers`);
+    if (!HTTP_TOKEN.test(key)) throw new AxiError("INVALID_ARGUMENT", "--header expects a valid HTTP field name");
+    if (FORBIDDEN_HEADERS.has(key.toLowerCase())) {
+      throw new AxiError("INVALID_ARGUMENT", `--header ${key} is refused: ha-axi controls this header`);
     }
     if (/[^\t -~]/.test(value)) {
       throw new AxiError("INVALID_ARGUMENT", "--header values may only contain printable ASCII and tabs");
@@ -75,8 +74,8 @@ function vendorBody(response: RestResponse, redactor: Redactor): unknown {
 const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, OPTIONS, 2);
   const [verb = "", raw = ""] = positionals;
+  if (!HTTP_TOKEN.test(verb)) throw new AxiError("INVALID_ARGUMENT", "Method must be a valid HTTP token");
   const method = verb.toUpperCase();
-  if (!METHODS.has(method)) throw new AxiError("INVALID_ARGUMENT", `Method ${verb} is not one of ${[...METHODS].join(", ")}`);
   const target = classifyRest(method, raw);
   const query = pairs(values.query, "=", "--query");
   const headers = pairs(values.header, ":", "--header");

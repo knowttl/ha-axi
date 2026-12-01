@@ -6,8 +6,8 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
-  [/([?&]sig=)[^&\s"']+/gi, `$1${REDACTED}`],
-  [/([?&](?:access_token|token|api_password)=)[^&\s"']+/gi, `$1${REDACTED}`],
+  [/([?&]sig=)[^&\s"'\\]+/gi, `$1${REDACTED}`],
+  [/([?&](?:access_token|token|api_password)=)[^&\s"'\\]+/gi, `$1${REDACTED}`],
 ];
 
 export class Redactor {
@@ -37,16 +37,24 @@ export function redactPayload(value: unknown): unknown {
 }
 
 export function redactJsonPrefix(text: string): string {
-  for (const token of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/gsu)) {
+  const stringValue = /"(?:[^"\\]|\\.)*"/syu;
+  let result = "";
+  let end = 0;
+  for (const token of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?/gsu)) {
     const [field, literal = "", colon] = token;
-    if (colon === undefined) continue;
+    if (token.index < end || colon === undefined) continue;
     let key: unknown;
     try {
       key = JSON.parse(literal);
     } catch {
-      return text.slice(0, token.index) + REDACTED;
+      return result + text.slice(end, token.index) + REDACTED;
     }
-    if (typeof key === "string" && SECRET_KEY.test(key)) return text.slice(0, token.index) + field + JSON.stringify(REDACTED);
+    if (typeof key !== "string" || !SECRET_KEY.test(key)) continue;
+    const start = token.index + field.length;
+    result += text.slice(end, start) + JSON.stringify(REDACTED);
+    stringValue.lastIndex = start;
+    if (stringValue.exec(text) === null) return result;
+    end = stringValue.lastIndex;
   }
-  return text;
+  return result + text.slice(end);
 }

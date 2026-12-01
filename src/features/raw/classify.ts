@@ -43,8 +43,7 @@ export function classifyRest(method: string, raw: string): RestTarget {
   if (UNSAFE.test(raw)) {
     throw invalid("contains ?, #, a backslash, whitespace or a control character", ["Pass query parameters with --query <key>=<value>"]);
   }
-  const collapsed = (raw.startsWith("/") ? raw : `/api/${raw}`).replace(/\/{2,}/g, "/");
-  const path = collapsed === "/api" ? "/api/" : collapsed;
+  const path = (raw.startsWith("/") ? raw : `/api/${raw}`).replace(/\/{2,}/g, "/");
   const decoded = decodeFully(path);
   if (UNSAFE.test(decoded) || decoded.split("/").some((segment) => segment === "." || segment === "..")) {
     throw invalid("contains a dot segment or an encoded unsafe character");

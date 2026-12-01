@@ -41,6 +41,7 @@ describe("AC-023 raw api reads", () => {
     expect(ha.requests.map((request) => [request.method, request.url, request.headers["user-agent"]])).toEqual([
       ["GET", "/api/calendars", `ha-axi/${VERSION}`],
     ]);
+    expect(ha.requests[0]?.headers["accept-encoding"]).toBe("identity");
   });
 
   it("truncates a body larger than --max-bytes with a notice", async () => {
@@ -108,16 +109,27 @@ describe("CRED-007 raw REST output redaction", () => {
     for (const leak of forbidden) expect(result.stdout).not.toContain(leak);
   });
 
-  it.each([
-    ['{"name":"porch","access_token":"camera-proxy-token-42","tail":"more"}', 58, true],
-    ['{"name":"porch","access_\\u0074oken":"camera-proxy-token-42', 100, false],
-  ])("redacts secret fields in incomplete JSON (%s)", async (text, limit, truncated) => {
-    const ha = await serve({ "GET /api/states/camera.porch": { text, contentType: "application/json" } });
-    const result = await runCli(["api", "GET", "/api/states/camera.porch", "--max-bytes", String(limit)], env(ha));
-    const key = truncated ? "access_token" : "access_\\u0074oken";
+  it("preserves JSON escape boundaries next to token and signature values", async () => {
+    const ha = await serve({ "GET /api/states": {
+      json: { message: 'camera "/api/image?token=opaque-token" signed "/image?sig=opaque-sig"', keep: true },
+    } });
+    const result = await runCli(["api", "GET", "/api/states"], env(ha));
     expect(result.code).toBe(0);
     expect(decode(result.stdout)).toMatchObject({
-      body: `{"name":"porch","${key}":"[REDACTED]"`,
+      body: { message: 'camera "/api/image?token=[REDACTED]" signed "/image?sig=[REDACTED]"', keep: true },
+    });
+  });
+
+  const boundedPrefix = '{"access_token":"camera-proxy-token-42","name":"porch","tail":"';
+  it.each([
+    [`${boundedPrefix}more"}`, boundedPrefix.length, true, '{"access_token":"[REDACTED]","name":"porch","tail":"'],
+    ['{"name":"porch","access_\\u0074oken":"camera-proxy-token-42', 100, false, '{"name":"porch","access_\\u0074oken":"[REDACTED]"'],
+  ])("redacts secret fields in incomplete JSON (%s)", async (text, limit, truncated, body) => {
+    const ha = await serve({ "GET /api/states/camera.porch": { text, contentType: "application/json" } });
+    const result = await runCli(["api", "GET", "/api/states/camera.porch", "--max-bytes", String(limit)], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toMatchObject({
+      body,
       ...(truncated ? { truncated: true } : {}),
     });
     expect(result.stdout).not.toContain("camera-proxy-token-42");
@@ -132,7 +144,9 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/%2e%2e/auth/token"], "dot segment"],
     [["GET", "/api/%252e%252e/auth/token"], "dot segment"],
     [["GET", "/api/states?access_token=x"], "contains ?"],
+    [["GET", "/api"], "is not under /api/"],
     [["GET", "/auth/token"], "is not under /api/"],
+    [["BAD METHOD", "/api/states"], "Method must be a valid HTTP token"],
     [["GET", "/api/hassio/supervisor/info"], "deferred to v2"],
     [["POST", "/api/hassio_ingress/abc/start"], "deferred to v2"],
     [["GET", "/api/backup"], "deferred to v2"],
@@ -149,6 +163,9 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/states", "--header", "proxy-authorization: Basic x"], "--header proxy-authorization is refused"],
     [["GET", "/api/states", "--header", "Cookie: a=b"], "--header Cookie is refused"],
     [["GET", "/api/states", "--header", "Host: evil.example"], "--header Host is refused"],
+    [["GET", "/api/states", "--header", "Accept-Encoding: gzip"], "--header Accept-Encoding is refused"],
+    [["POST", "/api/template", "--header", "Content-Length: 4"], "--header Content-Length is refused"],
+    [["POST", "/api/events/ha_axi_probe", "--header", "Transfer-Encoding: chunked"], "--header Transfer-Encoding is refused"],
     [["GET", "/api/states", "--header", "X-Probe: bad\n"], "--header values may only contain printable ASCII and tabs"],
     [["GET", "/api/states", "--query", "access_token=x"], "--query access_token is refused"],
     [["GET", "/api/states", "--query", "sig=x"], "--query sig is refused"],
@@ -169,15 +186,20 @@ describe("AC-024 raw api request validation", () => {
     expect(result.stdout).not.toContain("private-url-value");
   });
 
-  it("refuses HTTPS when certificate verification is disabled", async () => {
+  it("verifies HTTPS certificates regardless of the Node default", async () => {
     const ha = await serve({ "GET /api/states": { json: [] } });
-    const result = await runCli(["api", "GET", "/api/states"], env(ha, {
-      HA_AXI_ORIGIN: ha.origin.replace("https:", "HTTPS:"),
+    const args = ["api", "GET", "/api/states"];
+    const untrusted = await runCli(args, isolatedEnv(home, {
+      HA_AXI_ORIGIN: ha.origin,
+      HA_AXI_TOKEN: CANARY,
       NODE_TLS_REJECT_UNAUTHORIZED: "0",
     }));
-    expect(result.code).toBe(2);
-    expect(result.stdout).toContain("code: CONFIG_INSECURE");
+    expect(untrusted.code).toBe(6);
+    expect(untrusted.stdout).toContain("code: UPSTREAM_UNREACHABLE");
     expect(ha.requests).toEqual([]);
+    const trusted = await runCli(args, env(ha, { NODE_TLS_REJECT_UNAUTHORIZED: "0" }));
+    expect(trusted.code).toBe(0);
+    expect(ha.requests).toHaveLength(1);
   });
 
   it("reaches credential resolution for a valid request with the same incomplete profile", async () => {
@@ -204,6 +226,19 @@ describe("AC-024 raw api request validation", () => {
 });
 
 describe("AC-024 raw api write passthrough", () => {
+  it("dispatches HEAD once and classifies it as a write", async () => {
+    const ha = await serve({ "HEAD /api/": { status: 204 } });
+    const args = ["api", "head", "/api/"];
+    const refused = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "1" }));
+    expect(refused.code).toBe(4);
+    expect(refused.stdout).toContain("code: WRITE_DISABLED");
+    expect(ha.requests).toEqual([]);
+    const sent = await runCli(args, env(ha));
+    expect(sent.code).toBe(0);
+    expect(decode(sent.stdout)).toEqual({ request: "HEAD /api/", status: 204, body: "" });
+    expect(ha.requests.map(({ method, url }) => [method, url])).toEqual([["HEAD", "/api/"]]);
+  });
+
   it.each([["--body-file"], ["--stdin"]])("dispatches a write once with no preview or confirmation (%s)", async (source) => {
     const ha = await serve({ "POST /api/events/ha_axi_probe": { json: EVENT_FIRED } });
     const payload = '{"probe":true}';
@@ -231,6 +266,7 @@ describe("AC-024 raw api write passthrough", () => {
       expect(result.code).toBe(0);
       expect(decode(result.stdout)).toMatchObject({ status: 200, body: "accepted" });
       expect(ha.requests.map((request) => request.body)).toEqual([payload]);
+      expect(ha.requests[0]?.headers["content-length"]).toBe("4");
     },
   );
 

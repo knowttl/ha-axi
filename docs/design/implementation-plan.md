@@ -33,10 +33,12 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Raw `api` sends each request once and returns the first vendor status with exit `0`, except for `401` and redirect statuses `301`, `302`, `303`, `307` and `308`.
   Timeouts, unreachable upstreams and TLS verification failures are transport errors.
   A raw write timeout reports an unknown outcome and tells the caller to check Home Assistant state before sending it again.
-  HTTPS refuses `NODE_TLS_REJECT_UNAUTHORIZED=0` before dispatch.
+  Every HTTPS request verifies the server certificate.
+  The sender requests identity encoding and derives HTTP framing from the actual body buffer.
   Raw file and stdin bodies are sent byte for byte.
   Vendor bodies are redacted before TOON encoding, because encoding escapes a JSON-escaped token a second time and would hide it from the exact-value redactor.
   JSON media types also get secret-field redaction, including when the response is malformed or truncated.
+  The fallback preserves vendor text after complete secret string values.
   The fake HTTPS Home Assistant server generates its test CA with `openssl` at test time, so no private key is committed.
   Actual size: about 480 added and 50 removed hand-written source lines (about 45 of them moved from `src/features/core/` into `src/core/output/`), plus about 400 test lines, above the ~350 estimate and within the ~800 ceiling.
 

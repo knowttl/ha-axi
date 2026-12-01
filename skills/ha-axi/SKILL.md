@@ -38,7 +38,7 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - The profile is chosen by `--profile`, then `HA_AXI_PROFILE`, then a complete environment profile (`HA_AXI_ORIGIN` plus `HA_AXI_TOKEN`), then `defaultProfile`, then the only profile.
 - The token is a Home Assistant long-lived access token referenced by a SecretRef (`{"env": "NAME"}` or `{"file": "/absolute/path"}`, default `{"env": "HA_AXI_TOKEN"}`); secrets are never accepted as flags or inline values.
 - Use a bare `https://` origin without a trailing slash, path, credentials, query or fragment.
-  HTTPS requires certificate verification and refuses `NODE_TLS_REJECT_UNAUTHORIZED=0`.
+  Every HTTPS request verifies the server certificate.
   `allowInsecureHttp: true` (or `HA_AXI_ALLOW_INSECURE_HTTP=true` for the environment profile) permits `http://` only for loopback, RFC 1918, link-local, IPv6 ULA, `.local` or single-label LAN hosts.
   `profile set` and `auth status` warn when the option is enabled for the profile.
 
@@ -48,7 +48,9 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` (or `1`) refuses them, with `WRITE_DISABLED` and nothing sent.
 - Raw `api` reads on the read-safe allowlist always work: `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/<id>`, `/api/services`, `/api/history/period/<time>`, `/api/logbook/<time>`, `/api/calendars` and `/api/calendars/<id>`, and `POST` on `/api/config/core/check_config` and `/api/template`.
   The allowlist matches the path sent to Home Assistant without percent-decoding it.
-- Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), the `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers, and credential-like query keys before reading any credentials.
+  HTTP methods are normalized to uppercase before classification.
+- Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), and credential-like query keys before reading any credentials.
+  It also refuses caller-supplied `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Accept-Encoding`, `Content-Length`, and `Transfer-Encoding` headers.
   Query values are sent verbatim, and header values accept printable ASCII and tabs.
   It sends each request once, refuses redirects, and always sends `User-Agent: ha-axi/<version>`.
   If a raw write times out, check Home Assistant state before sending it again.

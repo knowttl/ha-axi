@@ -25,9 +25,6 @@ export type RestResponse = { readonly status: number; readonly contentType: stri
 export const isReadPost = (path: string): path is ReadPost => READ_POSTS.some((read) => read === path);
 
 export function connect(selection: Selection, host: Host, files: PrivateFiles, redactor: Redactor, userAgent: string): Session {
-  if (host.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" && new URL(selection.origin).protocol === "https:") {
-    throw new AxiError("CONFIG_INSECURE", "HTTPS requires certificate verification", ["Unset NODE_TLS_REJECT_UNAUTHORIZED"]);
-  }
   return { origin: selection.origin, token: resolveToken(selection.token, host, files, redactor, true), userAgent };
 }
 

@@ -26,11 +26,13 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
   const url = new URL(request.path, session.origin);
   for (const [key, value] of request.query ?? []) url.searchParams.append(key, value);
   const headers = new Headers(request.headers?.map(([key, value]): [string, string] => [key, value]));
+  headers.delete("transfer-encoding");
+  headers.delete("content-length");
   if (request.body !== undefined) {
     if (!headers.has("content-type")) headers.set("content-type", "application/json");
-    if (!headers.has("content-length") && !headers.has("transfer-encoding")) headers.set("content-length", String(request.body.byteLength));
+    headers.set("content-length", String(request.body.byteLength));
   }
-  if (!headers.has("accept-encoding")) headers.set("accept-encoding", "identity");
+  headers.set("accept-encoding", "identity");
   headers.set("authorization", `Bearer ${session.token}`);
   headers.set("user-agent", session.userAgent);
   const maxBytes = request.maxBytes ?? DEFAULT_MAX_BYTES;
