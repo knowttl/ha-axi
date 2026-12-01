@@ -6,7 +6,7 @@ This is the testing policy for `ha-axi`.
 ## The gate
 
 `pnpm run check` is the one paved command.
-A change is complete only when `pnpm install --frozen-lockfile && pnpm run check` passes on the final inputs; filtered or partial runs never count as a pass.
+A change is complete only when `pnpm install --frozen-lockfile --config.confirm-modules-purge=false && pnpm run check` passes on the final inputs; filtered or partial runs never count as a pass.
 The gate runs all nine checks on the live tree even if one fails.
 It calls rule-proofs only when all nine pass.
 The gate prints `check passed` or `check failed` after the applicable steps finish.

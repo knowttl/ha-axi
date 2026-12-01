@@ -20,7 +20,7 @@ Development runs on Linux, including WSL 2.
 The test suite also needs `openssl` on `PATH` to create the fake Home Assistant server's test CA.
 
 ```sh
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --config.confirm-modules-purge=false
 ```
 
 ## Check
