@@ -34,21 +34,25 @@ try {
   const installedLock = join(dependencies, ".pnpm/lock.yaml");
   const installed = readFileSync(installedLock);
   const record = join(dependencies, ".cache/ha-axi-rule-proofs", inputHash(snapshot, installed));
-  const cached = existsSync(record);
-  const result = spawnSync(process.execPath, ["scripts/rule-proof-cases.ts", dependencies, ...(cached ? ["--cached"] : [])], {
-    cwd: snapshot,
-    stdio: "inherit",
-  });
-  if (result.error !== undefined) throw result.error;
-  const currentInstall = readFileSync(installedLock);
-  if (!installed.equals(currentInstall)) {
-    process.stderr.write("rule-proofs: installed dependencies changed during the run; no proof record kept\n");
-    process.exitCode = 1;
+  if (existsSync(record)) {
+    process.stdout.write("rule-proofs: every rule proved; rule inputs unchanged since the last green proof run\n");
+    process.exitCode = 0;
   } else {
-    process.exitCode = result.status ?? 1;
-    if (result.status === 0 && !cached) {
-      mkdirSync(dirname(record), { recursive: true });
-      writeFileSync(record, "");
+    const result = spawnSync(process.execPath, ["scripts/rule-proof-cases.ts", dependencies], {
+      cwd: snapshot,
+      stdio: "inherit",
+    });
+    if (result.error !== undefined) throw result.error;
+    const currentInstall = readFileSync(installedLock);
+    if (!installed.equals(currentInstall)) {
+      process.stderr.write("rule-proofs: installed dependencies changed during the run; no proof record kept\n");
+      process.exitCode = 1;
+    } else {
+      process.exitCode = result.status ?? 1;
+      if (result.status === 0) {
+        mkdirSync(dirname(record), { recursive: true });
+        writeFileSync(record, "");
+      }
     }
   }
 } finally {

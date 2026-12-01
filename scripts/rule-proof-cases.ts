@@ -134,12 +134,8 @@ async function proveAll(dependencies: string): Promise<string[]> {
 }
 
 async function main(): Promise<number> {
-  const [dependencies, cached] = process.argv.slice(2);
+  const [dependencies] = process.argv.slice(2);
   if (dependencies === undefined) throw new Error("Expected the dependency path");
-  if (cached === "--cached") {
-    process.stdout.write(`rule-proofs: ${String(PROOFS.length)}/${String(PROOFS.length)} rules proved; rule inputs unchanged since the last green proof run\n`);
-    return 0;
-  }
   const failures = await proveAll(dependencies);
   for (const failure of failures) process.stdout.write(`RULE_PROOF_FAILED ${failure}\n`);
   process.stdout.write(`rule-proofs: ${String(PROOFS.length - new Set(failures.map((f) => f.split(" ")[0])).size)}/${String(PROOFS.length)} rules proved\n`);
