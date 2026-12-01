@@ -111,7 +111,7 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
 const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, WS_OPTIONS, 1);
   const [type = ""] = positionals;
-  const payload = (await readPayload(values, stdin)) ?? {};
+  const payload = (await readPayload(values, stdin, "raw")) ?? {};
   const target = classifyWs(type, payload);
   const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
   const selection = selectProfile(selector(values), host, files);

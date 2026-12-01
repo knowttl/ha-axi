@@ -78,16 +78,20 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The before-state in each digest is `{entity_id, state, attributes}` per targeted entity (`null` for an entity that `states set` creates), so timestamp-only updates between preview and execute do not invalidate a confirmation.
   `states set` previews the redacted current and requested state and attributes and warns when the write will clear existing attributes.
   A different state or sent attribute, or a missing entity after acknowledgement, returns `READBACK_MISMATCH`.
+  Dedicated writes reject non-finite JSON numbers before preview and normalize negative zero to its wire value for state attribute comparison.
+  `actions list` includes callable field names from flat entries and service sections.
   `actions call` uses normalized IDs from `target.entity_id` when present and otherwise from `data.entity_id` for its displayed target, preview, digest and readback.
   It polls every 250 milliseconds with a shared 2-second readback deadline and reports `executed_verified` on any observed change, or `executed_unverified` otherwise.
+  A failed entity read shows `after: null` and leaves other observations available for verification.
   Its hard-deny returns `WRITE_DISABLED` (a write-policy refusal) and lowercases the action first, because Home Assistant lowercases the domain and service it receives.
-  `events fire` encodes custom names of 1 to 64 characters as one REST path segment, rejects `.` and `..`, and refuses reserved Home Assistant bus and lifecycle events before preview and dispatch.
+  `events fire` encodes custom names of 1 to 64 characters as one REST path segment, rejects `.` and `..`, and refuses core event names from Home Assistant 2026.11.3 and the `homeassistant_` prefix before preview and dispatch.
+  Acknowledged writes report omitted reply data with `responseMissing` for action responses or `messageMissing` for event messages.
   Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
   The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, the WebSocket rejection and `writes.log` redaction tests drive `actions call`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
   State reads share validation for entity IDs and `last_changed` timestamps with offsets, and individual reads also verify that the response matches the requested ID.
   The `TYPE-003` runtime proof uses `states get` with malformed or unexpected state responses and expects `INVALID_RESPONSE`.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
-  Actual size is 406 net hand-written source lines against the ~450 estimate, plus 322 net TypeScript test and support lines.
+  Actual size is 441 net hand-written source lines against the ~450 estimate, plus 402 net TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -170,7 +174,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, integration config entries, `text/plain` template render and history rows.
   See the [as-built notes](#amendments-2026-11-30) for the hosted verification deferral.
 
-### S3 - States, bare home summary, actions, and events (~450 LOC estimated, ~406 built)
+### S3 - States, bare home summary, actions, and events (~450 LOC estimated, ~441 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`, `S2`
 - **Operations:** `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-026` | **Cases:** `TYPE-003` (malformed state), `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-026`, `AC-027`, `AC-028`
