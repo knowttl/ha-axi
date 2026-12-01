@@ -83,7 +83,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Masking non-string values and containers under credential-named keys inside JSON text is a pre-existing redactor gap left for a follow-up.
   `actions call` reads `data.entity_id` as a readback target even for a direct script call, where Home Assistant passes it to the script as a variable; excluding direct script variables from target inference is left for a follow-up.
   Open JSON objects validated as records drop a literal `__proto__` key; preserving or explicitly rejecting that key is left for a follow-up.
-  Dedicated writes normalize negative zero to its wire value for state attribute comparison.
+  Dedicated write payloads and observed state attributes normalize negative zero to zero before state attribute comparison.
   State readback and confirmation digests use numbers after JavaScript parses the JSON response, so distinct integers outside the safe integer range can compare equal after rounding.
   Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
   The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, the WebSocket rejection and `writes.log` redaction tests drive `actions call`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
@@ -91,7 +91,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   A `call_service` refusal reported as `unauthorized`, or as `home_assistant_error` with the message `Unauthorized` when the token's user may not control the entity, returns `FORBIDDEN` through the same WebSocket error classifier that reads use.
   A WebSocket `not_found` reply returns `NOT_FOUND` through that classifier, and the write journal preserves it for replay.
-  Actual size is 534 net hand-written source lines against the ~450 estimate, plus 639 net TypeScript test and support lines.
+  Actual size is 546 net hand-written source lines against the ~450 estimate, plus 672 net TypeScript test and support lines.
 
 ## Compact unit overview
 

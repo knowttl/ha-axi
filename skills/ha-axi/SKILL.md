@@ -12,6 +12,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 ## Commands
 
 - `ha-axi [--profile <name>] [--config <path>]` prints a home summary with the Home Assistant version, state and location, entity counts by domain, the active repair count, and next steps.
+  Recent warning rows report the log group's `lastOccurred` time and a `messageSample` from the group.
   It counts warning, error and critical log entries together and shows up to three of the most recent entries.
   The suggested commands that contact Home Assistant retain any explicit profile and config selections.
 - `ha-axi help` (or `ha-axi --help`): list every command with its effect (`read`, `write` or `passthrough`).
@@ -57,6 +58,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
   Their JSON input comes from either `--payload-file <path>` or `--stdin` and must be one JSON object.
   A number that cannot be sent without changing its value returns `INVALID_ARGUMENT` before preview.
+  JSON keys and string values must contain well-formed Unicode.
   See the [safety model](#safety-model) for preview and replay.
 - `ha-axi states set <entity_id> <state> [--payload-file <path> | --stdin]` (grant `states.set`): post the state to Home Assistant's state machine, with the optional JSON object as the entity's attributes.
   A state longer than 255 characters returns `INVALID_ARGUMENT` before credentials are resolved, matching Home Assistant's limit.
@@ -71,7 +73,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Excluded entity IDs must already be lowercase and contain no surrounding whitespace.
   Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
-  The CLI trims and lowercases entity IDs for reads.
+  The CLI lowercases entity IDs for reads and strips Home Assistant's surrounding whitespace from comma-separated IDs in a string.
   An `exclude` key in the effective target skips both the preview snapshot and readback, even if its value is empty.
   In that case, the write target label shows only the service, and an acknowledged call returns `executed_unverified` with a readback note.
   When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently under a shared 2-second deadline after the call.
@@ -83,14 +85,13 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.
-  If Home Assistant omits the response, the output includes `details.responseMissing: true`.
   `hassio` actions, `homeassistant.restart` and `homeassistant.stop` return `WRITE_DISABLED` in any letter case before credentials are resolved, including on preview.
 - `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
   Event names must be 1 to 64 characters, excluding `.` and `..`, and are encoded as one REST path segment.
   Reserved names return `WRITE_DISABLED` before credentials are resolved, including on preview.
   This covers the `*` wildcard, names starting with `homeassistant_`, names ending in `_registry_updated`, and specific core events such as `state_changed` and `call_service`.
   Integration event names such as `timer.finished` are allowed when they pass these checks.
-  An acknowledgement returns `executed_unverified` with `details.message` when the reply includes a message, or `details.messageMissing: true` otherwise.
+  An acknowledgement returns `executed_unverified` and shows the Home Assistant message as `details.message`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.

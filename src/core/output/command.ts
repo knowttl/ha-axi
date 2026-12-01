@@ -76,10 +76,19 @@ export const selectorFlags = (values: { readonly config?: string | undefined; re
 export const isEntityId = (value: string): boolean => ENTITY_ID.test(value);
 export const isDomain = (value: string): boolean => DOMAIN.test(value);
 
+function normalizeZero(value: unknown): unknown {
+  if (value === 0) return 0;
+  if (Array.isArray(value)) return value.map(normalizeZero);
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, item]: [string, unknown]) => [key, normalizeZero(item)]));
+  }
+  return value;
+}
+
 export const stateSchema = z.object({
   entity_id: z.string().refine(isEntityId, "Expected an entity ID"),
   state: z.string(),
-  attributes: z.record(z.string(), z.unknown()),
+  attributes: z.record(z.string(), z.unknown().transform(normalizeZero)),
   last_changed: z.iso.datetime({ offset: true }),
 });
 
@@ -125,7 +134,10 @@ export async function payload(
   if (!isUtf8(source)) throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid UTF-8`);
   let json: unknown;
   try {
-    json = JSON.parse(source.toString("utf8"), mode === "raw" ? undefined : (_key: string, value: unknown, context?: { source?: string }): unknown => {
+    json = JSON.parse(source.toString("utf8"), mode === "raw" ? undefined : (key: string, value: unknown, context?: { source?: string }): unknown => {
+      if (!key.isWellFormed() || (typeof value === "string" && !value.isWellFormed())) {
+        throw new AxiError("INVALID_ARGUMENT", `${flag} must contain only well-formed Unicode in JSON keys and strings`);
+      }
       if (typeof value !== "number") return value;
       if (!Number.isFinite(value)) {
         throw new AxiError("INVALID_ARGUMENT", `${flag} must contain only finite numbers`);

@@ -40,7 +40,7 @@ export const home: Handler = async (args, { host, files, redactor, userAgent }) 
     level: redactor.text(entry.level),
     source: `${redactor.text(entry.source[0])}:${String(entry.source[1])}`,
     lastOccurred: new Date(Math.round(entry.timestamp * 1_000)).toISOString(),
-    message: redactor.text(entry.message.reduce((_, message) => message)),
+    messageSample: redactor.text(entry.message.reduce((_, message) => message)),
   }));
   return {
     homeAssistant: { version: redactor.text(config.version), state: redactor.text(config.state), location: redactor.text(config.location_name) },

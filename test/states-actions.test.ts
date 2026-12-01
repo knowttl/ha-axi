@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decode } from "@toon-format/toon";
@@ -191,6 +191,8 @@ describe("AC-010 actions call", () => {
   it.each([
     { name: "a numeric entity ID", target: { entity_id: 123 } },
     { name: "a malformed entity ID", target: { entity_id: `${FLAG}, other` } },
+    { name: "a BOM-prefixed scalar entity ID", target: { entity_id: `\ufeff${FLAG}` } },
+    { name: "surrounding whitespace in a target entity list", target: { entity_id: [` ${FLAG}`] } },
     { name: "consecutive underscores in a target entity ID", target: { entity_id: `${FLAG}, sensor.basement__temperature` } },
     { name: "consecutive underscores in a target entity list", target: { entity_id: ["sensor.basement__temperature"] } },
     { name: "a mixed device list", target: { device_id: ["device", 123] } },
@@ -214,6 +216,27 @@ describe("AC-010 actions call", () => {
       expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
     }
     expect([ha.requests, ha.messages, journal()]).toEqual([[], [], []]);
+  });
+
+  it.each(["target", "data"])("uses Home Assistant scalar whitespace for %s entity readback", async (field) => {
+    const path = `/api/states/${FLAG}`;
+    const ha = await serve({ [`GET ${path}`]: { json: flagState("off") } });
+    const input = JSON.stringify({ [field]: { entity_id: `\u0085${FLAG.toUpperCase()}\u001f` } });
+    const run = await runCli(toggle, env(ha), input);
+    expect(run.code, run.stdout).toBe(0);
+    expect(decode(run.stdout)).toMatchObject({ target: `input_boolean.toggle on ${FLAG}`, changes: { before: [{ entity_id: FLAG, state: "off" }] } });
+    expect(ha.requests.map(({ method, url }) => [method, url])).toEqual([["GET", path]]);
+  });
+
+  it.each([
+    { name: "a BOM-prefixed scalar", entity_id: `\ufeff${FLAG}` },
+    { name: "an array entry with surrounding whitespace", entity_id: [` ${FLAG}`] },
+  ])("skips readback inference for $name in data", async ({ entity_id }) => {
+    const ha = await serve({});
+    const run = await runCli(toggle, env(ha), JSON.stringify({ data: { entity_id } }));
+    expect(run.code, run.stdout).toBe(0);
+    expect(decode(run.stdout)).toMatchObject({ target: "input_boolean.toggle", outcome: "preview" });
+    expect(ha.requests).toEqual([]);
   });
 
   it("omits unknown payload keys and values from validation errors", async () => {
@@ -265,8 +288,14 @@ describe("AC-010 actions call", () => {
     expect(journal()).toEqual(["intent", "executed_verified"]);
   });
 
-  it("reports executed_unverified when the targeted entity has not changed after the bounded wait", async () => {
-    const ha = await serve({ [`GET /api/states/${FLAG}`]: { json: flagState("off") } }, { call_service: { frames: (id) => [{ ...CALL_RESULT, id }] } });
+  it("reports executed_unverified after the bounded wait when only the sign of zero changes", async () => {
+    const path = `GET /api/states/${FLAG}`;
+    const state = { ...flagState("off"), attributes: { offset: [0] } };
+    const routes: Record<string, Reply> = { [path]: { text: JSON.stringify(state).replace("[0]", "[-0.0]") } };
+    const ha = await serve(routes, { call_service: { frames: (id) => {
+      routes[path] = { json: state };
+      return [{ ...CALL_RESULT, id }];
+    } } });
     const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify({ data: { entity_id: ` ${FLAG.toUpperCase()} ` } }));
     expect(run.code).toBe(0);
     expect(output).toMatchObject({ outcome: "executed_unverified", details: { states: [{ entity_id: FLAG, before: "off", after: "off" }] } });
@@ -405,15 +434,12 @@ describe("AC-010 actions call", () => {
     expect(ha.requests.filter((request) => request.method !== "GET" || request.url !== "/api/websocket")).toEqual([]);
   });
 
-  it.each([
-    { name: "an omitted response", reply: {}, expected: { responseMissing: true } },
-    { name: "an explicit null response", reply: { response: null }, expected: { response: null } },
-  ])("distinguishes $name in an acknowledged action", async ({ reply, expected }) => {
-    const ha = await serve({}, { call_service: result(reply) });
+  it("preserves an explicit null response in an acknowledged action", async () => {
+    const ha = await serve({}, { call_service: result({ response: null }) });
     const { run, output } = await previewThenExecute(["actions", "call", "weather.get_forecasts", "--return-response"], ha);
     expect(run.code, run.stdout).toBe(0);
     expect(output["outcome"]).toBe("executed_unverified");
-    expect(output["details"]).toEqual({ ...expected, readback: "no entity target" });
+    expect(output["details"]).toEqual({ response: null, readback: "no entity target" });
   });
 
   it.each([
@@ -541,12 +567,13 @@ describe("AC-011 states set", () => {
     });
   });
 
-  it("verifies a submitted negative zero against the zero sent on the wire", async () => {
-    const ha = await serveState({ json: { ...written, attributes: { offset: 0 } } });
-    const { run, output } = await previewThenExecute(args, ha, '{"offset":-0}');
-    expect(run.code).toBe(0);
+  it.each([["-0", "0"], ["0", "-0.0"]])("verifies submitted %s against observed %s in nested attributes", async (sent, observed) => {
+    const body = JSON.stringify({ ...written, attributes: { offsets: [{ value: 0 }] } }).replace('"value":0', `"value":${observed}`);
+    const ha = await serveState({ text: body });
+    const { run, output } = await previewThenExecute(args, ha, `{"offsets":[{"value":${sent}}]}`);
+    expect(run.code, run.stdout).toBe(0);
     expect(output["outcome"]).toBe("executed_verified");
-    expect(ha.requests.find(({ method }) => method === "POST")?.body.toString("utf8")).toBe('{"state":"ok","attributes":{"offset":0}}');
+    expect(ha.requests.find(({ method }) => method === "POST")?.body.toString("utf8")).toBe('{"state":"ok","attributes":{"offsets":[{"value":0}]}}');
   });
 
   it.each([
@@ -576,11 +603,11 @@ describe("AC-028 events fire", () => {
     { eventType: "garden/watering #1", path: "/api/events/garden%2Fwatering%20%231", reply: { message: "Event garden/watering #1 fired." } },
   ])("posts $eventType once and reports executed_unverified without a state readback", async ({ eventType, path, reply }) => {
     const ha = await serve({ [`POST ${path}`]: { json: reply } });
-    const { run, output } = await previewThenExecute(["events", "fire", eventType, "--stdin"], ha, '{"source":"ha-axi"}');
+    const { run, output } = await previewThenExecute(["events", "fire", eventType, "--stdin"], ha, '{"\\ud83d\\ude00":"\\ud83d\\ude00"}');
     expect(run.code).toBe(0);
     expect(output).toMatchObject({ outcome: "executed_unverified", target: eventType, details: { message: `Event ${eventType} fired.` } });
     expect(ha.requests.map((request) => [request.method, request.url, request.body.toString("utf8")])).toEqual([
-      ["POST", path, '{"source":"ha-axi"}'],
+      ["POST", path, '{"😀":"😀"}'],
     ]);
     expect(journal()).toEqual(["intent", "executed_unverified"]);
   });
@@ -601,15 +628,21 @@ describe("AC-028 events fire", () => {
     }
     expect(ha.requests).toEqual([]);
   });
+});
 
-  it("reports a missing message on an acknowledged event", async () => {
-    const ha = await serve({ "POST /api/events/garden_watered": { status: 204 } });
-    const { run, output } = await previewThenExecute(["events", "fire", "garden_watered"], ha);
-    expect(run.code).toBe(0);
-    expect(output["outcome"]).toBe("executed_unverified");
-    expect(output["details"]).toEqual({ messageMissing: true });
-    expect(journal()).toEqual(["intent", "executed_unverified"]);
-  });
+it.each([
+  { args: ["states", "set", TEMP, "ok"], input: '{"nested":["\\ud800"]}' },
+  { args: ["actions", "call", "script.probe"], input: '{"data":{"nested":{"\\udc00":"value"}}}' },
+  { args: ["events", "fire", "garden_watered"], input: '{"nested":["\\udc00"]}' },
+])("refuses unpaired surrogates before resolving credentials for $args", async ({ args, input }) => {
+  const ha = await serve({});
+  const path = join(home, "payload.json");
+  writeFileSync(path, input, { mode: 0o600 });
+  for (const inputFlags of [["--stdin"], ["--payload-file", path, "--execute"]]) {
+    const run = await runCli([...args, ...inputFlags], env(ha, { HA_AXI_TOKEN: "" }), inputFlags.includes("--stdin") ? input : undefined);
+    expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
+  }
+  expect([ha.requests, ha.messages, journal()]).toEqual([[], [], []]);
 });
 
 it.each([
@@ -637,7 +670,7 @@ it("refuses event data that loses integer precision before preview", async () =>
 describe("AC-027 bare home summary", () => {
   it("summarizes the version, entity domains, active repairs and recent warnings with next steps", async () => {
     const [warning = {}] = SYSTEM_LOG;
-    const error = { ...warning, level: "ERROR", message: ["Update failed"], timestamp: 1_796_077_200 };
+    const error = { ...warning, level: "ERROR", count: 3, message: ["Update failed", "Retry failed"], timestamp: 1_796_077_200 };
     const info = { ...warning, level: "INFO", message: ["Started"], timestamp: 1_796_080_000 };
     const issue = { domain: "example", issue_id: "deprecated_yaml", severity: "warning", is_fixable: false, ignored: false };
     const light = (entity_id: string) => ({ entity_id, state: "on", attributes: {}, last_changed: "2026-11-30T19:00:00+00:00" });
@@ -661,8 +694,8 @@ describe("AC-027 bare home summary", () => {
       activeRepairs: 1,
       warnings: 2,
       recentWarnings: [
-        { level: "ERROR", source: "components/example/sensor.py:42", lastOccurred: "2026-11-30T22:20:00.000Z", message: "Update failed" },
-        { level: "WARNING", source: "components/example/sensor.py:42", lastOccurred: "2026-11-30T21:20:00.123Z", message: "Example warning message from integration" },
+        { level: "ERROR", source: "components/example/sensor.py:42", lastOccurred: "2026-11-30T22:20:00.000Z", messageSample: "Retry failed" },
+        { level: "WARNING", source: "components/example/sensor.py:42", lastOccurred: "2026-11-30T21:20:00.123Z", messageSample: "Example warning message from integration" },
       ],
       help: [
         "Run `ha-axi states list --domain <domain> --profile=home` to list a domain's entities",

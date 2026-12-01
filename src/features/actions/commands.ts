@@ -10,6 +10,7 @@ import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
+const SELECTOR_EDGE_SPACE = /^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu;
 const DENIED_EVENTS = new Set([
   "*",
   "call_service",
@@ -49,10 +50,11 @@ const excludeSchema = z.strictObject({
   entity_id: z.union([excludedEntityId, z.array(excludedEntityId)]).nullable().optional(),
 });
 const targetEntityId = z.string().refine((id) => isEntityId(id.toLowerCase()));
+const scalarEntityIds = (value: string): string[] => value.split(",").map((id) => id.replace(SELECTOR_EDGE_SPACE, "").toLowerCase());
 const targetSchema = z.strictObject({
   ...targetSelectors,
   entity_id: z.union([
-    z.string().refine((ids) => /^(?:all|none)$/i.test(ids) || ids.split(",").every((id) => isEntityId(id.trim().toLowerCase()))),
+    z.string().refine((ids) => /^(?:all|none)$/i.test(ids) || scalarEntityIds(ids).every(isEntityId)),
     z.array(targetEntityId),
   ]).optional(),
   exclude: excludeSchema.optional(),
@@ -73,9 +75,9 @@ function open(values: { readonly config?: string | undefined; readonly profile?:
 }
 
 function entityIds(value: unknown): string[] {
-  const list: readonly unknown[] = typeof value === "string" ? value.split(",") : Array.isArray(value) ? value : [];
-  const ids = list.filter((item) => typeof item === "string").map((item) => item.trim().toLowerCase()).filter(isEntityId);
-  return [...new Set(ids)].sort();
+  const list: readonly unknown[] = Array.isArray(value) ? value : [];
+  const ids = typeof value === "string" ? scalarEntityIds(value) : list.filter((item) => typeof item === "string").map((item) => item.toLowerCase());
+  return [...new Set(ids.filter(isEntityId))].sort();
 }
 
 async function readState(session: Session, entity: string, timeoutMs?: number): Promise<EntityState> {
@@ -175,9 +177,7 @@ const actionsCall: Handler = async (args, context) => {
   };
   const verify = async (result: WsResult): Promise<Readback> => {
     const reply = responseSchema.safeParse(result.success ? result.result : undefined);
-    const response = returnResponse
-      ? (reply.success && reply.data.response !== undefined ? { response: reply.data.response } : { responseMissing: true })
-      : {};
+    const response = returnResponse && reply.success && reply.data.response !== undefined ? { response: reply.data.response } : {};
     if (entities.length === 0) {
       const readback = exclusion ? "exclusions are not resolved locally" : "no entity target";
       return { outcome: "executed_unverified", details: { ...response, readback } };
@@ -237,7 +237,7 @@ const eventsFire: Handler = async (args, context) => {
     const reply = eventReplySchema.safeParse(json);
     return Promise.resolve({
       outcome: "executed_unverified",
-      details: reply.success ? { message: reply.data.message } : { messageMissing: true },
+      ...(reply.success ? { details: { message: reply.data.message } } : {}),
     });
   };
   return await runWrite(
