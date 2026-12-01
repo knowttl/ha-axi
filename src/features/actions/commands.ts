@@ -11,6 +11,7 @@ import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../..
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
 const DENIED_EVENTS = new Set([
+  "*",
   "call_service",
   "component_loaded",
   "core_config_updated",
@@ -150,11 +151,12 @@ const actionsCall: Handler = async (args, context) => {
   const effective = { ...data, ...target };
   const exclude = excludeSchema.safeParse(effective["exclude"]).data;
   const requested = entityIds(effective["entity_id"]);
-  const indirectExclusion = INDIRECT_SELECTORS.some((key) => {
+  const excludedIds = entityIds(exclude?.["entity_id"]);
+  const indirectExclusion = excludedIds.some((entity) => entity.startsWith("group.")) || INDIRECT_SELECTORS.some((key) => {
     const ids = exclude?.[key];
-    return Array.isArray(ids) ? ids.length > 0 : typeof ids === "string" && ids !== "" && ids !== "none";
+    return Array.isArray(ids) ? ids.length > 0 : typeof ids === "string";
   });
-  const excluded = new Set(entityIds(exclude?.["entity_id"]));
+  const excluded = new Set(excludedIds);
   const entities = indirectExclusion ? [] : requested.filter((entity) => !excluded.has(entity));
   const labeled = indirectExclusion ? requested : entities;
   let baseline: EntityState[] = [];
