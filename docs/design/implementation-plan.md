@@ -81,14 +81,15 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The presence of `exclude` after merging action target fields over service data skips the preview snapshot and entity readback, even when the exclusion is empty.
   Single-entity reads use Home Assistant's entity-not-found response to confirm absence and treat other HTTP 404 responses as upstream errors.
   Event previews and execution conservatively refuse every name ending in `_registry_updated` and allow caller-chosen integration events such as `timer.finished`.
-  Shared text redaction masks credential fields in complete JSON objects and arrays and masks recognizable scalar credential fields in JSON fragments.
+  Shared text redaction now matches complete quoted JSON keys and masks string, number, boolean and null values under credential-named keys in JSON text.
+  A credential-named key holding an array or object inside JSON text is not masked yet; that predates `S3` and is left for a follow-up because parsing whole documents changed diagnostics output and reintroduced escaped-key leaks.
   Dedicated writes normalize negative zero to its wire value for state attribute comparison.
   State readback and confirmation digests use numbers after JavaScript parses the JSON response, so distinct integers outside the safe integer range can compare equal after rounding.
   Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
   The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, the WebSocket rejection and `writes.log` redaction tests drive `actions call`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
   The `TYPE-003` runtime proof uses `states get` with malformed or unexpected state responses and expects `INVALID_RESPONSE`.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
-  Actual size is 540 net hand-written source lines against the ~450 estimate, plus 532 net TypeScript test and support lines.
+  Actual size is 520 net hand-written source lines against the ~450 estimate, plus 530 net TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -171,7 +172,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, integration config entries, `text/plain` template render and history rows.
   See the [as-built notes](#amendments-2026-11-30) for the hosted verification deferral.
 
-### S3 - States, bare home summary, actions, and events (~450 LOC estimated, ~540 built)
+### S3 - States, bare home summary, actions, and events (~450 LOC estimated, ~520 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`, `S2`
 - **Operations:** `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-026` | **Cases:** `TYPE-003` (malformed state), `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-026`, `AC-027`, `AC-028`

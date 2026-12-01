@@ -99,20 +99,6 @@ function redactTextFields(text: string): string {
   return result + text.slice(end);
 }
 
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function normalizeJsonText(text: string): string {
-  return text.replace(/"(?:[^"\\]|\\[\s\S])*"|[ \t\r\n]+/g, (token) =>
-    token.startsWith('"') ? (JSON.stringify(parseJson(token)) ?? token) : "",
-  );
-}
-
 export class Redactor {
   readonly #secrets = new Set<string>();
 
@@ -124,13 +110,7 @@ export class Redactor {
   }
 
   text(value: string): string {
-    const text = this.#replace(redactTextFields(value));
-    if (!/^[ \t\r\n]*[[{]/.test(value)) return text;
-    const json = parseJson(value);
-    if (json === undefined) return text;
-    const structured = JSON.stringify(redactPayload(json, this, true));
-    if (text === structured || normalizeJsonText(text) === structured) return text;
-    return this.#replace(structured);
+    return this.#replace(redactTextFields(value));
   }
 
   output(value: string): string {
@@ -145,14 +125,14 @@ export class Redactor {
   }
 }
 
-export function redactPayload(value: unknown, redactor: Redactor, maskNull = false): unknown {
+export function redactPayload(value: unknown, redactor: Redactor): unknown {
   if (typeof value === "string") return redactor.text(value);
-  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor, maskNull));
+  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       redactor.text(key),
-      SECRET_KEY.test(key) && (maskNull || item !== null) ? REDACTED : redactPayload(item, redactor, maskNull),
+      SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor),
     ]),
   );
 }
