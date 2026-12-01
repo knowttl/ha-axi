@@ -21,6 +21,7 @@ export type Handler = (args: readonly string[], context: Context) => Output | Pr
 
 const SECRET_NAME = /token|secret|passw|key|credential|bearer|auth/i;
 const ENTITY_ID = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*\.[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
+const DOMAIN = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
 const jsonObjectSchema = z.custom<JsonObject>((value) => typeof value === "object" && value !== null && !Array.isArray(value));
 
 export const CONFIG = { config: { type: "string" } } as const;
@@ -73,6 +74,7 @@ export const selectorFlags = (values: { readonly config?: string | undefined; re
   `${values.profile === undefined ? "" : ` --profile=${shellQuote(values.profile)}`}${values.config === undefined ? "" : ` --config=${shellQuote(values.config)}`}`;
 
 export const isEntityId = (value: string): boolean => ENTITY_ID.test(value);
+export const isDomain = (value: string): boolean => DOMAIN.test(value);
 
 export const stateSchema = z.object({
   entity_id: z.string().refine(isEntityId, "Expected an entity ID"),

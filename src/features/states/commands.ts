@@ -3,12 +3,11 @@ import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { redactPayload, type Redactor } from "../../core/credentials/redact.ts";
-import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor, stateSchema } from "../../core/output/command.ts";
+import { entityId, type Handler, isDomain, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor, stateSchema } from "../../core/output/command.ts";
 import { connect, readEntityState, readJson, type Session } from "../../core/transport/rest.ts";
 import { type Readback, runWrite, WRITE_OPTIONS } from "../../core/writes/coordinator.ts";
 
 const STATE_VALUE = /^[\s\S]{0,255}$/u;
-const DOMAIN = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
 
 type State = z.infer<typeof stateSchema>;
 
@@ -34,7 +33,7 @@ async function readState(session: Session, entity: string): Promise<State | null
 const statesList: Handler = async (args, { host, files, redactor, userAgent }) => {
   const { values } = parse(args, { ...SELECT, domain: { type: "string" } }, 0);
   const domain = values.domain;
-  if (domain !== undefined && !DOMAIN.test(domain)) throw new AxiError("INVALID_ARGUMENT", "--domain must be a domain such as light or sensor");
+  if (domain !== undefined && !isDomain(domain)) throw new AxiError("INVALID_ARGUMENT", "--domain must be a domain such as light or sensor");
   const session = connect(selectProfile(selector(values), host, files), host, files, redactor, userAgent);
   const states = await readJson(session, { method: "GET", path: "/api/states" }, z.array(stateSchema));
   const rows = states
@@ -89,8 +88,7 @@ const statesSet: Handler = async (args, { host, files, redactor, userAgent, stdi
   const verify = async (): Promise<Readback> => {
     const observed = await readState(session, entity);
     if (observed === null) return { outcome: "executed_mismatch" };
-    const matches = observed.state === value &&
-      Object.entries(attributes ?? {}).every(([key, expected]) => isDeepStrictEqual(observed.attributes[key], expected));
+    const matches = observed.state === value && isDeepStrictEqual(observed.attributes, attributes ?? {});
     return { outcome: matches ? "executed_verified" : "executed_mismatch", details: { state: observed.state } };
   };
   const body = Buffer.from(JSON.stringify({ state: value, ...(attributes === undefined ? {} : { attributes }) }));

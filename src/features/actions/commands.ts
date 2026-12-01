@@ -4,7 +4,7 @@ import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { redactPayload } from "../../core/credentials/redact.ts";
-import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor } from "../../core/output/command.ts";
+import { type Context, type Handler, isDomain, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor } from "../../core/output/command.ts";
 import { connect, readEntityState, type Session } from "../../core/transport/rest.ts";
 import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
@@ -117,7 +117,7 @@ async function observe(session: Session, before: readonly EntityState[]) {
 const actionsList: Handler = async (args, context) => {
   const { values } = parse(args, { ...SELECT, domain: { type: "string" } }, 0);
   const domain = values.domain;
-  if (domain !== undefined && !SLUG.test(domain)) throw new AxiError("INVALID_ARGUMENT", "--domain must be a domain such as light or input_boolean");
+  if (domain !== undefined && !isDomain(domain)) throw new AxiError("INVALID_ARGUMENT", "--domain must be a domain such as light or input_boolean");
   const { session } = open(values, context);
   const { redactor } = context;
   const services = await readWsJson(session, { type: "get_services", payload: {} }, servicesSchema, redactor);
@@ -144,7 +144,7 @@ const actionsList: Handler = async (args, context) => {
 function action(raw: string): { readonly domain: string; readonly service: string } {
   const name = raw.toLowerCase();
   const [domain = "", service = "", ...rest] = name.split(".");
-  if (rest.length > 0 || !SLUG.test(domain) || !SLUG.test(service)) {
+  if (rest.length > 0 || !isDomain(domain) || !SLUG.test(service)) {
     throw new AxiError("INVALID_ARGUMENT", "<action> must be <domain>.<action>, such as light.turn_on");
   }
   if (DENIED_DOMAINS.has(domain) || DENIED_ACTIONS.has(name)) {

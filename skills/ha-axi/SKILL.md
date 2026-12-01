@@ -49,6 +49,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi states get <entity_id>` shows the same fields as `states list` and includes redacted attributes.
   Home Assistant's entity-not-found response returns `NOT_FOUND`, and other HTTP 404 responses return `UPSTREAM_ERROR`.
 - `ha-axi actions list [--domain <domain>]`: list actions as `<domain>.<action>` with name, description, field names and target schema.
+  `actions list --domain` and the domain part of `actions call` use Home Assistant's domain grammar, the same as `states list --domain`.
   Fields grouped in a service section are listed by their callable names.
 - Every `states`, `actions` and `events` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
@@ -61,7 +62,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   A state longer than 255 characters returns `INVALID_ARGUMENT` before credentials are resolved, matching Home Assistant's limit.
   The preview shows the redacted current and requested state and attributes under `changes`, and warns when an empty or omitted payload will clear existing attributes.
   Home Assistant replaces the entity's attributes with the ones sent, so include every attribute to keep.
-  The readback reports `executed_verified` when the state and every sent attribute match, or `READBACK_MISMATCH` when they differ or the entity is missing.
+  The readback reports `executed_verified` when the state and the complete attribute map match the request, or `READBACK_MISMATCH` when they differ, an unsent attribute remains or the entity is missing.
   Other readback failures report `executed_unverified`.
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
   Preview and execute validate `target` before resolving credentials.

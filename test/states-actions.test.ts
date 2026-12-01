@@ -169,6 +169,21 @@ describe("AC-009 actions list", () => {
   });
 });
 
+describe("AC-009 and AC-010 action domain grammar", () => {
+  it.each([
+    "actions list --domain light__group",
+    "actions list --domain _light",
+    "actions call light__group.turn_on",
+    "actions call light_.turn_on",
+  ])("refuses a domain Home Assistant rejects in `%s` before any request", async (command) => {
+    const args = command.split(" ");
+    const ha = await serve({});
+    const run = await runCli(args, env(ha, { HA_AXI_TOKEN: "" }));
+    expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
+    expect([ha.requests, ha.messages]).toEqual([[], []]);
+  });
+});
+
 describe("AC-010 actions call", () => {
   const toggle = ["actions", "call", "input_boolean.toggle", "--stdin"];
   const flagTarget = JSON.stringify({ target: { entity_id: FLAG } });
@@ -537,6 +552,7 @@ describe("AC-011 states set", () => {
   it.each([
     ["a different attribute value", { json: { ...written, attributes: { friendly_name: "Different name" } } }],
     ["a missing entity", ENTITY_NOT_FOUND],
+    ["an attribute that survived the replacement", { json: { ...written, attributes: { ...written.attributes, icon: "mdi:thermometer" } } }],
   ])("reports READBACK_MISMATCH for %s after dispatch", async (_case, readback: Reply) => {
     const ha = await serveState(readback);
     const { run, output } = await previewThenExecute(args, ha, input);
