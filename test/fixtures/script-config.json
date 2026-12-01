@@ -1,0 +1,11 @@
+{
+  "alias": "Example Script",
+  "description": "",
+  "sequence": [
+    {
+      "delay": {
+        "seconds": 1
+      }
+    }
+  ]
+}

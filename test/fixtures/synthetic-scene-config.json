@@ -1,0 +1,9 @@
+{
+  "id": "ha_axi_probe_scene",
+  "name": "Example Scene",
+  "entities": {
+    "input_boolean.ha_axi_probe_flag": {
+      "state": "on"
+    }
+  }
+}

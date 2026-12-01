@@ -20,6 +20,10 @@ const commands = [
   { name: "states list", effect: "read" },
   { name: "states get", effect: "read" },
   { name: "states set", effect: "write" },
+  ...["scripts", "scenes"].flatMap((group) => [
+    ...["list", "get"].map((name) => ({ name: `${group} ${name}`, effect: "read" })),
+    ...["create", "update", "delete"].map((name) => ({ name: `${group} ${name}`, effect: "write" })),
+  ]),
 ];
 const helpSchema = z.object({ commands: z.array(z.object({ name: z.string(), effect: z.string() })) });
 const packageVersion = z.object({ version: z.string() }).parse(JSON.parse(readFileSync("package.json", "utf8"))).version;
