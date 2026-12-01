@@ -10,7 +10,7 @@ const DURATION = /^([1-9]\d*)([smhd])$/;
 const DAY_MS = 86_400_000;
 const UNIT_MS: Readonly<Record<string, number>> = { s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
 const MAX_WINDOW_MS = 365 * DAY_MS;
-const ENTITY_ID = /^[a-z0-9]+(?:_[a-z0-9]+)*\.[a-z0-9]+(?:_[a-z0-9]+)*$/;
+const ENTITY_ID = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*\.[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
 const MAX_TEMPLATE_BYTES = 16 * 1024 * 1024;
 
 const systemLogSchema = z.array(z.object({
@@ -141,7 +141,7 @@ const historyGet: Handler = async (args, context) => {
   const { start, end } = window(values.since);
   const query = [["filter_entity_id", entity], ["end_time", end], ["minimal_response", ""], ["no_attributes", ""]] as const;
   const series = await readJson(open(values, context), { method: "GET", path: `/api/history/period/${start}`, query }, historySchema);
-  const rows = series.flat().map((row) => ({ lastChanged: row.last_changed, state: context.redactor.text(row.state) }));
+  const rows = series.flat().map((row) => ({ time: row.last_changed, state: context.redactor.text(row.state) }));
   return {
     entity,
     since: start,

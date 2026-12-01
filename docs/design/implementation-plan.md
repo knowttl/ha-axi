@@ -68,7 +68,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
   The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding, so `pnpm run check:artium` skips without `ARTIUM_AXI_REPO`.
-  Actual size is 216 net hand-written source lines against the ~350 estimate, plus 268 added TypeScript test and support lines.
+  Actual size is 216 net hand-written source lines against the ~350 estimate, plus 283 added TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -141,7 +141,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - Hosted verification runs locally against fake HTTPS Home Assistant with a test CA via `NODE_EXTRA_CA_CERTS`.
   Artium's own `pnpm check` must prove `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api` and `ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`, `--payload-file` and `--stdin` (with outside-directory refusal), output bounds, `SIGTERM` mid-write leaving the intent journal intact after temp cleanup, and blocked flags and `http://` rejection.
 
-### S2 - Diagnostics feature (~350 LOC)
+### S2 - Diagnostics feature (~350 LOC estimated, ~216 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`
 - **Operations:** `OP-003`, `OP-004`, `OP-005`, `OP-006` | **Cases:** `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-031`

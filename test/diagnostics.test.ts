@@ -115,14 +115,21 @@ describe("AC-004 repairs and integrations", () => {
     });
   });
 
-  it.each([
-    ["a result with an unexpected shape", result({ issues: [{ domain: "example" }] }), 6, "INVALID_RESPONSE"],
-    ["a non-admin token", { frames: (id: number) => [{ id, type: "result", success: false, error: { code: "unauthorized", message: "Unauthorized" } }] }, 3, "FORBIDDEN"],
-  ])("maps %s to a structured error", async (_case, ws, code, error) => {
-    const ha = await serve({}, { "repairs/list_issues": ws });
+  it("maps a repairs result with an unexpected shape to INVALID_RESPONSE", async () => {
+    const ha = await serve({}, { "repairs/list_issues": result({ issues: [{ domain: "example" }] }) });
     const run = await runCli(["repairs", "list"], env(ha));
-    expect(run.code).toBe(code);
-    expect(run.stdout).toContain(`code: ${error}`);
+    expect(run.code).toBe(6);
+    expect(run.stdout).toContain("code: INVALID_RESPONSE");
+  });
+
+  it("maps the administrator-only system log refusal for a non-admin token to FORBIDDEN", async () => {
+    const ha = await serve({}, {
+      "system_log/list": { frames: (id) => [{ id, type: "result", success: false, error: { code: "unauthorized", message: "Unauthorized" } }] },
+    });
+    const run = await runCli(["logs", "list"], env(ha));
+    expect(run.code).toBe(3);
+    expect(run.stdout).toContain("code: FORBIDDEN");
+    expect(run.stdout).toContain("administrator account");
   });
 });
 
@@ -204,8 +211,18 @@ describe("AC-006 history get", () => {
       entity: "sun.sun",
       since: start,
       count: 1,
-      history: [{ lastChanged: "2026-11-30T15:30:00+00:00", state: "above_horizon" }],
+      history: [{ time: "2026-11-30T15:30:00+00:00", state: "above_horizon" }],
     });
+  });
+});
+
+describe("history get entity IDs", () => {
+  it("accepts Unicode decimal digits that Home Assistant allows in entity IDs", async () => {
+    const ha = await serve({ "GET /api/history/period/*": { json: [] } });
+    const run = await runCli(["history", "get", "sensor.meter_\u0662", "--since", "1h"], env(ha));
+    expect(run.code).toBe(0);
+    expect(new URL(ha.requests[0]?.url ?? "", ha.origin).searchParams.get("filter_entity_id")).toBe("sensor.meter_\u0662");
+    expect(decode(run.stdout)).toMatchObject({ entity: "sensor.meter_\u0662", count: 0 });
   });
 });
 
