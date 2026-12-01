@@ -231,7 +231,7 @@ describe("CRED-007 raw WS output redaction", () => {
   });
 
   it("masks escaped signed URL values in a serialized vendor error", async () => {
-    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible","name":"https://example.org/?\u0073ig=opaqueName1","assign":"https://example.org/?X-Amz-Signature\u003dopaqueAssign2","fragment":"https://example.org/?X-Amz-Signature=opaqueFragment3\u0023page=3"}`;
+    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible","name":"https://example.org/?\u0073ig=opaqueName1","assign":"https://example.org/?X-Amz-Signature\u003dopaqueAssign2","fragment":"https://example.org/?X-Amz-Signature=opaqueFragment3\u0023page=3","html":"\u003ca href=\"https://example.org/?v=1\u0026amp;sig=opaqueHtml4\"\u003e","entity":"https://example.org/?sig=abc&#43;opaqueEntity5&#38;v=2","autolink":"<https://example.org/file?X-Amz-Signature=opaqueLink6>."}`;
     const ha = await serve({
       get_states: { frames: (id) => [{ id, type: "result", success: false, error: { code: "home_assistant_error", message } }] },
     });
@@ -242,7 +242,7 @@ describe("CRED-007 raw WS output redaction", () => {
       success: false,
       error: {
         code: "home_assistant_error",
-        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible","name":"https://example.org/?\u0073ig=[REDACTED]","assign":"https://example.org/?X-Amz-Signature\u003d[REDACTED]","fragment":"https://example.org/?X-Amz-Signature=[REDACTED]\u0023page=3"}`,
+        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible","name":"https://example.org/?\u0073ig=[REDACTED]","assign":"https://example.org/?X-Amz-Signature\u003d[REDACTED]","fragment":"https://example.org/?X-Amz-Signature=[REDACTED]\u0023page=3","html":"\u003ca href=\"https://example.org/?v=1\u0026amp;sig=[REDACTED]\"\u003e","entity":"https://example.org/?sig=[REDACTED]&#38;v=2","autolink":"<https://example.org/file?X-Amz-Signature=[REDACTED]>."}`,
       },
     });
   });

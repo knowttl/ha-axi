@@ -12,8 +12,8 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
 ];
 
 function redactQueryValues(text: string): string {
-  const parameter = /(?:\?|&(?:amp;|#0*38;|#x0*26;)?|\\u00(?:26|3f))((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(?:=|\\u003d)/gi;
-  const valuePart = /[^&#\s"'\\]+|\\+(?:\/|u(?!(?:000[9a-d]|002[02367]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4})/iy;
+  const parameter = /(?:\?|\\u003f|(?:&|\\u0026)(?:amp;|#0*38;|#x0*26;)?)((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(?:=|\\u003d)/gi;
+  const valuePart = /[^&#\s"'<>\\]+|&#(?!0*38;)\d+;|&#x(?!0*26;)[\da-f]+;|\\+(?:\/|u(?!(?:000[9a-d]|002[02367]|003[ce]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4})/iy;
   let result = "";
   let end = 0;
   for (let match = parameter.exec(text); match !== null; match = parameter.exec(text)) {
