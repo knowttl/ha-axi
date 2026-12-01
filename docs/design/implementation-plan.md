@@ -135,6 +135,22 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The non-boolean helper probes `P-019B` stay pending for `S8`, so the offline tests use the recorded `helper-input-boolean.json` and the synthetic `synthetic-helpers-other.json` records.
   The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
   Actual size is 267 net hand-written source lines against the ~550 estimate, plus 293 net TypeScript test lines.
+- **`S7` as built:** `src/features/dashboards/` ships the [dashboards commands](../../skills/ha-axi/SKILL.md#commands).
+  Every command that addresses a dashboard takes `--url-path <path>`, and the default overview is the dashboard with no `--url-path` (`url_path: null` on the wire), so callers never handle `dashboard_id`.
+  `update` and `delete` list the dashboards, map the URL path to the `id` Home Assistant generated, and send that `dashboard_id`; `config` and `config/save` take the URL path.
+  Create returns `ALREADY_EXISTS` when a dashboard has the same URL path or the same generated ID (hyphens become underscores, probe `P-021`), and sends `mode: "storage"`.
+  A config is a `views` list or a `strategy` object with a `type`, never both: one Zod union checks the payload of `save` and the config read back by `get` and `save`, so a reply with neither shape returns `INVALID_RESPONSE`.
+  `save` reads the current config in the before-state, so the confirmation digest covers it, and returns the new error code `STRATEGY_OVERWRITE_REFUSED` (exit `4`) from the preview and from the execution when that config is a strategy and `--replace-strategy` is absent.
+  A `config_not_found` reply from `lovelace/config` means a dashboard with no saved config: `get` returns `NOT_FOUND`, and `save` treats it as safe to write.
+  Rejected: putting the guard in the confirmation digest (a flag that does not change the request would make an unguarded preview executable with the flag), and refusing only at execution (the preview would offer a write that can never run).
+  The preview shows only the kind and size of the current and new configs, because full dashboard configs are large.
+  The metadata `update` probe `P-021B` stays pending for `S8`, so the offline tests use the recorded `dashboard-config-strategy.json` and `dashboard-config-views.json` and synthetic list, create and update replies.
+  Saving a strategy over a `views` dashboard discards the views and is not guarded, as the plan guards only replacing a strategy; the preview shows the change.
+  The Artium dispatch proof and the `artium-axi` inventory re-sync wait for a published release that includes `S7`, as for `S4a` to `S6`.
+  The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
+  Actual size is 210 net hand-written source lines against the ~400 estimate, plus 349 net TypeScript test lines.
+  **What `S8` needs:** explicit owner approval for live writes, a dedicated administrator Long-Lived Access Token through a SecretRef, a disposable Home Assistant container for the scene config writes (`P-014`, `P-025`) and the device registry update (`P-017D`), and a published release that includes `S2` to `S7` for the Artium re-sync and dispatch proof.
+  No live Home Assistant was contacted in `S7`.
 
 ## Compact unit overview
 
@@ -260,7 +276,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Key implementation requirements:** Table-driven Zod schema map and public CLI lifecycle test covering **all 9 helper types** (`input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`), each using its exact `<type>_id` key, proving read-modify-write field preservation, explicit `--clear-icon` removal, stale-preview `CONFIRMATION_MISMATCH`, and delete readback.
 - **Observable pass condition:** `pnpm run check` passes the 9-type helper table test and Artium dispatch.
 
-### S7 - Strategy-safe Lovelace dashboards (~400 LOC)
+### S7 - Strategy-safe Lovelace dashboards (~400 LOC estimated, ~210 built)
 
 - **Stage:** Stage 4c | **Prerequisites:** `S1f`, `S3`
 - **Operations:** `OP-020`, `OP-021` | **Cases:** `AC-021`, `AC-022`

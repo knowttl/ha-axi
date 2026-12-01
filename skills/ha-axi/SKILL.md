@@ -75,7 +75,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   A stored-config `404 Resource not found` returns `NOT_EDITABLE` when the state list has a script with that object ID or a scene with that `id` attribute, and `NOT_FOUND` otherwise.
   The same mapping applies to `update` and `delete`.
   Other HTTP 404 responses return `UPSTREAM_ERROR`.
-- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes`, `registries` and `helpers` command accepts `--profile <name>` and `--config <path>`.
+- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes`, `registries`, `helpers` and `dashboards` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
   The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
@@ -171,6 +171,22 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The readback lists the type again and requires every merged field to match and every cleared field to be absent.
   Fields stored as `null` are dropped instead of being sent back, because Home Assistant rejects `null` for optional helper fields.
 - `ha-axi helpers delete <type> <id>` (grant `helpers.delete`) previews the stored helper with `after: null` and returns `executed_verified` when the type's list no longer has it, or `READBACK_MISMATCH` when it does.
+- `ha-axi dashboards list` lists the Lovelace dashboards by URL path with `id`, `url_path`, `title` and `mode`.
+  The default overview has no URL path and is not listed; omit `--url-path` to address it.
+  `--url-path` takes lowercase letters, digits, `-` and `_`; Home Assistant derives the dashboard `id` from it by replacing hyphens with underscores, and the commands map the URL path to the `id` for you.
+- `ha-axi dashboards get [--url-path <path>]` shows a dashboard config and its `kind`: `views` (with the view count) or `strategy` (with the strategy type).
+  A dashboard with no saved config returns `NOT_FOUND`, and a config with neither or both of `views` and `strategy` returns `INVALID_RESPONSE`.
+- `ha-axi dashboards resources` lists the Lovelace resources with `id`, `type` and `url`.
+- `ha-axi dashboards create (--payload-file <path> | --stdin)` (grant `dashboards.write`) creates a storage dashboard from `url_path`, `title` and optional `icon`, `show_in_sidebar` and `require_admin`.
+  A URL path or generated ID already in use returns `ALREADY_EXISTS`, and any other key returns `INVALID_ARGUMENT` before credentials are resolved.
+  The readback lists the dashboards again and returns `executed_verified` with the generated ID under `details`, or `READBACK_MISMATCH` when a requested field differs.
+- `ha-axi dashboards update --url-path <path> (--payload-file <path> | --stdin)` (grant `dashboards.write`) changes `title`, `icon`, `show_in_sidebar` or `require_admin`, and the readback lists the dashboards again.
+  The preview shows the `dashboard_id` and the current and requested values, and a change between preview and execution returns `CONFIRMATION_MISMATCH` before dispatch.
+- `ha-axi dashboards save [--url-path <path>] [--replace-strategy] (--payload-file <path> | --stdin)` (grant `dashboards.write`) saves a config that has either a `views` list or a `strategy` object with a `type`, never both.
+  When the dashboard currently uses a strategy, the preview and the execution return `STRATEGY_OVERWRITE_REFUSED` unless `--replace-strategy` is passed, and the preview then warns that the strategy is replaced.
+  The preview shows the kind of the current and new config, and a change to the stored config between preview and execution returns `CONFIRMATION_MISMATCH`.
+  The readback reads the config again and requires it to equal the saved one.
+- `ha-axi dashboards delete --url-path <path>` (grant `dashboards.delete`) previews the dashboard with `after: null` and returns `executed_verified` when the dashboard list no longer has it, or `READBACK_MISMATCH` when it does.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
