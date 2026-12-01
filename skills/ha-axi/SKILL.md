@@ -65,7 +65,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
   The CLI trims and lowercases entity IDs for reads and leaves out IDs listed in the effective `exclude.entity_id`.
-  If the effective exclusion names an area, device, floor or label, the command skips state reads and returns `executed_unverified` with a readback note.
+  If the effective exclusion names an area, device, floor, label or `group.*` entity, the command skips state reads and returns `executed_unverified` with a readback note.
   The preview shows those entities' current states under `changes`, and the command polls each of them independently for up to 2 seconds after the call.
   Readback reports each `before` state and the latest `after` state read, with `after: null` for an entity that could not be read.
   An observed change to any entity's state or attributes returns `executed_verified`.
@@ -75,7 +75,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   `hassio` actions, `homeassistant.restart` and `homeassistant.stop` return `WRITE_DISABLED` in any letter case before credentials are resolved, including on preview.
 - `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
   Event names must be 1 to 64 characters, excluding `.` and `..`, and are encoded as one REST path segment.
-  Reserved Home Assistant event names and names starting with `homeassistant_` return `WRITE_DISABLED` before credentials are resolved, including on preview.
+  Reserved Home Assistant event names, including the `*` wildcard, and names starting with `homeassistant_` return `WRITE_DISABLED` before credentials are resolved, including on preview.
   An acknowledgement returns `executed_unverified` with `details.message` when the reply includes a message, or `details.messageMissing: true` otherwise.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.

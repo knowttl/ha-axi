@@ -298,10 +298,13 @@ describe("AC-010 actions call", () => {
     expect(ha.requests.filter((request) => request.url === `/api/states/${other}`)).toEqual([]);
   });
 
-  it("skips baseline and readback for an indirect exclusion", async () => {
+  it.each([
+    { name: "an area list", payload: { target: { entity_id: FLAG, exclude: { area_id: ["garden"] } } } },
+    { name: "an area named none", payload: { target: { entity_id: FLAG, exclude: { area_id: "none" } } } },
+    { name: "an excluded group", payload: { target: { entity_id: FLAG }, data: { exclude: { entity_id: ["group.garden"] } } } },
+  ])("skips baseline and readback for $name", async ({ payload }) => {
     const ha = await serve({}, { call_service: result(CALL_RESULT["result"]) });
-    const input = JSON.stringify({ target: { entity_id: FLAG, exclude: { area_id: ["garden"] } } });
-    const { run, output } = await previewThenExecute(toggle, ha, input);
+    const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify(payload));
     expect(run.code).toBe(0);
     expect(output).toMatchObject({
       outcome: "executed_unverified",
@@ -460,7 +463,7 @@ describe("AC-028 events fire", () => {
     expect(ha.requests).toEqual([]);
   });
 
-  it.each(["homeassistant_close", "state_changed", "state_reported", "logging_changed"])("refuses reserved event %s before credentials or requests", async (eventType) => {
+  it.each(["*", "homeassistant_close", "state_changed", "state_reported", "logging_changed"])("refuses reserved event %s before credentials or requests", async (eventType) => {
     const ha = await serve({});
     const args = ["events", "fire", eventType];
     for (const flags of [[], ["--execute"]]) {
