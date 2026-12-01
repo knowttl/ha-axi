@@ -1,6 +1,8 @@
-import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { runStep, STEPS, summarize } from "./gate.ts";
 import { pnpm, type RunResult } from "./run.ts";
 
 type Variant = { dir?: string; files?: Record<string, string>; prepare?: string; expect?: string };
@@ -8,6 +10,8 @@ type Proof = { id: string; script: string; clean: Variant; violations: Variant[]
 
 const ROOT = process.cwd();
 const SKIP = new Set(["node_modules", ".git", "dist", "coverage"]);
+const RULE_INPUTS = ["scripts", "test/rule-proofs", "src/core/registry", "package.json", "pnpm-lock.yaml", "tsconfig.json", "eslint.config.ts"];
+const RECORDS = join(ROOT, "node_modules/.cache/ha-axi-rule-proofs");
 
 const lengthFixture = (codeLines: number, withTrivia: boolean): string =>
   Array.from({ length: codeLines }, (_, i) => `export const line${String(i)} = ${String(i)};`)
@@ -74,9 +78,20 @@ const PROOFS: Proof[] = [
   },
 ];
 
-const tmpRoot = mkdtempSync(join(tmpdir(), "ha-axi-rule-proofs-"));
+function inputHash(): string {
+  const hash = createHash("sha256").update(`node ${process.version}\0`);
+  const files = RULE_INPUTS.flatMap((input) =>
+    statSync(join(ROOT, input)).isDirectory()
+      ? readdirSync(join(ROOT, input), { recursive: true, encoding: "utf8" })
+          .map((entry) => join(input, entry))
+          .filter((file) => statSync(join(ROOT, file)).isFile())
+      : [input],
+  );
+  for (const file of files.sort()) hash.update(`${file}\0`).update(readFileSync(join(ROOT, file))).update("\0");
+  return hash.digest("hex");
+}
 
-async function seed(variant: Variant): Promise<string> {
+async function seed(tmpRoot: string, variant: Variant): Promise<string> {
   const dir = mkdtempSync(join(tmpRoot, "repo-"));
   cpSync(ROOT, dir, { recursive: true, filter: (source) => !SKIP.has(basename(source)) });
   symlinkSync(join(ROOT, "node_modules"), join(dir, "node_modules"), "dir");
@@ -91,35 +106,53 @@ async function seed(variant: Variant): Promise<string> {
 
 const rejected = (result: RunResult, expect: string): boolean => result.code !== 0 && result.output.includes(expect);
 
-async function prove(proof: Proof): Promise<string[]> {
+async function proveClean(tmpRoot: string, proof: Proof): Promise<string[]> {
+  const clean = await runStep(proof.script, await seed(tmpRoot, proof.clean));
+  return clean.code === 0 ? [] : [`${proof.id} clean fixture failed ${proof.script}:\n${clean.output}`];
+}
+
+async function proveViolation(tmpRoot: string, proof: Proof, violation: Variant): Promise<string[]> {
+  const expect = violation.expect ?? "";
+  const direct = await runStep(proof.script, await seed(tmpRoot, violation));
+  const gate = summarize([direct]);
+  const label = `${proof.id} ${violation.dir ?? "generated violation"}`;
   const failures: string[] = [];
-  const clean = await pnpm(["run", "--silent", proof.script], await seed(proof.clean));
-  if (clean.code !== 0) failures.push(`${proof.id} clean fixture failed ${proof.script}:\n${clean.output}`);
-  for (const violation of proof.violations) {
-    const expect = violation.expect ?? "";
-    const dir = await seed(violation);
-    const direct = await pnpm(["run", "--silent", proof.script], dir);
-    const gate = await pnpm(["run", "--silent", "check"], dir, { ...process.env, RULE_PROOF_NESTED: "1" });
-    const label = `${proof.id} ${violation.dir ?? "generated violation"}`;
-    if (!rejected(direct, expect)) failures.push(`${label}: ${proof.script} did not report ${expect}:\n${direct.output}`);
-    if (!rejected(gate, expect)) failures.push(`${label}: pnpm run check did not report ${expect}:\n${gate.output}`);
-    if (rejected(direct, expect) && rejected(gate, expect)) {
-      process.stdout.write(`proved ${label}: ${expect} via ${proof.script} and pnpm run check\n`);
-    }
+  if (!rejected(direct, expect)) failures.push(`${label}: ${proof.script} did not report ${expect}:\n${direct.output}`);
+  if (!rejected(gate, expect)) failures.push(`${label}: pnpm run check did not report ${expect}:\n${gate.output}`);
+  if (failures.length === 0) process.stdout.write(`proved ${label}: ${expect} via ${proof.script} and pnpm run check\n`);
+  return failures;
+}
+
+async function proveAll(): Promise<string[]> {
+  const failures = PROOFS.filter((proof) => !STEPS.includes(proof.script)).map(
+    (proof) => `${proof.id} ${proof.script} is not a pnpm run check step`,
+  );
+  const tmpRoot = mkdtempSync(join(tmpdir(), "ha-axi-rule-proofs-"));
+  const queue = PROOFS.filter((proof) => STEPS.includes(proof.script)).flatMap((proof) => [
+    () => proveClean(tmpRoot, proof),
+    ...proof.violations.map((violation) => () => proveViolation(tmpRoot, proof, violation)),
+  ]);
+  const worker = async (): Promise<void> => {
+    for (let task = queue.shift(); task !== undefined; task = queue.shift()) failures.push(...(await task()));
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.max(2, Math.floor(availableParallelism() / 4)) }, worker));
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true });
   }
   return failures;
 }
 
-const queue = [...PROOFS];
-const failures: string[] = [];
-const worker = async (): Promise<void> => {
-  for (let proof = queue.shift(); proof !== undefined; proof = queue.shift()) failures.push(...(await prove(proof)));
-};
-try {
-  await Promise.all(Array.from({ length: Math.max(2, Math.floor(availableParallelism() / 4)) }, worker));
-} finally {
-  rmSync(tmpRoot, { recursive: true, force: true });
+const record = join(RECORDS, inputHash());
+if (existsSync(record)) {
+  process.stdout.write(`rule-proofs: ${String(PROOFS.length)}/${String(PROOFS.length)} rules proved; rule inputs unchanged since ${readFileSync(record, "utf8")}`);
+} else {
+  const failures = await proveAll();
+  for (const failure of failures) process.stdout.write(`RULE_PROOF_FAILED ${failure}\n`);
+  process.stdout.write(`rule-proofs: ${String(PROOFS.length - new Set(failures.map((f) => f.split(" ")[0])).size)}/${String(PROOFS.length)} rules proved\n`);
+  if (failures.length === 0) {
+    mkdirSync(RECORDS, { recursive: true });
+    writeFileSync(record, `the proof recorded at ${new Date().toISOString()}\n`);
+  }
+  process.exitCode = failures.length === 0 ? 0 : 1;
 }
-for (const failure of failures) process.stdout.write(`RULE_PROOF_FAILED ${failure}\n`);
-process.stdout.write(`rule-proofs: ${String(PROOFS.length - new Set(failures.map((f) => f.split(" ")[0])).size)}/${String(PROOFS.length)} rules proved\n`);
-process.exitCode = failures.length === 0 ? 0 : 1;
