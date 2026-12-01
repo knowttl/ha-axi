@@ -84,7 +84,6 @@ describe("AC-007 and AC-008 states", () => {
       state: "above_horizon",
       friendly_name: "Sun",
       last_changed: "2026-11-30T15:30:00+00:00",
-      last_updated: "2026-11-30T21:20:00+00:00",
       attributes: { friendly_name: "Sun", elevation: 18.5, rising: false },
     });
   });
@@ -95,8 +94,13 @@ describe("AC-007 and AC-008 states", () => {
     expect([run.code, errorOutput.parse(decode(run.stdout)).error]).toEqual([5, { code: "NOT_FOUND", message: "Entity sensor.missing was not found" }]);
   });
 
-  it("returns INVALID_RESPONSE for a state missing its required fields (TYPE-003)", async () => {
-    const ha = await serve({ "GET /api/states/sun.sun": { json: loadFixture("synthetic-malformed-state.json") } });
+  it.each([
+    ["missing fields", loadFixture("synthetic-malformed-state.json")],
+    ["a malformed entity ID", { ...SUN, entity_id: "sun" }],
+    ["a timestamp without an offset", { ...SUN, last_changed: "2026-11-30T15:30:00" }],
+    ["a different entity ID", { ...SUN, entity_id: "sun.other" }],
+  ])("returns INVALID_RESPONSE for a state with %s (TYPE-003)", async (_case, json) => {
+    const ha = await serve({ "GET /api/states/sun.sun": { json } });
     const run = await runCli(["states", "get", "sun.sun"], env(ha));
     expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([6, "INVALID_RESPONSE"]);
   });
@@ -121,19 +125,27 @@ describe("AC-010 actions call", () => {
   const flagTarget = JSON.stringify({ target: { entity_id: FLAG } });
 
   it("previews with no call under read-only mode, then sends call_service and reports the entity readback", async () => {
-    const routes: Record<string, Reply> = { [`GET /api/states/${FLAG}`]: { json: flagState("off") } };
+    const path = `GET /api/states/${FLAG}`;
+    const routes: Record<string, Reply> = { [path]: { json: flagState("off") } };
+    const target = { entity_id: [` ${FLAG.toUpperCase()} `] };
+    const data = { entity_id: "input_boolean.other" };
+    const input = JSON.stringify({ target, data });
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          routes[`GET /api/states/${FLAG}`] = { json: flagState("on") };
+          setTimeout(() => { routes[path] = { json: flagState("on") }; }, 700);
           return [{ ...CALL_RESULT, id }];
         },
       },
     });
-    const first = await runCli(toggle, env(ha, { HA_AXI_READ_ONLY: "true" }), flagTarget);
+    const first = await runCli(toggle, env(ha, { HA_AXI_READ_ONLY: "true" }), input);
     expect(calls(ha)).toEqual([]);
+    expect(decode(first.stdout)).toMatchObject({
+      target: `input_boolean.toggle on ${FLAG}`,
+      changes: { before: [{ entity_id: FLAG, state: "off" }] },
+    });
     const { confirm } = preview.parse(decode(first.stdout));
-    const run = await runCli([...toggle, "--execute", "--confirm", confirm], env(ha), flagTarget);
+    const run = await runCli([...toggle, "--execute", "--confirm", confirm], env(ha), input);
     expect(run.code).toBe(0);
     const { entryId } = executed.parse(decode(run.stdout));
     expect(decode(run.stdout)).toEqual({
@@ -144,16 +156,32 @@ describe("AC-010 actions call", () => {
       details: { states: [{ entity_id: FLAG, before: "off", after: "on" }] },
       help: [statusHelp(entryId)],
     });
-    expect(calls(ha)).toEqual([{ id: 1, type: "call_service", domain: "input_boolean", service: "toggle", target: { entity_id: FLAG } }]);
+    expect(calls(ha)).toEqual([{ id: 1, type: "call_service", domain: "input_boolean", service: "toggle", target, service_data: data }]);
     expect(journal()).toEqual(["intent", "executed_verified"]);
   });
 
   it("reports executed_unverified when the targeted entity has not changed after the bounded wait", async () => {
     const ha = await serve({ [`GET /api/states/${FLAG}`]: { json: flagState("off") } }, { call_service: { frames: (id) => [{ ...CALL_RESULT, id }] } });
-    const { run, output } = await previewThenExecute(toggle, ha, flagTarget);
+    const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify({ data: { entity_id: ` ${FLAG.toUpperCase()} ` } }));
     expect(run.code).toBe(0);
     expect(output).toMatchObject({ outcome: "executed_unverified", details: { states: [{ entity_id: FLAG, before: "off", after: "off" }] } });
     expect(output["help"]).toContain(`Home Assistant acknowledged the write; check input_boolean.toggle on ${FLAG} to confirm its effect`);
+  });
+
+  it("reports executed_unverified when a readback GET outlives the action deadline", async () => {
+    const path = `GET /api/states/${FLAG}`;
+    const routes: Record<string, Reply> = { [path]: { json: flagState("off") } };
+    const ha = await serve(routes, {
+      call_service: {
+        frames: (id) => {
+          routes[path] = { json: flagState("on"), delayMs: 4_000 };
+          return [{ ...CALL_RESULT, id }];
+        },
+      },
+    });
+    const { run, output } = await previewThenExecute(toggle, ha, flagTarget);
+    expect(run.code).toBe(0);
+    expect(output).toMatchObject({ outcome: "executed_unverified", details: { readback: expect.stringContaining("UPSTREAM_TIMEOUT") } });
   });
 
   it("returns response data for a non-entity target with --return-response and skips entity readback", async () => {
@@ -198,32 +226,101 @@ describe("AC-026 actions call crash recovery", () => {
 });
 
 describe("AC-011 states set", () => {
+  const written = { ...record.parse(loadFixture("synthetic-state-set.json")), attributes: { friendly_name: "Temperature" } };
+  const existing = { ...written, state: "old", attributes: { friendly_name: "Old name", access_token: CANARY } };
+  const url = `/api/states/${TEMP}`;
+  const args = ["states", "set", TEMP, "ok", "--stdin"];
+  const input = JSON.stringify(written.attributes);
+
+  async function serveState(readback: Reply): Promise<FakeHa> {
+    const routes: Record<string, Reply> = {
+      [`GET ${url}`]: { json: existing },
+      [`POST ${url}`]: {
+        get json() {
+          routes[`GET ${url}`] = readback;
+          return written;
+        },
+      },
+    };
+    return await serve(routes);
+  }
+
   it("previews with no POST, then posts the state and attributes and reads back the entity", async () => {
-    const reply = { json: loadFixture("synthetic-state-set.json") };
-    const ha = await serve({ [`GET /api/states/${TEMP}`]: reply, [`POST /api/states/${TEMP}`]: reply });
-    const posts = () => ha.requests.filter((request) => request.method === "POST");
-    const args = ["states", "set", TEMP, "ok", "--stdin"];
-    const first = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "true" }), "{}");
-    expect(posts()).toEqual([]);
+    const ha = await serveState({ json: written });
+    const first = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "true" }), input);
+    const requests = () => ha.requests.map(({ method, url, body }) => [
+      method, url, body.length === 0 ? null : record.parse(JSON.parse(body.toString("utf8"))),
+    ]);
+    expect(requests()).toEqual([["GET", url, null]]);
+    expect(decode(first.stdout)).toMatchObject({
+      changes: {
+        before: { state: "old", attributes: { friendly_name: "Old name", access_token: "[REDACTED]" } },
+        after: { state: "ok", attributes: { friendly_name: "Temperature" } },
+      },
+    });
     const { confirm } = preview.parse(decode(first.stdout));
-    const run = await runCli([...args, "--execute", "--confirm", confirm], env(ha), "{}");
+    const run = await runCli([...args, "--execute", "--confirm", confirm], env(ha), input);
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toMatchObject({ outcome: "executed_verified", grantId: "states.set", target: TEMP, details: { state: "ok" } });
-    expect(posts().map((request) => [request.url, record.parse(JSON.parse(request.body.toString("utf8")))])).toEqual([[`/api/states/${TEMP}`, { state: "ok", attributes: {} }]]);
+    expect(requests()).toEqual([
+      ["GET", url, null],
+      ["GET", url, null],
+      ["POST", url, { state: "ok", attributes: { friendly_name: "Temperature" } }],
+      ["GET", url, null],
+    ]);
     expect(journal()).toEqual(["intent", "executed_verified"]);
+  });
+
+  it("warns when writing without attributes clears existing attributes", async () => {
+    const ha = await serve({ [`GET ${url}`]: { json: existing } });
+    const run = await runCli(["states", "set", TEMP, "ok"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toMatchObject({
+      changes: { after: { state: "ok", attributes: {} }, warning: "Home Assistant will clear the entity's existing attributes" },
+    });
+  });
+
+  it.each([
+    ["a different attribute value", { json: { ...written, attributes: { friendly_name: "Different name" } } }],
+    ["a missing entity", { status: 404 }],
+  ])("reports READBACK_MISMATCH for %s after dispatch", async (_case, readback: Reply) => {
+    const ha = await serveState(readback);
+    const { run, output } = await previewThenExecute(args, ha, input);
+    expect([run.code, errorOutput.parse(output).error.code]).toEqual([6, "READBACK_MISMATCH"]);
+    expect(journal()).toEqual(["intent", "executed_mismatch"]);
   });
 });
 
 describe("AC-028 events fire", () => {
-  it("previews with no POST, then posts the event data and reports executed_unverified without a state readback", async () => {
-    const ha = await serve({ "POST /api/events/ha_axi_probe_event": { json: loadFixture("synthetic-event-fire.json") } });
-    const { run, output } = await previewThenExecute(["events", "fire", "ha_axi_probe_event", "--stdin"], ha, '{"source":"ha-axi"}');
+  it.each([
+    { eventType: "ha_axi_probe_event", path: "/api/events/ha_axi_probe_event", reply: loadFixture("synthetic-event-fire.json") },
+    { eventType: "garden/watering #1", path: "/api/events/garden%2Fwatering%20%231", reply: { message: "Event garden/watering #1 fired." } },
+  ])("posts $eventType once and reports executed_unverified without a state readback", async ({ eventType, path, reply }) => {
+    const ha = await serve({ [`POST ${path}`]: { json: reply } });
+    const { run, output } = await previewThenExecute(["events", "fire", eventType, "--stdin"], ha, '{"source":"ha-axi"}');
     expect(run.code).toBe(0);
-    expect(output).toMatchObject({ outcome: "executed_unverified", target: "ha_axi_probe_event", details: { message: "Event ha_axi_probe_event fired." } });
+    expect(output).toMatchObject({ outcome: "executed_unverified", target: eventType, details: { message: `Event ${eventType} fired.` } });
     expect(ha.requests.map((request) => [request.method, request.url, request.body.toString("utf8")])).toEqual([
-      ["POST", "/api/events/ha_axi_probe_event", '{"source":"ha-axi"}'],
+      ["POST", path, '{"source":"ha-axi"}'],
     ]);
     expect(journal()).toEqual(["intent", "executed_unverified"]);
+  });
+
+  it.each([".", ".."])("rejects event name %s before creating a path", async (eventType) => {
+    const ha = await serve({});
+    const run = await runCli(["events", "fire", eventType], env(ha));
+    expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
+    expect(ha.requests).toEqual([]);
+  });
+
+  it.each(["homeassistant_close", "state_changed"])("refuses reserved event %s before credentials or requests", async (eventType) => {
+    const ha = await serve({});
+    const args = ["events", "fire", eventType];
+    for (const flags of [[], ["--execute"]]) {
+      const run = await runCli([...args, ...flags], env(ha, { HA_AXI_TOKEN: "" }));
+      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "WRITE_DISABLED"]);
+    }
+    expect(ha.requests).toEqual([]);
   });
 });
 

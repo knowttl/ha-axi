@@ -3,19 +3,11 @@ import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { redactPayload } from "../../core/credentials/redact.ts";
-import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector } from "../../core/output/command.ts";
+import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector, stateFor, stateSchema } from "../../core/output/command.ts";
 import { connect, readJson, type Session } from "../../core/transport/rest.ts";
 import { type Readback, runWrite, WRITE_OPTIONS } from "../../core/writes/coordinator.ts";
 
 const DOMAIN = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
-
-const stateSchema = z.object({
-  entity_id: z.string(),
-  state: z.string(),
-  attributes: z.record(z.string(), z.unknown()),
-  last_changed: z.string(),
-  last_updated: z.string().optional(),
-});
 
 type State = z.infer<typeof stateSchema>;
 
@@ -26,12 +18,12 @@ const friendlyName = (state: State): string | null => {
 
 const row = (state: State) => ({ entity_id: state.entity_id, state: state.state, friendly_name: friendlyName(state), last_changed: state.last_changed });
 
-async function readState(session: Session, entity: string): Promise<State> {
+async function readState(session: Session, entity: string): Promise<State | null> {
   try {
-    return await readJson(session, { method: "GET", path: `/api/states/${entity}` }, stateSchema);
+    return await readJson(session, { method: "GET", path: `/api/states/${entity}` }, stateFor(entity));
   } catch (error) {
-    if (!(error instanceof AxiError) || error.code !== "NOT_FOUND") throw error;
-    throw new AxiError("NOT_FOUND", `Entity ${entity} was not found`, ["Run `ha-axi states list` to see the entity IDs Home Assistant knows"]);
+    if (error instanceof AxiError && error.code === "NOT_FOUND") return null;
+    throw error;
   }
 }
 
@@ -57,9 +49,11 @@ const statesGet: Handler = async (args, { host, files, redactor, userAgent }) =>
   const entity = entityId(positionals[0] ?? "", "<entity_id>");
   const session = connect(selectProfile(selector(values), host, files), host, files, redactor, userAgent);
   const state = await readState(session, entity);
+  if (state === null) {
+    throw new AxiError("NOT_FOUND", `Entity ${entity} was not found`, ["Run `ha-axi states list` to see the entity IDs Home Assistant knows"]);
+  }
   return {
     ...row(state),
-    ...(state.last_updated === undefined ? {} : { last_updated: state.last_updated }),
     attributes: redactPayload(state.attributes, redactor),
   };
 };
@@ -72,17 +66,22 @@ const statesSet: Handler = async (args, { host, files, redactor, userAgent, stdi
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
   const path = `/api/states/${entity}`;
-  const before = async (): Promise<unknown> => {
-    try {
-      const { entity_id, state, attributes: current } = await readState(session, entity);
-      return { entity_id, state, attributes: current };
-    } catch (error) {
-      if (error instanceof AxiError && error.code === "NOT_FOUND") return null;
-      throw error;
-    }
+  const before = async () => {
+    const observed = await readState(session, entity);
+    const current = observed === null ? null : { state: observed.state, attributes: observed.attributes };
+    const clearsAttributes = current !== null && Object.keys(current.attributes).length > 0 && Object.keys(attributes ?? {}).length === 0;
+    return {
+      snapshot: current === null ? null : { entity_id: entity, ...current },
+      changes: {
+        before: current,
+        after: { state: value, attributes: attributes ?? {} },
+        ...(clearsAttributes ? { warning: "Home Assistant will clear the entity's existing attributes" } : {}),
+      },
+    };
   };
   const verify = async (): Promise<Readback> => {
     const observed = await readState(session, entity);
+    if (observed === null) return { outcome: "executed_mismatch" };
     const matches = observed.state === value &&
       Object.entries(attributes ?? {}).every(([key, expected]) => isDeepStrictEqual(observed.attributes[key], expected));
     return { outcome: matches ? "executed_verified" : "executed_mismatch", details: { state: observed.state } };

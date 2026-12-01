@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
-import { type Handler, parse, SELECT, selector } from "../../core/output/command.ts";
+import { type Handler, parse, SELECT, selector, stateSchema } from "../../core/output/command.ts";
 import { connect, readJson } from "../../core/transport/rest.ts";
 import { readWsJson } from "../../core/transport/ws.ts";
 
@@ -8,7 +8,7 @@ const WARNING_LEVELS = new Set(["WARNING", "ERROR", "CRITICAL"]);
 const RECENT_WARNINGS = 3;
 
 const configSchema = z.object({ version: z.string(), state: z.string(), location_name: z.string() });
-const statesSchema = z.array(z.object({ entity_id: z.string() }));
+const statesSchema = z.array(stateSchema);
 const repairsSchema = z.object({ issues: z.array(z.object({ ignored: z.boolean() })) });
 const systemLogSchema = z.array(z.object({
   message: z.tuple([z.string()], z.string()),

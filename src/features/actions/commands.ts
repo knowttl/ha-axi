@@ -3,17 +3,18 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
-import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector } from "../../core/output/command.ts";
+import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, stateFor } from "../../core/output/command.ts";
 import { connect, readJson, type Session } from "../../core/transport/rest.ts";
 import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
-const EVENT_TYPE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
+const DENIED_EVENTS = new Set(["state_changed", "call_service", "service_registered", "service_removed", "component_loaded", "core_config_updated"]);
 const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
 const DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
+const FINAL_READ_BUDGET_MS = 50;
 
 const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
   name: z.string().optional(),
@@ -25,11 +26,10 @@ const callPayloadSchema = z.strictObject({
   target: z.record(z.string(), z.unknown()).optional(),
   data: z.record(z.string(), z.unknown()).optional(),
 });
-const entityStateSchema = z.object({ entity_id: z.string(), state: z.string(), attributes: z.record(z.string(), z.unknown()) });
 const responseSchema = z.object({ response: z.unknown() });
 const eventReplySchema = z.object({ message: z.string() });
 
-type EntityState = z.infer<typeof entityStateSchema>;
+type EntityState = Pick<z.infer<ReturnType<typeof stateFor>>, "entity_id" | "state" | "attributes">;
 
 function open(values: { readonly config?: string | undefined; readonly profile?: string | undefined }, context: Context): WriteContext {
   const { host, files, redactor, userAgent } = context;
@@ -37,28 +37,33 @@ function open(values: { readonly config?: string | undefined; readonly profile?:
   return { host, files, redactor, selection, session: connect(selection, host, files, redactor, userAgent) };
 }
 
-function entityIds(...values: readonly unknown[]): string[] {
-  const ids = values.flatMap((value) => {
-    const list = typeof value === "string" ? value.split(",") : Array.isArray(value) ? value : [];
-    return list.flatMap((item: unknown) => (typeof item === "string" && isEntityId(item.trim()) ? [item.trim()] : []));
-  });
+function entityIds(value: unknown): string[] {
+  const list: readonly unknown[] = typeof value === "string" ? value.split(",") : Array.isArray(value) ? value : [];
+  const ids = list.filter((item) => typeof item === "string").map((item) => item.trim().toLowerCase()).filter(isEntityId);
   return [...new Set(ids)].sort();
 }
 
-const readStates = (session: Session, entities: readonly string[]): Promise<EntityState[]> =>
+const readStates = (session: Session, entities: readonly string[], timeoutMs?: number): Promise<EntityState[]> =>
   Promise.all(entities.map(async (entity) => {
-    const { entity_id, state, attributes } = await readJson(session, { method: "GET", path: `/api/states/${entity}` }, entityStateSchema);
+    const { entity_id, state, attributes } = await readJson(
+      session,
+      { method: "GET", path: `/api/states/${entity}`, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
+      stateFor(entity),
+    );
     return { entity_id, state, attributes };
   }));
 
-async function observe(session: Session, before: readonly EntityState[]): Promise<{ readonly changed: boolean; readonly after: EntityState[] }> {
+async function observe(session: Session, entities: readonly string[], before: readonly EntityState[]): Promise<{ readonly changed: boolean; readonly after: EntityState[] }> {
   const deadline = performance.now() + READBACK_WAIT_MS;
-  for (;;) {
-    const after = await readStates(session, before.map((state) => state.entity_id));
-    const changed = !isDeepStrictEqual(after, before);
-    if (changed || performance.now() + READBACK_POLL_MS > deadline) return { changed, after };
-    await delay(READBACK_POLL_MS);
-  }
+  let after: EntityState[];
+  do {
+    after = await readStates(session, entities, Math.max(1, Math.floor(deadline - performance.now())));
+    if (!isDeepStrictEqual(after, before)) return { changed: true, after };
+    const wait = Math.min(READBACK_POLL_MS, deadline - performance.now() - FINAL_READ_BUDGET_MS);
+    if (wait <= 0) break;
+    await delay(Math.ceil(wait));
+  } while (performance.now() < deadline);
+  return { changed: false, after };
 }
 
 const actionsList: Handler = async (args, context) => {
@@ -106,15 +111,19 @@ const actionsCall: Handler = async (args, context) => {
   const { target, data } = parsed.data;
   const returnResponse = values["return-response"] === true;
   const write = open(values, context);
-  const entities = entityIds(target?.["entity_id"], data?.["entity_id"]);
+  const entities = entityIds(target !== undefined && Object.hasOwn(target, "entity_id") ? target["entity_id"] : data?.["entity_id"]);
   let baseline: EntityState[] = [];
+  const before = async () => {
+    baseline = await readStates(write.session, entities);
+    return { snapshot: baseline, changes: { before: baseline.map(({ entity_id, state }) => ({ entity_id, state })) } };
+  };
   const verify = async (result: WsResult): Promise<Readback> => {
     const reply = responseSchema.safeParse(result.success ? result.result : undefined);
     const response = returnResponse ? { response: reply.success ? reply.data.response : null } : {};
     if (entities.length === 0) return { outcome: "executed_unverified", details: { ...response, readback: "no entity target" } };
     let observed;
     try {
-      observed = await observe(write.session, baseline);
+      observed = await observe(write.session, entities, baseline);
     } catch (error) {
       const reason = error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error";
       return { outcome: "executed_unverified", details: { ...response, readback: `failed (${reason})` } };
@@ -134,7 +143,7 @@ const actionsCall: Handler = async (args, context) => {
       grantId: "actions.call",
       target: entities.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${entities.join(", ")}`,
       ws: { type: "call_service", payload: payloadFields },
-      ...(entities.length === 0 ? {} : { before: async () => (baseline = await readStates(write.session, entities)) }),
+      ...(entities.length === 0 ? {} : { before }),
       verify,
     },
     values,
@@ -145,7 +154,12 @@ const actionsCall: Handler = async (args, context) => {
 const eventsFire: Handler = async (args, context) => {
   const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS }, 1);
   const eventType = positionals[0] ?? "";
-  if (!EVENT_TYPE.test(eventType)) throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 letters, digits, _, ., : or -, starting with a letter, digit or _");
+  if (eventType === "" || [...eventType].length > 64 || eventType === "." || eventType === "..") {
+    throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 characters and cannot be . or ..");
+  }
+  if (eventType.startsWith("homeassistant_") || DENIED_EVENTS.has(eventType)) {
+    throw new AxiError("WRITE_DISABLED", `${eventType} is reserved by Home Assistant; nothing was sent`);
+  }
   const data = (await payload(values, context.stdin)) ?? {};
   const write = open(values, context);
   const verify = (response: { readonly text: string }): Promise<Readback> => {
@@ -162,7 +176,7 @@ const eventsFire: Handler = async (args, context) => {
     });
   };
   return await runWrite(
-    { grantId: "events.fire", target: eventType, rest: { method: "POST", path: `/api/events/${eventType}`, body: Buffer.from(JSON.stringify(data)) }, verify },
+    { grantId: "events.fire", target: eventType, rest: { method: "POST", path: `/api/events/${encodeURIComponent(eventType)}`, body: Buffer.from(JSON.stringify(data)) }, verify },
     values,
     write,
   );
