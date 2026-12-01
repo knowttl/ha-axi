@@ -28,7 +28,8 @@ pnpm install --frozen-lockfile
 pnpm run check
 ```
 
-This one command runs the no-comments, file-length, layout, boundary and registry checks, `tsc`, ESLint, the package build, the offline Vitest suite and every rule-proof.
+This one command runs the no-comments, file-length, layout, boundary and registry checks, `tsc`, ESLint, the package build and the offline Vitest suite.
+After those checks pass, it runs the rule-proofs when the current [rule inputs](docs/testing.md#rule-proofs) have no cached success.
 It must pass before a change is complete; [docs/testing.md](docs/testing.md) describes each step and the testing rules.
 
 ## Usage
