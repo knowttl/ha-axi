@@ -145,7 +145,8 @@ describe("AC-007 and AC-008 states", () => {
 
 describe("AC-009 actions list", () => {
   it("lists a domain's actions with name, description, fields and target schema", async () => {
-    const ha = await serve({}, { get_services: { frames: (id) => [{ ...record.parse(loadFixture("services-ws.json")), id }] } });
+    const services = record.parse(record.parse(loadFixture("services-ws.json"))["result"]);
+    const ha = await serve({}, { get_services: result({ ...services, light: { turn_on: { name: "Turn on" } } }) });
     const run = await runCli(["actions", "list", "--domain", "input_boolean"], env(ha));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toEqual({
