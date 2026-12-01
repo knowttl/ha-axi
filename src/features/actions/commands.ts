@@ -182,7 +182,7 @@ const actionsCall: Handler = async (args, context) => {
 const eventsFire: Handler = async (args, context) => {
   const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS }, 1);
   const eventType = positionals[0] ?? "";
-  if (eventType === "" || [...eventType].length > 64 || eventType === "." || eventType === "..") {
+  if (eventType === "" || Array.from(eventType).length > 64 || eventType === "." || eventType === "..") {
     throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 characters and cannot be . or ..");
   }
   if (eventType.startsWith("homeassistant_") || DENIED_EVENTS.has(eventType)) {

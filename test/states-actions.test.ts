@@ -194,8 +194,9 @@ describe("AC-010 actions call", () => {
     expect(run.code).toBe(0);
     expect(output).toMatchObject({
       outcome: "executed_unverified",
-      details: { readback: expect.stringContaining("UPSTREAM_TIMEOUT"), states: [{ entity_id: FLAG, before: "off", after: null }] },
+      details: { states: [{ entity_id: FLAG, before: "off", after: null }] },
     });
+    expect(z.string().parse(record.parse(output["details"])["readback"])).toContain("UPSTREAM_TIMEOUT");
   });
 
   it("verifies a changed entity when another target cannot be read after dispatch", async () => {
