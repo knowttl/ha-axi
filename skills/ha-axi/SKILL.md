@@ -63,7 +63,19 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi automations traces <id>` lists the automation's stored runs with `run_id`, `start`, `script_execution`, `last_step` and `error`.
 - `ha-axi automations trace-get <id> <run_id>` shows one run's state, result, trigger, last step, error, start and finish, plus its `steps` with `path`, `timestamp`, `error` and redacted `result`, sorted by timestamp.
   An unknown run returns `NOT_FOUND`.
-- Every `states`, `actions`, `events` and `automations` command accepts `--profile <name>` and `--config <path>`.
+- `ha-axi scripts list` and `ha-axi scenes list` list entities sorted by entity ID with `entity_id`, config `id`, `name` and `state` (scripts also show `last_triggered`), read from `GET /api/states`.
+  A script's config `id` is the object ID after `script.` in its entity ID.
+  A scene's config `id` comes from its `id` attribute, and `null` means a YAML scene without an ID.
+  Home Assistant has no scenes until one is stored or defined, so an empty list prints `count: 0` and `0 results: no scenes`.
+- `ha-axi scripts get <id>` and `ha-axi scenes get <id>` show the redacted stored config.
+  A script config has `alias`, `sequence` and optional keys such as `description`, `mode` and `fields`, and no `id`.
+  A scene config has `id`, `name` and `entities`.
+  A script ID takes one or more lowercase ASCII letters, digits or `_`, and a scene ID takes letters, digits, `_` or `-`, so each stays within one safe REST path segment.
+  Other values return `INVALID_ARGUMENT` before credentials are resolved.
+  A stored-config `404 Resource not found` returns `NOT_EDITABLE` when the state list has a script with that object ID or a scene with that `id` attribute, and `NOT_FOUND` otherwise.
+  The same mapping applies to `update` and `delete`.
+  Other HTTP 404 responses return `UPSTREAM_ERROR`.
+- Every `states`, `actions`, `events`, `automations`, `scripts` and `scenes` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
   The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
@@ -113,8 +125,13 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   An exact match returns `executed_verified`, and a different or missing config returns `READBACK_MISMATCH`.
 - `ha-axi automations delete <id>` (grant `automations.delete`) previews the redacted stored config with `after: null` under `changes`.
   It returns `executed_verified` when Home Assistant answers `404 Resource not found` after the delete, or `READBACK_MISMATCH` when the config is still there.
+- `ha-axi scripts create|update <id> (--payload-file <path> | --stdin)` (grant `scripts.write`) and `ha-axi scenes create|update <id> (--payload-file <path> | --stdin)` (grant `scenes.write`) store the JSON object as the UI script or scene config under `<id>`, with the same preview, replacement and readback rules as automations.
+  A script payload must not contain `id`, because the ID is the `<id>` argument.
+  A scene payload may omit `id`, and a different `id` returns `INVALID_ARGUMENT`.
+  A stored config or a state-list entry with the same ID returns `ALREADY_EXISTS` on create.
+- `ha-axi scripts delete <id>` (grant `scripts.delete`) and `ha-axi scenes delete <id>` (grant `scenes.delete`) preview the redacted stored config with `after: null` and verify the `404 Resource not found` readback like automations.
 - For an update or delete, a change to the still-stored config between preview and execution returns `CONFIRMATION_MISMATCH` before dispatch.
-  If an acknowledged automation write cannot read back the config because the read request fails, the outcome is `executed_unverified`.
+  If an acknowledged automation, script or scene write cannot read back the config because the read request fails, the outcome is `executed_unverified`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.

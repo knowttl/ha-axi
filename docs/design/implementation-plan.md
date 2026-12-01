@@ -98,6 +98,16 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The coordinator reports an HTTP `400` rejection (such as Home Assistant's config validation message) only by status; showing the redacted vendor message for dedicated writes is left for a follow-up.
   The `artium-axi` inventory re-sync waits for a published release that includes `S4a`, because Artium pins the npm version.
   Actual size is 234 net hand-written source lines against the ~450 estimate, plus 284 net TypeScript test lines.
+- **`S4b` as built:** `src/features/stored-configs/` ships the [scripts and scenes commands](../../skills/ha-axi/SKILL.md#commands).
+  The plan's separate `scripts` and `scenes` feature folders became one folder, because the foundation's boundary rule forbids a feature importing another feature and the two command groups share one list, get, create, update and delete implementation parameterized by resource kind.
+  `src/features/automations/` keeps its own copy of that logic, and moving it onto the shared implementation is left for a follow-up.
+  A script's config ID is the object ID after `script.` in its entity ID, restricted to lowercase letters, digits and `_` (Home Assistant's slug), and its config has no `id`, so a payload `id` returns `INVALID_ARGUMENT`.
+  A scene's config ID comes from its `id` attribute, and its payload follows the automation rule (omit `id` or match `<id>`).
+  A script cannot be told apart as YAML-only until its config read returns `404 Resource not found` while its entity exists, so `scripts list` marks no row as YAML.
+  The scene write probes `P-014` and `P-025` and the script write probe `P-024` stay pending for `S8`, and the offline tests use the recorded `script-config.json` and the synthetic `synthetic-scene-config.json`.
+  The `artium-axi` inventory re-sync waits for a published release that includes `S4b`, as for `S4a`.
+  The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
+  Actual size is 200 net hand-written source lines against the ~350 estimate, plus 269 net TypeScript test lines.
 
 ## Compact unit overview
 

@@ -15,6 +15,7 @@ import { home } from "./features/core/home.ts";
 import { handlers as diagnosticsHandlers } from "./features/diagnostics/commands.ts";
 import { handlers as rawHandlers } from "./features/raw/commands.ts";
 import { handlers as statesHandlers } from "./features/states/commands.ts";
+import { handlers as storedConfigsHandlers } from "./features/stored-configs/commands.ts";
 import { registry } from "./generated/registry.ts";
 
 const packageSchema = z.object({ version: z.string() });
@@ -24,6 +25,7 @@ const handlers: Readonly<Record<string, Handler>> = {
   ...statesHandlers,
   ...actionsHandlers,
   ...automationsHandlers,
+  ...storedConfigsHandlers,
   ...rawHandlers,
 };
 
