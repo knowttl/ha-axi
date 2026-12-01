@@ -63,13 +63,20 @@ node dist/cli.js states list --domain light --profile home
 node dist/cli.js actions list --domain light --profile home
 ```
 
-Dedicated writes preview first and run only with the printed digest and a profile that grants them (`profile set ... --allow-writes --allow-op actions.call`).
+To try a dedicated write, first preview the action.
 
 ```sh
 echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --profile home
-echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --execute --confirm <digest> --profile home
 ```
 
+To apply it using the example profile above, save that profile again with the `actions.call` grant and replace `'<digest>'` with the preview's `confirm` value.
+
+```sh
+node dist/cli.js profile set home --origin https://ha.example.com:8123 --token-env HA_AXI_TOKEN --allow-writes --allow-op actions.call
+echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --execute --confirm '<digest>' --profile home
+```
+
+See the [command reference](skills/ha-axi/SKILL.md#commands) for state, action and event payloads and readback outcomes.
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
 The [raw fallback contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` and `ws` calls can write and how to enable read-only mode.
 
