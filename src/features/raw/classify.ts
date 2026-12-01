@@ -11,7 +11,6 @@ export type RestTarget =
 export type WsTarget = { readonly kind: "read"; readonly type: WsRead } | { readonly kind: "write"; readonly type: string };
 
 const WS_DEFERRED_PREFIXES = ["hassio/", "supervisor/", "auth/", "config/auth/", "config/auth_provider/", "backup/", "hacs/", "config_entries/flow/"];
-const WS_TYPE = /^[\w./-]+$/;
 const RESERVED_FIELDS = ["id", "type"];
 const DEFERRED_PREFIXES = [
   "/api/hassio",
@@ -66,8 +65,8 @@ export function classifyRest(method: string, raw: string, hasBody: boolean): Res
 }
 
 export function classifyWs(type: string, payload: WsPayload): WsTarget {
-  if (!WS_TYPE.test(type)) {
-    throw new AxiError("INVALID_ARGUMENT", "Command type may only contain letters, digits, underscores, dots, slashes and hyphens");
+  if (type === "") {
+    throw new AxiError("INVALID_ARGUMENT", "Command type must not be empty");
   }
   const reserved = RESERVED_FIELDS.filter((field) => Object.hasOwn(payload, field));
   if (reserved.length > 0) {

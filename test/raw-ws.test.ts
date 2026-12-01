@@ -59,7 +59,11 @@ describe("AC-025 raw ws reads", () => {
 
   it("demultiplexes the result by id and type, ignoring interleaved frames, under HA_AXI_READ_ONLY=true", async () => {
     const ha = await serve({
-      get_config: { frames: (id) => [EVENT, { id, type: "pong" }, [{ id: id + 1, type: "result", success: true, result: { version: "stray" } }, { id: id + 2, type: "result", success: true }], { ...RESULT, id }] },
+      get_config: { frames: (id) => [EVENT, { id, type: "pong" }, [
+        { id: id + 1, type: "result", success: true, result: { version: "stray" } },
+        { id: id + 2, type: "result", success: true },
+        { ...RESULT, id },
+      ]] },
     });
     const run = await runCli(["ws", "get_config"], env(ha, { HA_AXI_READ_ONLY: "true" }));
     expect(run.code).toBe(0);
@@ -71,12 +75,13 @@ describe("AC-025 raw ws reads", () => {
     expect(run.stdout).not.toContain(CANARY);
   });
 
-  it("returns a vendor unknown_command error with exit 0 and a hint", async () => {
+  it.each(["ha_axi/missing", "get states"])("returns a vendor unknown_command error for %s with exit 0 and a hint", async (type) => {
     const ha = await serve({});
-    const run = await runCli(["ws", "ha_axi/missing"], env(ha));
+    const run = await runCli(["ws", type], env(ha));
     expect(run.code).toBe(0);
+    expect(commands(ha)).toEqual([{ id: 1, type }]);
     expect(decode(run.stdout)).toEqual({
-      command: "ha_axi/missing",
+      command: type,
       success: false,
       error: UNKNOWN_COMMAND["error"],
       help: ["Home Assistant does not recognise this command type; check the spelling and that its integration is loaded"],
@@ -158,7 +163,7 @@ describe("AC-025 raw ws request validation", () => {
     ["config_entries/flow", {}, "deferred to v2"],
     ["call_service", { domain: "hassio", service: "addon_start" }, "deferred to v2"],
     ["CALL_SERVICE", { domain: "HaSsIo", service: "addon_stop" }, "deferred to v2"],
-    ["get states", {}, "Command type may only contain"],
+    ["", {}, "Command type must not be empty"],
   ])("refuses %s %j before resolving credentials", async (type, payload, message) => {
     const ha = await serve({});
     const run = await runCli(["ws", type, "--stdin"], isolatedEnv(home, { HA_AXI_ORIGIN: ha.origin }), JSON.stringify(payload));
@@ -189,7 +194,8 @@ describe("AC-025 raw ws request validation", () => {
 describe("CRED-007 raw WS output redaction", () => {
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ3cyJ9.c2lnbmF0dXJlLXdz";
   const leaks = [CANARY, JSON.stringify(CANARY).slice(1, -1), encodeURIComponent(CANARY), "ws/tok+7", jwt, "proxy-token-42", "sasSignature42", "accountKey42",
-    "amzSignature42", "amzSession42", "googSignature42", "htmlSignature42", "numericSignature42", "encodedSignature42"];
+    "amzSignature42", "amzSession42", "googSignature42", "htmlSignature42", "numericSignature42", "encodedSignature42",
+    "bracketToken42", "fragmentSignature42", "encodedHash42"];
   const state = {
     entity_id: "camera.porch",
     attributes: {
@@ -202,6 +208,8 @@ describe("CRED-007 raw WS output redaction", () => {
       gcs: "https://storage.googleapis.com/b/o?X-Goog-Expires=60&X-Goog-Signature=googSignature42",
       html: '<a href="https://example.org/?v=1&amp;X-Amz-Signature=htmlSignature42&#38;X%2DAmz%2DSignature=numericSignature42&amp;v=2">link</a>',
       nested: "https://example.org/?link=https://example.org/?%73%69%67=encodedSignature42",
+      bracketed: "https://example.org/?access_token[]=bracketToken42",
+      fragment: "https://example.org/?X-Amz-Signature=fragmentSignature42%23encodedHash42#page=3",
     },
   };
 
@@ -215,11 +223,13 @@ describe("CRED-007 raw WS output redaction", () => {
     expect(run.stdout).toContain("[REDACTED]");
     expect(run.stdout).toContain("X-Amz-Algorithm=AWS4-HMAC-SHA256");
     expect(run.stdout).toContain("X%2DAmz%2DSignature=[REDACTED]&amp;v=2");
+    expect(run.stdout).toContain("access_token[]=[REDACTED]");
+    expect(run.stdout).toContain("X-Amz-Signature=[REDACTED]#page=3");
     for (const leak of leaks) expect(run.stdout).not.toContain(leak);
   });
 
   it("masks escaped signed URL values in a serialized vendor error", async () => {
-    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible","name":"https://example.org/?\u0073ig=opaqueName1","assign":"https://example.org/?X-Amz-Signature\u003dopaqueAssign2"}`;
+    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible","name":"https://example.org/?\u0073ig=opaqueName1","assign":"https://example.org/?X-Amz-Signature\u003dopaqueAssign2","fragment":"https://example.org/?X-Amz-Signature=opaqueFragment3\u0023page=3"}`;
     const ha = await serve({
       get_states: { frames: (id) => [{ id, type: "result", success: false, error: { code: "home_assistant_error", message } }] },
     });
@@ -230,7 +240,7 @@ describe("CRED-007 raw WS output redaction", () => {
       success: false,
       error: {
         code: "home_assistant_error",
-        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible","name":"https://example.org/?\u0073ig=[REDACTED]","assign":"https://example.org/?X-Amz-Signature\u003d[REDACTED]"}`,
+        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible","name":"https://example.org/?\u0073ig=[REDACTED]","assign":"https://example.org/?X-Amz-Signature\u003d[REDACTED]","fragment":"https://example.org/?X-Amz-Signature=[REDACTED]\u0023page=3"}`,
       },
     });
   });
@@ -252,7 +262,7 @@ describe("raw ws transport", () => {
     expect(run.stdout).toContain("code: UPSTREAM_TIMEOUT");
   });
 
-  it("refuses a message over the 16 MiB bound", async () => {
+  it("refuses an incoming message over the 16 MiB bound", async () => {
     const ha = await serve({ get_states: result("x".repeat(16 * 1024 * 1024)) });
     const run = await runCli(["ws", "get_states"], env(ha));
     expect(run.code).toBe(6);
