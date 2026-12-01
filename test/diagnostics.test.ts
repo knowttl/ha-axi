@@ -49,21 +49,28 @@ function expectWindow(url: URL, path: string, before: number, after: number, dur
 }
 
 describe("AC-003 logs list", () => {
-  it("returns system log entries at or above --level warning with source file and count", async () => {
+  it("treats mixed-case --level WaRnInG as a minimum severity", async () => {
     const info = { ...WARNING, level: "INFO", message: ["Routine startup note"], source: ["components/example/__init__.py", 7] };
-    const ha = await serve({}, { "system_log/list": result([WARNING, info]) });
-    const run = await runCli(["logs", "list", "--level", "warning"], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    const error = { ...WARNING, level: "ERROR", message: ["Update failed"] };
+    const ha = await serve({}, { "system_log/list": result([WARNING, info, error]) });
+    const run = await runCli(["logs", "list", "--level", "WaRnInG"], env(ha, { HA_AXI_READ_ONLY: "true" }));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toEqual({
-      count: 1,
+      count: 2,
       entries: [{
         level: "WARNING",
         source: "components/example/sensor.py:42",
         occurrences: 2,
         lastOccurred: "2026-11-30T21:20:00.123Z",
         message: "Example warning message from integration",
+      }, {
+        level: "ERROR",
+        source: "components/example/sensor.py:42",
+        occurrences: 2,
+        lastOccurred: "2026-11-30T21:20:00.123Z",
+        message: "Update failed",
       }],
-      total: 2,
+      total: 3,
     });
     expect(ha.messages.slice(1)).toEqual([{ id: 1, type: "system_log/list" }]);
   });
@@ -131,11 +138,38 @@ describe("AC-005 template render", () => {
   });
 
   it("reports a template Home Assistant cannot render as INVALID_ARGUMENT", async () => {
-    const ha = await serve({ "POST /api/template": { status: 400, text: "Error rendering template: TemplateSyntaxError: unexpected '}'" } });
+    const message = 'Error rendering template: TemplateSyntaxError near {"password":"synthetic-secret"}';
+    const ha = await serve({ "POST /api/template": { status: 400, json: { message } } });
     const run = await runCli(["template", "render", "{{ }"], env(ha));
     expect(run.code).toBe(2);
-    expect(run.stdout).toContain("code: INVALID_ARGUMENT");
-    expect(run.stdout).toContain("TemplateSyntaxError");
+    expect(decode(run.stdout)).toEqual({
+      error: {
+        code: "INVALID_ARGUMENT",
+        message: 'Home Assistant could not render the template: Error rendering template: TemplateSyntaxError near {"password":"[REDACTED]"}',
+      },
+    });
+  });
+
+  it("redacts the response text when a template 400 has no string message", async () => {
+    const ha = await serve({ "POST /api/template": { status: 400, text: 'Proxy response {"password":"synthetic-secret"}' } });
+    const run = await runCli(["template", "render", "{{ }"], env(ha));
+    expect(run.code).toBe(2);
+    expect(decode(run.stdout)).toEqual({
+      error: {
+        code: "INVALID_ARGUMENT",
+        message: 'Home Assistant could not render the template: Proxy response {"password":"[REDACTED]"}',
+      },
+    });
+  });
+
+  it("gives token and administrator guidance when Home Assistant returns HTTP 401", async () => {
+    const ha = await serve({ "POST /api/template": { status: 401, text: "401: Unauthorized" } });
+    const run = await runCli(["template", "render", "{{ 5 }}"], env(ha));
+    expect(run.code).toBe(3);
+    expect(decode(run.stdout)).toEqual({
+      error: { code: "AUTH_FAILED", message: "Home Assistant refused authentication for POST /api/template (HTTP 401)" },
+      help: ["Check that the profile's SecretRef points to a valid long-lived access token from a Home Assistant administrator account"],
+    });
   });
 
   it("treats a dash-prefixed template after -- as literal text", async () => {
@@ -213,7 +247,9 @@ describe("diagnostics argument validation", () => {
     [["history", "get", "sun.sun"], "--since must be a duration"],
     [["history", "get", "sun.sun", "--since", "366d"], "--since must be a duration"],
     [["history", "get", "Sun Sun", "--since", "1h"], "must be an entity ID"],
+    [["history", "get", "sun._sun", "--since", "1h"], "must be an entity ID"],
     [["logbook", "list", "--entity", "sun", "--since", "1h"], "--entity must be an entity ID"],
+    [["logbook", "list", "--entity", "sun.sun__rise", "--since", "1h"], "--entity must be an entity ID"],
   ])("rejects %j before contacting Home Assistant", async (args, message) => {
     const ha = await serve({});
     const run = await runCli(args, env(ha));

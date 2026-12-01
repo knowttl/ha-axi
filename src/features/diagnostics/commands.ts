@@ -10,7 +10,7 @@ const DURATION = /^([1-9]\d*)([smhd])$/;
 const DAY_MS = 86_400_000;
 const UNIT_MS: Readonly<Record<string, number>> = { s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
 const MAX_WINDOW_MS = 365 * DAY_MS;
-const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
+const ENTITY_ID = /^[a-z0-9]+(?:_[a-z0-9]+)*\.[a-z0-9]+(?:_[a-z0-9]+)*$/;
 const MAX_TEMPLATE_BYTES = 16 * 1024 * 1024;
 
 const systemLogSchema = z.array(z.object({
@@ -30,6 +30,7 @@ const repairsSchema = z.object({
   })),
 });
 const configEntriesSchema = z.array(z.object({ entry_id: z.string(), domain: z.string(), title: z.string(), state: z.string() }));
+const templateErrorSchema = z.object({ message: z.string() });
 const historySchema = z.array(z.array(z.object({ state: z.string(), last_changed: z.string() })));
 const logbookSchema = z.array(z.object({
   when: z.string(),
@@ -102,13 +103,29 @@ const integrationsList: Handler = async (args, context) => {
   return { ...listing("integrations", rows, "no integration config entries"), loaded: entries.filter((entry) => entry.state === "loaded").length };
 };
 
+function templateErrorMessage(text: string): string {
+  try {
+    const parsed = templateErrorSchema.safeParse(JSON.parse(text));
+    return parsed.success ? parsed.data.message : text;
+  } catch {
+    return text;
+  }
+}
+
 const templateRender: Handler = async (args, context) => {
   const { values, positionals } = parse(args, SELECT, 1);
   const [template = ""] = positionals;
   const body = Buffer.from(JSON.stringify({ template }));
-  const response = await readRest(open(values, context), { method: "POST", path: "/api/template", body, maxBytes: MAX_TEMPLATE_BYTES });
+  const response = await readRest(open(values, context), { method: "POST", path: "/api/template", body, maxBytes: MAX_TEMPLATE_BYTES })
+    .catch((error: unknown) => {
+      if (!(error instanceof AxiError) || error.code !== "AUTH_FAILED") throw error;
+      throw new AxiError("AUTH_FAILED", "Home Assistant refused authentication for POST /api/template (HTTP 401)", [
+        "Check that the profile's SecretRef points to a valid long-lived access token from a Home Assistant administrator account",
+      ]);
+    });
   if (response.status === 400) {
-    throw new AxiError("INVALID_ARGUMENT", `Home Assistant could not render the template: ${context.redactor.text(response.text)}`);
+    const message = context.redactor.text(templateErrorMessage(response.text));
+    throw new AxiError("INVALID_ARGUMENT", `Home Assistant could not render the template: ${message}`);
   }
   if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, "POST /api/template");
   if (response.truncated) throw new AxiError("INVALID_RESPONSE", "POST /api/template exceeded the response size bound");
