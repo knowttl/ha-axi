@@ -15,6 +15,7 @@ Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-li
 Unit `S1f` (`ha-axi` side) names the npm package `@knowttl/ha-axi` and ships the [hosted integration artifacts](docs/design/design.md#artium-hosted-contract-s1f).
 Unit `S2` adds [diagnostics commands](skills/ha-axi/SKILL.md#commands) for logs, repairs, integrations, templates, history and logbook.
 Unit `S3` adds the bare `ha-axi` home summary, `states list`, `states get` and `actions list`, and the dedicated `states set`, `actions call` and `events fire` writes.
+Unit `S4a` adds the [automations commands](skills/ha-axi/SKILL.md#commands) for listing, configs and execution traces, and the dedicated `automations create`, `update` and `delete` writes.
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 

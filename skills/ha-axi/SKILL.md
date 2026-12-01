@@ -52,7 +52,17 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi actions list [--domain <domain>]`: list actions as `<domain>.<action>` with name, description, field names and target schema.
   `actions list --domain` and the domain part of `actions call` use Home Assistant's domain grammar, the same as `states list --domain`.
   Fields grouped in a service section are listed by their callable names.
-- Every `states`, `actions` and `events` command accepts `--profile <name>` and `--config <path>`.
+- `ha-axi automations list`: list automation entities sorted by entity ID with `entity_id`, config `id`, `name`, `state` and `last_triggered`, read from `GET /api/states`.
+  The config `id` comes from the entity's `id` attribute; `null` means a YAML automation without an ID.
+- `ha-axi automations get <id>` shows a UI automation's stored config, which uses the plural keys `triggers`, `conditions` and `actions`.
+  Config IDs contain only letters, digits, `_` and `-`, and other IDs return `INVALID_ARGUMENT` before credentials are resolved.
+  When Home Assistant has no stored config for the ID, an automation entity with that `id` attribute returns `NOT_EDITABLE` because it is defined in YAML, and otherwise the command returns `NOT_FOUND`.
+  The same mapping applies to `automations update` and `automations delete`.
+  Other HTTP 404 responses return `UPSTREAM_ERROR`.
+- `ha-axi automations traces <id>` lists the automation's stored runs with `run_id`, `start`, `script_execution`, `last_step` and `error`.
+- `ha-axi automations trace-get <id> <run_id>` shows one run's state, result, trigger, last step, error, start and finish, plus its `steps` with `path`, `timestamp`, `error` and redacted `result`.
+  An unknown run returns `NOT_FOUND`.
+- Every `states`, `actions`, `events` and `automations` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
   The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
@@ -94,6 +104,15 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   This covers the `*` wildcard, names starting with `homeassistant_`, names ending in `_registry_updated`, and specific core events such as `state_changed` and `call_service`.
   Integration event names such as `timer.finished` are allowed when they pass these checks.
   An acknowledgement returns `executed_unverified` and shows the Home Assistant message as `details.message`.
+- `ha-axi automations create <id> (--payload-file <path> | --stdin)` (grant `automations.write`): store the JSON object as a new UI automation config under `<id>`.
+  The payload may omit `id`, and a different `id` returns `INVALID_ARGUMENT`.
+  A stored config or a YAML automation with the same ID returns `ALREADY_EXISTS` on preview and execute, before anything is sent.
+- `ha-axi automations update <id> (--payload-file <path> | --stdin)` (grant `automations.write`): replace the stored config with the JSON object; Home Assistant keeps no omitted keys.
+  A config change between preview and execute returns `CONFIRMATION_MISMATCH`.
+- Both commands show the redacted stored and requested configs under `changes`, post the requested config with its `id`, and read the stored config back.
+  An exact match returns `executed_verified`, and a different or missing config returns `READBACK_MISMATCH`.
+- `ha-axi automations delete <id>` (grant `automations.delete`) shows the stored config under `changes`, deletes it, and returns `executed_verified` when Home Assistant then answers `404 Resource not found`, or `READBACK_MISMATCH` when the config is still there.
+  Deleting a missing ID returns `NOT_FOUND` or `NOT_EDITABLE`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.

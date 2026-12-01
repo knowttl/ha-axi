@@ -8,6 +8,8 @@ const commands = [
   { name: "actions list", effect: "read" },
   { name: "actions call", effect: "write" },
   { name: "events fire", effect: "write" },
+  ...["automations list", "automations get", "automations traces", "automations trace-get"].map((name) => ({ name, effect: "read" })),
+  ...["automations create", "automations update", "automations delete"].map((name) => ({ name, effect: "write" })),
   ...["help", "auth status", "profile list", "profile set", "profile remove", "config path", "doctor", "status", "config check", "writes status", "writes pending",
     "logs list", "repairs list", "integrations list", "template render", "history get", "logbook list"].map((name) => ({
     name,

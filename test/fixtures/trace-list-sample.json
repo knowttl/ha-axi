@@ -1,0 +1,21 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": [
+    {
+      "domain": "automation",
+      "item_id": "1700000000001",
+      "run_id": "01EXAMPLERUNID000000000001",
+      "state": "stopped",
+      "script_execution": "finished",
+      "last_step": "action/0",
+      "error": null,
+      "trigger": "state of binary_sensor.example_motion",
+      "timestamp": {
+        "start": "2026-11-30T19:00:00+00:00",
+        "finish": "2026-11-30T19:00:01+00:00"
+      }
+    }
+  ]
+}

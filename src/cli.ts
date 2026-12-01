@@ -9,6 +9,7 @@ import { PrivateFiles } from "./core/credentials/private-file.ts";
 import { Redactor } from "./core/credentials/redact.ts";
 import { errorOutput, type Handler, refusedFlag, render } from "./core/output/command.ts";
 import { handlers as actionsHandlers } from "./features/actions/commands.ts";
+import { handlers as automationsHandlers } from "./features/automations/commands.ts";
 import { handlers as coreHandlers } from "./features/core/commands.ts";
 import { home } from "./features/core/home.ts";
 import { handlers as diagnosticsHandlers } from "./features/diagnostics/commands.ts";
@@ -22,6 +23,7 @@ const handlers: Readonly<Record<string, Handler>> = {
   ...diagnosticsHandlers,
   ...statesHandlers,
   ...actionsHandlers,
+  ...automationsHandlers,
   ...rawHandlers,
 };
 

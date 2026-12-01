@@ -93,6 +93,19 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   Dedicated WebSocket writes now use the [same error mapping as typed reads](design.md#5-error-codes-exit-codes-and-artium-hosted-contract).
   Actual size is 560 net hand-written source lines against the ~450 estimate, plus 703 net TypeScript test and support lines.
+- **`S4a` as built:** `src/features/automations/` ships the [automations commands](../../skills/ha-axi/SKILL.md#commands).
+  Commands take the automation config ID, which `automations list` reads from each automation entity's `id` attribute in `GET /api/states`.
+  Config IDs are limited to letters, digits, `_` and `-`, so a path can never carry a separator or dot segment.
+  `NOT_EDITABLE` and `ALREADY_EXISTS` join the error codes with exit `5`.
+  A stored-config `404 Resource not found` maps to `NOT_EDITABLE` when an automation entity carries that `id` attribute and to `NOT_FOUND` otherwise.
+  Other HTTP 404 responses are upstream failures, through `readResource` in `src/core/transport/rest.ts`, which now also backs the entity state reads.
+  `create` also refuses an ID that a YAML automation already uses, because a second automation with the same ID would collide in Home Assistant.
+  `create` and `update` send the full config with `id`, and the before-state in the digest is the stored config (`null` for `create`), so any stored change between preview and execute returns `CONFIRMATION_MISMATCH`.
+  Readback requires the stored config to equal the requested config, and `delete` requires `404 Resource not found` afterwards.
+  The design's `--if-exists` delete option is left for a follow-up, so deleting a missing ID returns `NOT_FOUND` or `NOT_EDITABLE`.
+  The coordinator reports an HTTP `400` rejection (such as Home Assistant's config validation message) only by status; showing the redacted vendor message for dedicated writes is left for a follow-up.
+  The `artium-axi` inventory re-sync waits for a published release that includes `S4a`, because Artium pins the npm version.
+  Actual size is 233 net hand-written source lines against the ~450 estimate, plus 253 net TypeScript test lines.
 
 ## Compact unit overview
 
@@ -184,7 +197,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   See the `S3` as-built note for the hosted inventory deferral.
 - **Observable pass condition:** `pnpm run check` verifies the home summary with zero arguments and with an explicit profile, `INVALID_RESPONSE` on malformed state, `actions call` (entity readback, async unchanged state -> `executed_unverified`, non-entity target, `--return-response`, dangerous-service hard-deny), `states set` readback, and `events fire` (`executed_unverified`, no entity readback).
 
-### S4a - Automations and execution traces (~450 LOC)
+### S4a - Automations and execution traces (~450 LOC estimated, ~233 built)
 
 - **Stage:** Stage 3 | **Prerequisites:** `S1f`, `S3`
 - **Operations:** `OP-011`, `OP-012` | **Cases:** `AC-012`, `AC-013`
