@@ -116,14 +116,14 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
         settle({ success: true, result: null });
       }
     };
-    socket.on("message", (data, isBinary) => {
-      if (isBinary) {
+    socket.addEventListener("message", ({ data }) => {
+      if (typeof data !== "string") {
         settle(new AxiError("INVALID_RESPONSE", `${label} received a binary WebSocket message`));
         return;
       }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(data.toString());
+        parsed = JSON.parse(data);
       } catch {
         settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message that is not JSON`));
         return;
