@@ -16,6 +16,8 @@ export type Reply = {
   readonly contentType?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly delayMs?: number;
+  readonly until?: Promise<void>;
+  readonly next?: Reply;
   readonly reset?: boolean;
 };
 export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean };
@@ -24,6 +26,7 @@ export type FakeHa = {
   readonly caFile: string;
   readonly requests: Recorded[];
   readonly messages: unknown[];
+  requested(match: (request: Recorded) => boolean, from?: number): Promise<Recorded>;
   close(): Promise<void>;
 };
 type Options = {
@@ -44,6 +47,14 @@ const clientFrame = z.object({ type: z.string(), id: z.number().optional(), acce
 const HA_VERSION = "2026.11.3";
 
 export const loadFixture = fixture;
+
+export function gate(): { readonly closed: Promise<void>; open(): void } {
+  let open = (): void => undefined;
+  const closed = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { closed, open: () => { open(); } };
+}
 
 function certificates(dir: string): { key: string; cert: string; caFile: string } {
   const openssl = (args: readonly string[]): void => {
@@ -66,6 +77,13 @@ function reply(response: ServerResponse, value: Reply): void {
 
 function lookup(routes: Readonly<Record<string, Reply>>, key: string): Reply | undefined {
   return routes[key] ?? Object.entries(routes).find(([pattern]) => pattern.endsWith("*") && key.startsWith(pattern.slice(0, -1)))?.[1];
+}
+
+function sequenced(route: Reply, served: WeakSet<Reply>): Reply {
+  let current = route;
+  while (current.next !== undefined && served.has(current)) current = current.next;
+  served.add(current);
+  return current;
 }
 
 function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]): void {
@@ -99,24 +117,36 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
   const dir = mkdtempSync(join(tmpdir(), "ha-axi-fake-"));
   const requests: Recorded[] = [];
   const messages: unknown[] = [];
+  const served = new WeakSet<Reply>();
+  const waiters: { readonly match: (request: Recorded) => boolean; readonly from: number; readonly resolve: (request: Recorded) => void }[] = [];
+  const record = (recorded: Recorded): void => {
+    requests.push(recorded);
+    const index = requests.length - 1;
+    for (const waiter of waiters.filter((candidate) => index >= candidate.from && candidate.match(recorded))) {
+      waiters.splice(waiters.indexOf(waiter), 1);
+      waiter.resolve(recorded);
+    }
+  };
   const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   const handle = (request: IncomingMessage, response: ServerResponse): void => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
       const recorded = { method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.concat(chunks) };
-      requests.push(recorded);
+      record(recorded);
       const agent = request.headers["user-agent"] ?? "";
       const pathname = new URL(recorded.url, "http://fake").pathname;
       const route: Reply =
         options.cloudflareBlocksAll === true || !agent.startsWith("ha-axi/")
           ? { status: 403, json: cloudflare }
           : request.headers.authorization === `Bearer ${options.token}`
-            ? (lookup(options.routes, `${recorded.method} ${pathname}`) ?? { status: 404, text: "404: Not Found" })
+            ? sequenced(lookup(options.routes, `${recorded.method} ${pathname}`) ?? { status: 404, text: "404: Not Found" }, served)
             : { status: 401, text: unauthorized.body };
       setTimeout(() => {
-        if (route.reset === true) response.socket?.destroy();
-        else reply(response, route);
+        void (route.until ?? Promise.resolve()).then(() => {
+          if (route.reset === true) response.socket?.destroy();
+          else reply(response, route);
+        });
       }, route.delayMs ?? 0);
     });
   };
@@ -124,7 +154,7 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
   const { key, cert, caFile } = tls ? certificates(dir) : { key: "", cert: "", caFile: "" };
   const server: Server = tls ? createHttpsServer({ key, cert }, handle) : createHttpServer(handle);
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
-    requests.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });
+    record({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });
     if (options.refuseWebSocketHandshake === "unauthorized") {
       socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
       return;
@@ -151,6 +181,13 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     caFile,
     requests,
     messages,
+    requested: (match, from = 0) => {
+      const found = requests.find((candidate, index) => index >= from && match(candidate));
+      if (found !== undefined) return Promise.resolve(found);
+      return new Promise<Recorded>((resolve) => {
+        waiters.push({ match, from, resolve });
+      });
+    },
     close: async () => {
       for (const client of sockets.clients) client.terminate();
       server.closeAllConnections();
