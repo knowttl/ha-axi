@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.6](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.5...ha-axi-v0.1.0-alpha.6) (2026-12-01)
+
+
+### Features
+
+* **dashboards:** manage Lovelace dashboards ([#25](https://github.com/knowttl/ha-axi/issues/25)) ([3382b6f](https://github.com/knowttl/ha-axi/commit/3382b6f402804d330c73ede54b0a0815545044f4))
+
 ## [0.1.0-alpha.5](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.4...ha-axi-v0.1.0-alpha.5) (2026-12-01)
 
 
