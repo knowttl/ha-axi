@@ -121,7 +121,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The Artium dispatch proof and the `artium-axi` inventory re-sync wait for a published release that includes `S5`, as for `S4a` and `S4b`.
   The entity, device and area and floor update probes `P-017`, `P-017E` and `P-017D` stay pending for `S8`, so the offline tests use the recorded entity and label fixtures and the synthetic area, floor, entity and device replies.
   The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
-  Actual size is 383 net hand-written source lines against the ~450 estimate, plus 309 net TypeScript test lines.
+  Actual size is 389 net hand-written source lines against the ~450 estimate, plus 343 net TypeScript test lines.
 
 ## Compact unit overview
 
