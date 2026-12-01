@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.4](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.3...ha-axi-v0.1.0-alpha.4) (2026-12-01)
+
+
+### Features
+
+* **registries:** manage Home Assistant registries ([#20](https://github.com/knowttl/ha-axi/issues/20)) ([60770de](https://github.com/knowttl/ha-axi/commit/60770deb883f5664e8eae46f966939f71796566f))
+
 ## [0.1.0-alpha.3](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.2...ha-axi-v0.1.0-alpha.3) (2026-12-01)
 
 
