@@ -1,0 +1,24 @@
+[
+  {
+    "id": 1,
+    "type": "event",
+    "event": {
+      "type": "initial",
+      "data": {
+        "homeassistant": {
+          "info": {
+            "version": "core-2026.11.3"
+          }
+        }
+      }
+    }
+  },
+  {
+    "id": 2,
+    "type": "result",
+    "success": true,
+    "result": {
+      "version": "2026.11.3"
+    }
+  }
+]

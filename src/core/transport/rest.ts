@@ -33,22 +33,27 @@ export function connect(selection: Selection, host: Host, files: PrivateFiles, r
 
 export const readRest = (session: Session, request: ReadRequest): Promise<RestResponse> => mutateRest(session, request, "read");
 
-function statusError(response: RestResponse, label: string): AxiError {
-  const status = `${label} returned HTTP ${String(response.status)}`;
-  if (response.status === 403) {
-    return new AxiError("FORBIDDEN", status, [
-      /\b1010\b/.test(response.text)
+export function statusError(
+  status: number,
+  text: string,
+  label: string,
+  forbiddenHelp = "Use a token from a Home Assistant administrator account",
+): AxiError {
+  const message = `${label} returned HTTP ${String(status)}`;
+  if (status === 403) {
+    return new AxiError("FORBIDDEN", message, [
+      /\b1010\b/.test(text)
         ? "Cloudflare refused the request signature (Error 1010); allow the ha-axi User-Agent in front of Home Assistant"
-        : "Use a token from a Home Assistant administrator account",
+        : forbiddenHelp,
     ]);
   }
-  return new AxiError(response.status === 404 ? "NOT_FOUND" : "UPSTREAM_ERROR", status);
+  return new AxiError(status === 404 ? "NOT_FOUND" : "UPSTREAM_ERROR", message);
 }
 
 export async function readJson<T>(session: Session, request: ReadRequest, schema: z.ZodType<T>): Promise<T> {
   const response = await readRest(session, { ...request, maxBytes: request.maxBytes ?? MAX_JSON_RESPONSE_BYTES });
   const label = `${request.method} ${request.path}`;
-  if (response.status < 200 || response.status > 299) throw statusError(response, label);
+  if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, label);
   if (response.truncated) throw new AxiError("INVALID_RESPONSE", `${label} exceeded the response size bound`);
   let json: unknown;
   try {

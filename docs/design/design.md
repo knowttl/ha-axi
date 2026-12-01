@@ -42,7 +42,7 @@ Consequences for the typed contracts:
 - `TYPE-002` operation effect is `read`, `write` or `passthrough`; the raw `api` and `ws` commands are `passthrough` and carry no grant ID (implemented in `src/core/registry/types.ts`).
 - `TYPE-005` requires a grant ID for every `write` command only; `passthrough` commands are listed in the generated inventory without one.
 - `AC-024` (amended) exercises pre-credential validation, deferred-route refusal, redirects, read-only enforcement and single-dispatch behavior as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
-- `AC-025` (amended): given interleaved event frames, a reserved `id`/`type` override, a deferred-family command (`hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, `call_service` on `hassio.*`), or a command outside the read-safe allowlist, `ha-axi ws` demultiplexes by `id` and `type: "result"`, rejects overrides and deferred-family commands, maps `unknown_command` and `auth_invalid` cleanly, refuses non-allowlisted commands with `WRITE_DISABLED` when `HA_AXI_READ_ONLY=true`, and otherwise sends the command once and returns the result frame.
+- `AC-025` (amended) exercises WebSocket authentication, reply correlation, vendor errors, pre-credential validation, deferred-family refusal, read-only enforcement and single dispatch as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - The private pack's `manifest.json` still carries the pre-amendment `AC-024` and `AC-025` text and the `api.raw.write`/`ws.raw.write` wording; it is reconciled in the pack, not in this repository.
 
 ## 2. Scope: v1 capabilities and v2 exclusions
@@ -74,9 +74,12 @@ Every selected v1 capability ships its reads and documented writes together in t
 
 Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and direct LAN `http://<lan-host>:8123`) surfaced these behaviours:
 
-1. **Cloudflare Error 1010 on default HTTP user agents (`P-022`):** Default `Python-urllib` returned HTTP 403 (`browser_signature_banned`). Explicit `User-Agent: ha-axi-probe/0.1` returned HTTP 200. `ha-axi` always sends `User-Agent: ha-axi/<version>` on REST requests (and on WS handshakes, to be verified in the `S1d` transport spike).
+1. **Cloudflare Error 1010 on default HTTP user agents (`P-022`):** Default `Python-urllib` returned HTTP 403 (`browser_signature_banned`).
+   Explicit `User-Agent: ha-axi-probe/0.1` returned HTTP 200.
+   See [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) for the client policy.
 2. **`GET /api/error_log` returned HTTP 404 (`P-003`):** Observed on HAOS 2026.11.3 over both Cloudflare and LAN (likely specific to Supervisor/HAOS installs). `ha-axi logs list` uses WS `system_log/list`, which returned structured entries.
-3. **WebSocket subscription commands interleave `event` frames:** Observed during `system_health/info` probing and documented in HA WebSocket API docs (captured as synthetic `fixtures/synthetic-ws-interleaved-event.json`). WS transport demultiplexes strictly by `id` and `type: "result"`.
+3. **WebSocket subscription commands interleave `event` frames:** Observed during `system_health/info` probing and documented in HA WebSocket API docs (captured as synthetic `fixtures/synthetic-ws-interleaved-event.json`).
+   See [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) for reply correlation.
 4. **Helper `update` drops omitted optional fields (`P-019`):** `input_boolean/update` with only `name` wiped `icon`. `ha-axi helpers update` performs read-modify-write and requires `--clear-<field>` to drop fields. Only `input_boolean` was non-empty and CRUD-probed live; the other 8 helper types (`P-019B`) remain pending live commissioning.
 5. **Lovelace `strategy` vs `views`, `url_path: null`, and ID normalization (`P-020`, `P-021`):** Default (`url_path: null`) and custom dashboards returned `{"strategy": ...}`. `dashboards save` refuses to overwrite a strategy dashboard without `--replace-strategy` (`STRATEGY_OVERWRITE_REFUSED`). `lovelace/dashboards/create` normalizes hyphens to underscores (`ha-axi-probe` -> `ha_axi_probe`), and `delete`/`update` take `dashboard_id` while `config`/`config/save` take `url_path`.
 6. **Non-JSON, YAML-only, and shape differences (`P-005`, `P-008`, `P-011`, `P-012`, `P-013`):** `POST /api/template` returns `200 text/plain`. REST `/api/services` returns a list while WS `get_services` returns a domain-keyed object. Automations use plural keys (`triggers`, `conditions`, `actions`). HA has no collection GET endpoint for automations/scripts/scenes; listing uses `GET /api/states` (`attributes.id` for UI automations/scenes; object_id for scripts). Missing storage config returns `404 {"message": "Resource not found"}` (observed in `P-012`); for an existing entity, `ha-axi` maps this to `NOT_EDITABLE` (YAML-only).
@@ -140,8 +143,13 @@ This lifecycle applies to the dedicated write commands only; the raw fallbacks f
 
 The raw fallbacks apply the same classification policy.
 They normalize and validate inputs, refuse deferred families for all methods, then match the closed read-safe allowlist.
-Every other request is classified as a write and dispatched once unless `HA_AXI_READ_ONLY` is `true` or `1`, which returns `WRITE_DISABLED` (exit `4`) without sending the request.
+Every other allowed request is classified as a write.
+After resolving credentials and before opening a connection, the CLI checks whether `HA_AXI_READ_ONLY` is `true` or `1` and returns `WRITE_DISABLED` (exit `4`) for writes in that mode.
 Raw calls never enter the write coordinator: no grant check, preview, confirmation digest or `writes.log` intent.
+Both transports send `User-Agent: ha-axi/<version>` and accept a `--timeout` of 1 to 600,000 milliseconds, defaulting to 30,000.
+The CLI dispatches the command at most once.
+When a dispatched write times out or loses its connection, the error says the outcome is unknown and tells the caller to check Home Assistant state before sending it again.
+Connection failures before dispatch retain connection guidance.
 
 - **`ha-axi api`**
   - Before resolving credentials, the CLI uppercases the method, resolves paths relative to `/api/` and collapses repeated slashes.
@@ -158,22 +166,35 @@ Raw calls never enter the write coordinator: no grant check, preview, confirmati
     Each wildcard matches one nonempty path segment.
   - The CLI sends file and stdin bodies byte for byte.
     REST connects directly to the profile origin and verifies HTTPS certificates.
-    `--timeout` accepts 1 to 600,000 milliseconds and defaults to 30,000.
-    If a raw write times out, check Home Assistant state before sending it again.
   - Raw `api` returns the HTTP status and redacted vendor body with exit `0`, including for vendor errors such as `404` and `500`.
     It maps `401` to `AUTH_FAILED` and rejects protocol switches (`101`) and redirects (`301`, `302`, `303`, `307`, `308`, or `300` with a `Location` header) with `UPSTREAM_ERROR`.
     Timeouts, unreachable servers and TLS verification failures are transport errors.
   - Valid `application/json` and `+json` responses are returned as redacted structured values.
     Other content types and malformed JSON are returned as redacted text.
-    The default `--max-bytes` is 512 KiB, with a notice when the preview is truncated.
+    The default `--max-bytes` is 512 KiB, applied after redaction, with a notice when the preview is truncated.
     Responses over 64 MiB fail with `UPSTREAM_ERROR` before emitting a body.
-    See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.
 - **`ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>]`**
   - Transport owns and reserves envelope fields `id` and `type`; caller payloads containing `id` or `type` are rejected with `INVALID_ARGUMENT`.
   - **Out of scope in v1 (refused for reads and writes):** `hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, and `call_service` targeting `hassio.*`.
   - **Guardrail note (also documented in Artium `docs/safety.md`):** Under the passthrough policy the raw fallbacks are not a safety boundary: a full HA admin token can perform any in-scope write through them, and the only operator control is `HA_AXI_READ_ONLY=true`. The deferred-family refusal keeps v2 surfaces out of v1, and is not a security boundary either, because stored scripts and automations can still invoke services indirectly.
-  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only). Every other allowed WS command is a write and passes through unless `HA_AXI_READ_ONLY=true`.
-  - Demultiplexes by `id` and `type: "result"` (ignoring interleaved `event` frames) and applies mandatory redaction.
+  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only).
+  - Command types must be nonempty, and the optional payload must be one UTF-8 JSON object.
+    Deferred families match bare names and slash-prefixed descendants case-insensitively.
+    The `call_service` refusal matches both the command type and the `hassio` domain case-insensitively.
+    All of these checks run before credentials are resolved.
+  - The client connects to `/api/websocket` on the profile origin (`wss://` for an HTTPS origin).
+    It verifies certificates, connects directly without proxies, never follows redirects, disables compression and caps each incoming message at 16 MiB (`UPSTREAM_ERROR` beyond it).
+    It sends the token resolved from the profile's SecretRef in the `auth` frame and dispatches the command with `id` `1` after authentication succeeds.
+    It maps `auth_invalid` and a handshake `401` to `AUTH_FAILED` and a handshake `403` to `FORBIDDEN`, with a Cloudflare Error 1010 hint if detected in the bounded response body read.
+  - The client processes each element of a coalesced JSON array as a separate frame.
+    It ignores interleaved `event` frames and results for other integer IDs before validating the result body.
+    For `ping`, a `pong` with the matching `id` returns `success: true` and `result: null`.
+    A `success: true` result prints the redacted `result`; a `success: false` result prints the redacted vendor `error` with exit `0`, plus a hint for `unknown_command`.
+    Binary messages, invalid UTF-8, non-JSON messages and malformed result frames return `INVALID_RESPONSE`.
+    An invalid or oversized reply to a dispatched write also carries the unknown-outcome hint.
+- **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
+  It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
+  See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.
 
 ## 5. Error codes, exit codes, and Artium hosted contract
 

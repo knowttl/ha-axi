@@ -176,6 +176,7 @@ describe("CRED-007 raw REST output redaction", () => {
     ["a JSON secret field", { json: { access_token: "camera-proxy-token-42", tail } }, 30, JSON.stringify({ access_token: "[REDACTED]", tail })],
     ["an escaped JSON bearer", { text: String.raw`{"message":"Bearer opaque\/private-tail","tail":"${tail}"}`, contentType: "application/json" }, 38,
       JSON.stringify({ message: "Bearer [REDACTED]", tail })],
+    ["a signed URL", { text: "https://e.invalid/?X-Amz-Signature=opaque" }, 36, "https://e.invalid/?X-Amz-Signature=[REDACTED]"],
   ])("redacts %s before applying the output limit", async (_case, reply, limit, redacted) => {
     const ha = await serve({ "GET /api/states/camera.porch": reply });
     const result = await runCli(["api", "GET", "/api/states/camera.porch", "--max-bytes", String(limit)], env(ha));
@@ -345,6 +346,7 @@ describe("AC-024 raw api request validation", () => {
     const result = await runCli(["api", "GET", "/api/states", "--timeout", "200"], env(ha));
     expect(result.code).toBe(6);
     expect(result.stdout).toContain("code: UPSTREAM_TIMEOUT");
+    expect(decode(result.stdout)).not.toHaveProperty("help");
   });
 });
 
@@ -437,6 +439,15 @@ describe("AC-024 raw api write passthrough", () => {
     const result = await runCli(["api", "POST", "/api/events/ha_axi_probe", "--timeout", "250"], env(ha));
     expect(result.code).toBe(6);
     expect(result.stdout).toContain("code: UPSTREAM_TIMEOUT");
+    expect(result.stdout).toContain("The write outcome is unknown");
+    expect(ha.requests).toHaveLength(1);
+  });
+
+  it("reports an unknown outcome for a raw write whose connection resets after dispatch", async () => {
+    const ha = await serve({ "POST /api/events/ha_axi_probe": { reset: true } });
+    const result = await runCli(["api", "POST", "/api/events/ha_axi_probe"], env(ha));
+    expect(result.code).toBe(6);
+    expect(result.stdout).toContain("code: UPSTREAM_UNREACHABLE");
     expect(result.stdout).toContain("The write outcome is unknown");
     expect(ha.requests).toHaveLength(1);
   });

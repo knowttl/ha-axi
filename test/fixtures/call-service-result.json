@@ -1,0 +1,12 @@
+{
+  "id": 5,
+  "type": "result",
+  "success": true,
+  "result": {
+    "context": {
+      "id": "01EXAMPLECONTEXT0000000002",
+      "parent_id": null,
+      "user_id": "00000000000000000000000000000001"
+    }
+  }
+}

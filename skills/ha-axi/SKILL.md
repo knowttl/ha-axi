@@ -22,6 +22,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
   A configuration reported as `invalid` is a validation result with exit `0`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
+- `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
+  ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 
 `doctor`, `status` and `config check` return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
@@ -45,4 +47,4 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 ## Safety model
 
 - Dedicated write commands preview by default and execute only with `--execute --confirm <digest>` and an exact write grant.
-- Check the [raw fallback contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) before calling `api` for its write passthrough, read-only setting, supported routes, refused inputs and response limits.
+- Check the [raw fallback contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) before calling `api` or `ws` for its write passthrough, read-only setting, supported routes, refused inputs and response limits.

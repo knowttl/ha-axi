@@ -35,9 +35,14 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   REST attaches the bearer after constructing the request.
   The sender requests identity encoding and derives HTTP framing from the actual body buffer.
   Typed JSON reads have a 16 MiB bound and use Zod to validate the response.
-  For raw responses, redaction runs before applying `--max-bytes` and before TOON encoding.
+  For raw responses, redaction runs before TOON encoding.
   Valid JSON is parsed before applying secret-field redaction and redacting decoded strings.
   Actual size is about 500 net hand-written source lines and 700 added TypeScript test and support lines, above the ~350 source estimate and within the ~800 source ceiling.
+- **`S1d` as built:** The transport spike found that Node 24's built-in `WebSocket` accepts a custom `User-Agent` through undici's `headers` option, but offers no message size bound, and without importing `undici` it cannot force certificate verification or bypass `NODE_USE_ENV_PROXY`.
+  `S1d` therefore adopts the approved fallback, the `ws` package (runtime dependency, with `@types/ws` for strict types and no `as` casts).
+  `src/core/transport/ws.ts` exposes only the typed read entry point for the closed read-safe allowlist; the general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
+  The [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) records the shared redaction, connection failure guidance and timeout behavior.
+  Raw `ws` adds the recorded `fixtures/call-service-result.json` to the three planned fixtures.
 
 ## Compact unit overview
 
@@ -90,8 +95,8 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **Operations:** `OP-023` | **Cases:** `CRED-004` (WS), `CRED-007` (raw WS output), `AC-025` (amended)
 - **Fixtures:** `fixtures/ws-unknown-command.json`, `fixtures/synthetic-ws-auth-invalid.json`, `fixtures/synthetic-ws-interleaved-event.json`
 - **Touched boundaries:** `src/core/transport/ws.ts`, `src/features/raw/` (`ws` classifier and passthrough), fake HA WebSocket server.
-- **Spike pass condition:** Confirm whether Node 24 built-in `WebSocket` supports custom `User-Agent`, 16 MiB frame bound, and timeouts under strict types without `as`; otherwise adopt `ws` package.
-- **Observable pass condition:** `pnpm run check` proves WS auth handshake, `auth_invalid` -> `AUTH_FAILED`, `id`/`type` demux ignoring interleaved `event` frames, reserved `id`/`type` rejection, all deferred-family prefixes (`hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, `call_service` on `hassio.*`), closed exact-string read allowlist, and non-allowlisted commands sent once with no preview or confirmation, refused with `WRITE_DISABLED` under `HA_AXI_READ_ONLY=true`.
+- **Spike pass condition:** Confirm whether Node 24 built-in `WebSocket` supports custom `User-Agent`, a 16 MiB incoming message bound, and timeouts under strict types without `as`; otherwise adopt `ws` package.
+- **Observable pass condition:** `pnpm run check` proves the WebSocket acceptance cases in the [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier).
 
 ### S1e - Write coordinator, pre-dispatch intent journal, and crash recovery (~400 LOC)
 
