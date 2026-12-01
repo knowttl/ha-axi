@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -148,10 +148,11 @@ describe("AC-026 crash recovery and outcomes", () => {
     return { fake: ha, routes };
   }
 
-  function unknownOutcome(run: { code: number | null; stdout: string }): string {
+  function unknownOutcome(run: { code: number | null; stdout: string }, cause?: string): string {
     expect(run.code).toBe(7);
     const result = errorOutput.parse(decode(run.stdout));
     expect(result.error.code).toBe("UNKNOWN_OUTCOME");
+    if (cause !== undefined) expect(result.error.message).toContain(cause);
     const entryId = /Write (\S+) /.exec(result.error.message)?.[1] ?? "";
     expect(result.help).toEqual([`Run \`ha-axi writes status ${entryId}\` to see the journal entry`, UNKNOWN_HINT]);
     return entryId;
@@ -200,14 +201,14 @@ describe("AC-026 crash recovery and outcomes", () => {
   });
 
   it.each([
-    ["the connection drops after dispatch", (): Reply => ({ reset: true })],
-    ["an HTTP 200 reply exceeds 64 MiB", (): Reply => ({ text: "x".repeat(64 * 1024 * 1024 + 1) })],
-  ])("journals unknown_outcome when %s and refuses the retry", async (_case, reply) => {
+    ["the connection drops after dispatch", (): Reply => ({ reset: true }), undefined],
+    ["an HTTP 200 reply exceeds 64 MiB", (): Reply => ({ text: "x".repeat(64 * 1024 * 1024 + 1) }), "67108864-byte response limit"],
+  ])("journals unknown_outcome when %s and refuses the retry", async (_case, reply, cause) => {
     const { fake } = await serve(reply());
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const args = ["sensor.probe", "--execute", "--confirm", confirm, "--request-id", "req-2"];
-    const entryId = unknownOutcome(await probe(args, env));
+    const entryId = unknownOutcome(await probe(args, env), cause);
     expect(journal(home).map((line) => line.outcome ?? line.kind)).toEqual(["intent", "unknown_outcome"]);
     expect(unknownOutcome(await probe(args, env))).toBe(entryId);
     expect(posts(fake, "sensor.probe")).toBe(1);
@@ -215,10 +216,7 @@ describe("AC-026 crash recovery and outcomes", () => {
     expect(decode(status.stdout)).toMatchObject({ entryId, state: "unknown_outcome" });
   });
 
-  it("binds the preview token to the RFC 8785 digest of the state, request, and origin", async () => {
-    const { fake } = await serve({ json: ON });
-    const token = await previewToken("sensor.probe", probeEnv(home, fake));
-    const issuedAtEpoch = Number(TOKEN.exec(token)?.[1]);
+  function expectedToken(origin: string, issuedAtEpoch: number): string {
     const baseStateHash = createHash("sha256").update('{"attributes":{},"entity_id":"sensor.probe","state":"on"}').digest("hex");
     const canonicalRequest = JSON.stringify({
       baseStateHash,
@@ -232,10 +230,43 @@ describe("AC-026 crash recovery and outcomes", () => {
         query: [],
         transport: "rest",
       },
-      origin: fake.origin,
+      origin,
     });
-    expect(token).toBe(`${String(issuedAtEpoch)}.${createHash("sha256").update(canonicalRequest).digest("hex")}`);
+    return `${String(issuedAtEpoch)}.${createHash("sha256").update(canonicalRequest).digest("hex")}`;
+  }
+
+  it("binds the preview token to the RFC 8785 digest of the state, request, and origin", async () => {
+    const { fake } = await serve({ json: ON });
+    const token = await previewToken("sensor.probe", probeEnv(home, fake));
+    const issuedAtEpoch = Number(TOKEN.exec(token)?.[1]);
+    expect(token).toBe(expectedToken(fake.origin, issuedAtEpoch));
     expect(posts(fake, "sensor.probe")).toBe(0);
+  });
+
+  it("refuses a confirmation that expires during the before-state read", async () => {
+    const { fake, routes } = await serve({ json: ON });
+    routes["GET /api/states/sensor.probe"] = { json: ON, delayMs: 5_000 };
+    const token = expectedToken(fake.origin, nowEpoch() - 296);
+    const run = await probe(["sensor.probe", "--execute", "--confirm", token], probeEnv(home, fake));
+    expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "CONFIRMATION_EXPIRED"]);
+    expect(fake.requests.map((request) => request.method)).toEqual(["GET"]);
+    expect(journal(home)).toEqual([]);
+  });
+
+  it("records an outcome past a torn tail while another process holds the confirmation lock", async () => {
+    const { fake } = await serve({ json: ON, delayMs: 1_500 });
+    const env = probeEnv(home, fake);
+    const confirm = await previewToken("sensor.probe", env);
+    const run = probe(["sensor.probe", "--execute", "--confirm", confirm], env);
+    await expect.poll(() => posts(fake, "sensor.probe"), { timeout: 5_000 }).toBe(1);
+    const [intent] = journal(home);
+    writeFileSync(`${writeLog(home)}.lock`, String(process.pid));
+    appendFileSync(writeLog(home), '\n{"kind":"outcome"');
+    const result = await run;
+    expect([result.code, output.parse(decode(result.stdout))["outcome"]]).toEqual([0, "executed_verified"]);
+    const status = await runCli(["writes", "status", intent?.entryId ?? ""], env);
+    expect(status.code).toBe(0);
+    expect(decode(status.stdout)).toMatchObject({ entryId: intent?.entryId, state: "executed_verified" });
   });
 
   it("redacts a WebSocket write rejection in output, the journal, and replay", async () => {

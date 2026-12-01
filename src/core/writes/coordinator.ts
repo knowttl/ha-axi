@@ -95,22 +95,30 @@ async function baseStateHash(plan: WritePlan): Promise<string> {
   return plan.before === undefined ? STATELESS : stateHash(await plan.before());
 }
 
-async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash">, token: string | undefined): Promise<string> {
-  const parsed = token === undefined ? undefined : parseToken(token);
-  if (token === undefined || parsed === undefined) {
-    throw new AxiError("CONFIRMATION_REQUIRED", `${plan.grantId} needs --confirm <digest> from a preview`, ["Run without --execute to preview the write and get a digest"]);
-  }
-  const age = nowEpoch() - parsed.issuedAtEpoch;
+const confirmationMismatch = (): AxiError =>
+  new AxiError("CONFIRMATION_MISMATCH", "The confirmation does not match this write or the current Home Assistant state", [
+    "Run the preview again and review the changes before executing",
+  ]);
+
+function checkConfirmationAge(issuedAtEpoch: number): void {
+  const age = nowEpoch() - issuedAtEpoch;
   if (age > CONFIRMATION_TTL_SECONDS) {
     throw new AxiError("CONFIRMATION_EXPIRED", `The confirmation was issued ${String(age)} seconds ago; it is valid for ${String(CONFIRMATION_TTL_SECONDS)}`, [
       "Run the preview again for a fresh digest",
     ]);
   }
-  if (age < 0 || confirmationToken({ ...input, baseStateHash: await baseStateHash(plan) }, parsed.issuedAtEpoch) !== token) {
-    throw new AxiError("CONFIRMATION_MISMATCH", "The confirmation does not match this write or the current Home Assistant state", [
-      "Run the preview again and review the changes before executing",
-    ]);
+  if (age < 0) throw confirmationMismatch();
+}
+
+async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash">, token: string | undefined): Promise<string> {
+  const parsed = token === undefined ? undefined : parseToken(token);
+  if (token === undefined || parsed === undefined) {
+    throw new AxiError("CONFIRMATION_REQUIRED", `${plan.grantId} needs --confirm <digest> from a preview`, ["Run without --execute to preview the write and get a digest"]);
   }
+  checkConfirmationAge(parsed.issuedAtEpoch);
+  const beforeHash = await baseStateHash(plan);
+  checkConfirmationAge(parsed.issuedAtEpoch);
+  if (confirmationToken({ ...input, baseStateHash: beforeHash }, parsed.issuedAtEpoch) !== token) throw confirmationMismatch();
   return token;
 }
 
@@ -139,14 +147,14 @@ function unknown(intent: Intent, cause: string): AxiError {
 }
 
 async function execute(plan: WritePlan, journal: Journal, intent: Intent, { session, redactor }: WriteContext): Promise<Output> {
-  const record = (outcome: Outcome, error?: AxiError): Promise<void> =>
-    journal.locked(() => journal.append({
+  const record = (outcome: Outcome, error?: AxiError): void =>
+    journal.append({
       kind: "outcome",
       entryId: intent.entryId,
       outcome,
       ...(error === undefined ? {} : { code: error.code, message: error.message }),
       timestamp: new Date().toISOString(),
-    }));
+    });
   let result: Readback;
   try {
     result = await dispatch(plan, session);
@@ -154,14 +162,14 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     if (!(error instanceof AxiError) || outcomeUnknown(error)) {
       const failure = unknown(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
       try {
-        await record("unknown_outcome");
+        record("unknown_outcome");
       } catch {
         throw failure;
       }
       throw failure;
     }
     try {
-      await record("failed", error);
+      record("failed", error);
     } catch {
       throw unknown(intent, "the outcome could not be journaled");
     }
@@ -171,7 +179,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     ? new AxiError("READBACK_MISMATCH", `Write ${intent.entryId} was acknowledged but the readback of ${intent.target} does not match`, [statusHelp(intent.entryId)])
     : undefined;
   try {
-    await record(result.outcome, mismatch);
+    record(result.outcome, mismatch);
   } catch {
     throw unknown(intent, "the outcome could not be journaled");
   }
