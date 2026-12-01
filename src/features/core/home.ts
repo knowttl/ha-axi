@@ -37,13 +37,13 @@ export const home: Handler = async (args, { host, files, redactor, userAgent }) 
   const activeRepairs = repairs.issues.filter((issue) => !issue.ignored).length;
   const warnings = log.filter((entry) => WARNING_LEVELS.has(entry.level.toUpperCase())).sort((a, b) => b.timestamp - a.timestamp);
   const recent = warnings.slice(0, RECENT_WARNINGS).map((entry) => ({
-    level: entry.level,
+    level: redactor.text(entry.level),
     source: `${redactor.text(entry.source[0])}:${String(entry.source[1])}`,
     lastOccurred: new Date(Math.round(entry.timestamp * 1_000)).toISOString(),
     message: redactor.text(entry.message.reduce((_, message) => message)),
   }));
   return {
-    homeAssistant: { version: config.version, state: config.state, location: config.location_name },
+    homeAssistant: { version: redactor.text(config.version), state: redactor.text(config.state), location: redactor.text(config.location_name) },
     entities: states.length,
     domains: domains.length > 0 ? domains : "0 results: no entities",
     activeRepairs,

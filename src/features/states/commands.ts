@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
-import { redactPayload } from "../../core/credentials/redact.ts";
+import { redactPayload, type Redactor } from "../../core/credentials/redact.ts";
 import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor, stateSchema } from "../../core/output/command.ts";
 import { connect, readJson, type Session } from "../../core/transport/rest.ts";
 import { type Readback, runWrite, WRITE_OPTIONS } from "../../core/writes/coordinator.ts";
@@ -11,12 +11,15 @@ const DOMAIN = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
 
 type State = z.infer<typeof stateSchema>;
 
-const friendlyName = (state: State): string | null => {
+const row = (state: State, redactor: Redactor) => {
   const name = state.attributes["friendly_name"];
-  return typeof name === "string" ? name : null;
+  return {
+    entity_id: redactor.text(state.entity_id),
+    state: redactor.text(state.state),
+    friendly_name: typeof name === "string" ? redactor.text(name) : null,
+    last_changed: redactor.text(state.last_changed),
+  };
 };
-
-const row = (state: State) => ({ entity_id: state.entity_id, state: state.state, friendly_name: friendlyName(state), last_changed: state.last_changed });
 
 async function readState(session: Session, entity: string): Promise<State | null> {
   try {
@@ -36,13 +39,13 @@ const statesList: Handler = async (args, { host, files, redactor, userAgent }) =
   const rows = states
     .filter((state) => domain === undefined || state.entity_id.startsWith(`${domain}.`))
     .sort((a, b) => (a.entity_id < b.entity_id ? -1 : a.entity_id > b.entity_id ? 1 : 0))
-    .map(row);
+    .map((state) => row(state, redactor));
   const scope = domain === undefined ? "" : ` in domain ${domain}`;
   return {
     ...listing("states", rows, `no entities${scope}`),
-    help: rows.length > 0
-      ? [`Run \`ha-axi states get <entity_id>${selectorFlags(values)}\` for one entity's attributes`]
-      : [`Run \`ha-axi states list${selectorFlags(values)}\` without --domain to see every domain`],
+    ...(rows.length > 0
+      ? { help: [`Run \`ha-axi states get <entity_id>${selectorFlags(values)}\` for one entity's attributes`] }
+      : domain === undefined ? {} : { help: [`Run \`ha-axi states list${selectorFlags(values)}\` without --domain to see every domain`] }),
   };
 };
 
@@ -55,7 +58,7 @@ const statesGet: Handler = async (args, { host, files, redactor, userAgent }) =>
     throw new AxiError("NOT_FOUND", `Entity ${entity} was not found`, [`Run \`ha-axi states list${selectorFlags(values)}\` to see the entity IDs Home Assistant knows`]);
   }
   return {
-    ...row(state),
+    ...row(state, redactor),
     attributes: redactPayload(state.attributes, redactor),
   };
 };

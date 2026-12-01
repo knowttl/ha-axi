@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
+import { redactPayload } from "../../core/credentials/redact.ts";
 import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor } from "../../core/output/command.ts";
 import { connect, readJson, type Session } from "../../core/transport/rest.ts";
 import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
@@ -31,6 +32,7 @@ const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
 const DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
+const INDIRECT_SELECTORS = ["area_id", "device_id", "floor_id", "label_id"] as const;
 
 const fieldSectionSchema = z.object({ fields: z.record(z.string(), z.unknown()) });
 const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
@@ -43,7 +45,7 @@ const callPayloadSchema = z.strictObject({
   target: z.record(z.string(), z.unknown()).optional(),
   data: z.record(z.string(), z.unknown()).optional(),
 });
-const excludeSchema = z.object({ entity_id: z.unknown() });
+const excludeSchema = z.record(z.string(), z.unknown());
 const responseSchema = z.object({ response: z.unknown() });
 const eventReplySchema = z.object({ message: z.string() });
 
@@ -73,19 +75,24 @@ async function readState(session: Session, entity: string, timeoutMs?: number): 
 async function observe(session: Session, before: readonly EntityState[]) {
   const deadline = performance.now() + READBACK_WAIT_MS;
   let changed = false;
-  const watch = async (base: EntityState): Promise<PromiseSettledResult<EntityState>> => {
+  const watch = async (base: EntityState) => {
     let latest: PromiseSettledResult<EntityState> | undefined;
-    for (;;) {
+    while (!changed) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
       try {
-        latest = { status: "fulfilled", value: await readState(session, base.entity_id, Math.max(1, Math.ceil(deadline - performance.now()))) };
-        if (!isDeepStrictEqual(latest.value, base)) changed = true;
+        const value = await readState(session, base.entity_id, Math.ceil(remaining));
+        if (performance.now() >= deadline) break;
+        latest = { status: "fulfilled", value };
+        if (!isDeepStrictEqual(value, base)) changed = true;
       } catch (reason) {
         if (latest?.status !== "fulfilled") latest = { status: "rejected", reason };
       }
       const wait = Math.min(READBACK_POLL_MS, deadline - performance.now());
-      if (changed || wait <= 0) return latest;
+      if (changed || wait <= 0) break;
       await delay(Math.ceil(wait));
     }
+    return latest;
   };
   const after = await Promise.all(before.map(watch));
   return { changed, after };
@@ -96,18 +103,19 @@ const actionsList: Handler = async (args, context) => {
   const domain = values.domain;
   if (domain !== undefined && !SLUG.test(domain)) throw new AxiError("INVALID_ARGUMENT", "--domain must be a domain such as light or input_boolean");
   const { session } = open(values, context);
-  const services = await readWsJson(session, { type: "get_services", payload: {} }, servicesSchema, context.redactor);
+  const { redactor } = context;
+  const services = await readWsJson(session, { type: "get_services", payload: {} }, servicesSchema, redactor);
   const rows = Object.entries(services)
     .filter(([name]) => domain === undefined || name === domain)
     .flatMap(([name, actions]) => Object.entries(actions).map(([service, action]) => ({
-      action: `${name}.${service}`,
-      name: action.name ?? null,
-      description: action.description ?? null,
+      action: redactor.text(`${name}.${service}`),
+      name: action.name === undefined ? null : redactor.text(action.name),
+      description: action.description === undefined ? null : redactor.text(action.description),
       fields: Object.entries(action.fields ?? {}).flatMap(([field, metadata]) => {
         const section = fieldSectionSchema.safeParse(metadata);
         return section.success ? Object.keys(section.data.fields) : [field];
-      }),
-      target: action.target ?? null,
+      }).map((field) => redactor.text(field)),
+      target: redactPayload(action.target ?? null, redactor),
     })))
     .sort((a, b) => (a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
   const scope = domain === undefined ? "" : ` in domain ${domain}`;
@@ -139,10 +147,16 @@ const actionsCall: Handler = async (args, context) => {
   const { target, data } = parsed.data;
   const returnResponse = values["return-response"] === true;
   const write = open(values, context);
-  const exclude = excludeSchema.safeParse(target?.["exclude"]);
-  const excluded = new Set(exclude.success ? entityIds(exclude.data.entity_id) : []);
-  const entities = entityIds(target !== undefined && Object.hasOwn(target, "entity_id") ? target["entity_id"] : data?.["entity_id"])
-    .filter((entity) => !excluded.has(entity));
+  const effective = { ...data, ...target };
+  const exclude = excludeSchema.safeParse(effective["exclude"]).data;
+  const requested = entityIds(effective["entity_id"]);
+  const indirectExclusion = INDIRECT_SELECTORS.some((key) => {
+    const ids = exclude?.[key];
+    return Array.isArray(ids) ? ids.length > 0 : typeof ids === "string" && ids !== "" && ids !== "none";
+  });
+  const excluded = new Set(entityIds(exclude?.["entity_id"]));
+  const entities = indirectExclusion ? [] : requested.filter((entity) => !excluded.has(entity));
+  const labeled = indirectExclusion ? requested : entities;
   let baseline: EntityState[] = [];
   const before = async () => {
     baseline = await Promise.all(entities.map((entity) => readState(write.session, entity)));
@@ -153,13 +167,16 @@ const actionsCall: Handler = async (args, context) => {
     const response = returnResponse
       ? (reply.success && reply.data.response !== undefined ? { response: reply.data.response } : { responseMissing: true })
       : {};
-    if (entities.length === 0) return { outcome: "executed_unverified", details: { ...response, readback: "no entity target" } };
+    if (entities.length === 0) {
+      const readback = indirectExclusion ? "indirect exclusion could not be resolved" : "no entity target";
+      return { outcome: "executed_unverified", details: { ...response, readback } };
+    }
     const observed = await observe(write.session, baseline);
     const states = baseline.map(({ entity_id, state }, index) => {
       const read = observed.after[index];
       return { entity_id, before: state, after: read?.status === "fulfilled" ? read.value.state : null };
     });
-    const failure = observed.after.find((read) => read.status === "rejected");
+    const failure = observed.after.find((read) => read?.status === "rejected");
     const error: unknown = failure?.reason;
     const reason = error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error";
     return {
@@ -177,7 +194,7 @@ const actionsCall: Handler = async (args, context) => {
   return await runWrite(
     {
       grantId: "actions.call",
-      target: entities.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${entities.join(", ")}`,
+      target: labeled.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${labeled.join(", ")}`,
       ws: { type: "call_service", payload: payloadFields },
       ...(entities.length === 0 ? {} : { before }),
       verify,
