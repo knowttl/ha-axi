@@ -5,7 +5,7 @@ import { z } from "zod";
 import { runCli } from "./support/run.ts";
 
 const commands = [
-  ...["help", "auth status", "profile list", "profile set", "profile remove", "config path", "doctor", "status", "config check"].map((name) => ({
+  ...["help", "auth status", "profile list", "profile set", "profile remove", "config path", "doctor", "status", "config check", "writes status", "writes pending"].map((name) => ({
     name,
     effect: "read",
   })),

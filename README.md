@@ -11,6 +11,7 @@ Unit `S1a` is in place: the repository scaffold, the `pnpm run check` gate with 
 Unit `S1b` adds local credential and profile management.
 Unit `S1c` adds the REST transport, `doctor`, `status`, `config check` and the raw `api` fallback.
 Unit `S1d` adds the WebSocket transport and the raw `ws` fallback.
+Unit `S1e` adds the write coordinator for dedicated write commands (preview, confirmation digest, pre-dispatch intent journal and crash recovery) and the `writes status` and `writes pending` commands.
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup

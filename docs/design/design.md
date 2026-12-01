@@ -138,6 +138,9 @@ This lifecycle applies to the dedicated write commands only; the raw fallbacks f
    - `failed`: upstream rejected the write cleanly (`UPSTREAM_ERROR`, `FORBIDDEN`, etc.).
    - (`preview` and `refused` complete the 7-member `TYPE-002` union for non-dispatched paths.)
 6. **Idempotency rules:** `create` refuses an existing ID with `ALREADY_EXISTS`; `delete` of a missing ID returns `NOT_FOUND` (or succeeds idempotently when `--if-exists` is passed). Residual external race window where HA lacks server-side CAS is documented.
+7. **Journal handling (`S1e` as built):** `--confirm` and `--request-id` are accepted only with `--execute`, and reusing a `--request-id` for a different normalized request fails with `INVALID_ARGUMENT`.
+   A journal lock held by a live process for more than 10 seconds fails with `WRITE_DISABLED`, and a `writes.log` that cannot be appended privately fails with `CONFIG_INSECURE`; both fail before dispatch.
+   `writes status <entryId>` reports the recorded outcome, or `pending` when only the intent is journaled, and `writes pending` lists entries that are `pending` or `unknown_outcome`.
 
 ### Raw API fallbacks (passthrough policy, single classifier)
 
@@ -194,6 +197,7 @@ Connection failures before dispatch retain connection guidance.
     An invalid or oversized reply to a dispatched write also carries the unknown-outcome hint.
 - **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
   It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
+  This includes signed URLs nested in another URL's percent-encoded query, up to eight encoding levels deep, and the same redaction applies to `writes.log`.
   See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.
 
 ## 5. Error codes, exit codes, and Artium hosted contract

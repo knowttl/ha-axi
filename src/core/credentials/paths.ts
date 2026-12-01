@@ -37,6 +37,8 @@ export function configPath(host: Host, flag?: string): Located {
   return { path: path.join(configDir(host), "config.json"), source: "default" };
 }
 
+export const defaultWriteLog = (host: Host): boolean => setting(host, "HA_AXI_WRITE_LOG") === undefined;
+
 export function writeLogPath(host: Host): string {
   const path = pathApi(host.platform);
   const env = setting(host, "HA_AXI_WRITE_LOG");

@@ -10,9 +10,11 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
 import { basename, dirname, join, win32 } from "node:path";
 import { AxiError, errnoCode } from "./errors.ts";
@@ -142,6 +144,63 @@ export class PrivateFiles {
     throw this.#insecure(path, kind, "does not carry a protected DACL granting FullControl to the current user, SYSTEM and Administrators only");
   }
 
+  #directory(directory: string, defaultDirectory: boolean, create: boolean): boolean {
+    const windows = this.#platform === "win32";
+    if (windows) this.#acl.checkPath(directory);
+    const created = create && mkdirSync(directory, { recursive: true, mode: 0o700 }) !== undefined;
+    const parent = lstatSync(directory, { throwIfNoEntry: false });
+    if (parent === undefined && !create) return false;
+    if (parent === undefined || !parent.isDirectory()) throw this.#insecure(directory, "config", "is not a regular directory");
+    if (windows) {
+      if (defaultDirectory || created) this.#acl.restrict(directory, true);
+      else this.#verify(directory, "config", true);
+    } else {
+      if (parent.uid !== process.getuid?.()) throw this.#insecure(directory, "config", "is not owned by the current user");
+      if (defaultDirectory || created) chmodSync(directory, 0o700);
+      else if ((parent.mode & 0o022) !== 0) throw this.#insecure(directory, "config", "is writable by group or other");
+    }
+    return true;
+  }
+
+  ensureDirectory(directory: string, defaultDirectory: boolean): void {
+    try {
+      this.#directory(directory, defaultDirectory, true);
+    } catch (error) {
+      if (error instanceof AxiError) throw error;
+      throw this.#insecure(directory, "config", `could not be created privately (${errnoCode(error) ?? "unknown error"})`);
+    }
+  }
+
+  append(path: string, defaultDirectory: boolean, line: string): void {
+    const windows = this.#platform === "win32";
+    let fd: number | undefined;
+    try {
+      this.#directory(dirname(path), defaultDirectory, true);
+      const before = lstatSync(path, { throwIfNoEntry: false });
+      if (before?.isSymbolicLink() === true) throw this.#insecure(path, "secret", "is a symlink or reparse point");
+      if (before !== undefined && !before.isFile()) throw this.#insecure(path, "secret", "is not a regular file");
+      fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | (windows ? 0 : constants.O_NOFOLLOW), 0o600);
+      const opened = fstatSync(fd);
+      if (windows) {
+        if (before === undefined) this.#acl.restrict(path, false);
+        else this.#verify(path, "secret");
+      } else {
+        if (opened.uid !== process.getuid?.()) throw this.#insecure(path, "secret", "is not owned by the current user");
+        if ((opened.mode & 0o077) !== 0) throw this.#insecure(path, "secret", `is accessible by group or other (mode ${(opened.mode & 0o777).toString(8)})`);
+      }
+      const last = Buffer.alloc(1);
+      const torn = opened.size > 0 && readSync(fd, last, 0, 1, opened.size - 1) === 1 && last[0] !== 0x0a;
+      writeSync(fd, torn ? `\n${line}` : line);
+      fsyncSync(fd);
+      if (before === undefined && !windows) this.#syncDirectory(dirname(path));
+    } catch (error) {
+      if (error instanceof AxiError) throw error;
+      throw this.#insecure(path, "secret", `could not be appended privately (${errnoCode(error) ?? "unknown error"})`);
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  }
+
   update(path: string, defaultDirectory: boolean, content: () => string, create = true): void {
     const directory = dirname(path);
     const temporary = join(directory, `.${basename(path)}.tmp`);
@@ -149,19 +208,7 @@ export class PrivateFiles {
     let ownsTemporary = false;
     try {
       const windows = this.#platform === "win32";
-      if (windows) this.#acl.checkPath(directory);
-      const created = create && mkdirSync(directory, { recursive: true, mode: 0o700 }) !== undefined;
-      const parent = lstatSync(directory, { throwIfNoEntry: false });
-      if (parent === undefined && !create) return void content();
-      if (parent === undefined || !parent.isDirectory()) throw this.#insecure(directory, "config", "is not a regular directory");
-      if (windows) {
-        if (defaultDirectory || created) this.#acl.restrict(directory, true);
-        else this.#verify(directory, "config", true);
-      } else {
-        if (parent.uid !== process.getuid?.()) throw this.#insecure(directory, "config", "is not owned by the current user");
-        if (defaultDirectory || created) chmodSync(directory, 0o700);
-        else if ((parent.mode & 0o022) !== 0) throw this.#insecure(directory, "config", "is writable by group or other");
-      }
+      if (!this.#directory(directory, defaultDirectory, create)) return void content();
       fd = openSync(temporary, "wx", 0o600);
       ownsTemporary = true;
       if (windows) this.#acl.restrict(temporary, false);
@@ -172,14 +219,7 @@ export class PrivateFiles {
       fd = undefined;
       this.#rename(temporary, path);
       ownsTemporary = false;
-      if (!windows) {
-        const dir = openSync(directory, constants.O_RDONLY);
-        try {
-          fsyncSync(dir);
-        } finally {
-          closeSync(dir);
-        }
-      }
+      if (!windows) this.#syncDirectory(directory);
     } catch (cause) {
       let error = cause;
       try {
@@ -197,6 +237,15 @@ export class PrivateFiles {
         throw this.#insecure(path, "config", `could not be updated because ${temporary} already exists`);
       }
       throw this.#insecure(path, "config", `could not be written privately (${errnoCode(error) ?? "unknown error"})`);
+    }
+  }
+
+  #syncDirectory(directory: string): void {
+    const dir = openSync(directory, constants.O_RDONLY);
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
     }
   }
 

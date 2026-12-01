@@ -43,6 +43,13 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   `src/core/transport/ws.ts` exposes only the typed read entry point for the closed read-safe allowlist; the general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
   The [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) records the shared redaction, connection failure guidance and timeout behavior.
   Raw `ws` adds the recorded `fixtures/call-service-result.json` to the three planned fixtures.
+- **`S1e` as built:** `src/core/writes/coordinator.ts` exposes `runWrite`, which takes a write plan (grant ID, target, one REST or WebSocket mutation, an optional before-state read and a readback) and runs the [write lifecycle](design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery); `digest.ts` holds the RFC 8785 canonical JSON and confirmation token, and `journal.ts` owns `writes.log` and its lock.
+  The normalized request in the digest is `{transport: "rest", method, path, query, headers, body}` (body in base64, or `null`) or `{transport: "ws", type, payload}`.
+  `PrivateFiles` gains a private append with `fsync` that repairs a torn last line before writing, so `writes.log` gets the same owner-only checks as `config.json`.
+  No dedicated write command exists before `S3`, so the gate matrix and crash recovery are proved through `test/support/write-probe.ts`, a test-only process that drives `runWrite` the way a `states.set` command would; `S3` proves `AC-026` again through `actions call`.
+  `writes status <entryId>` and `writes pending` ship in `src/features/core/writes-status.ts`, since the design lists both and no later unit owns them.
+  The shared redactor now also masks signed URL query values nested in another URL's percent-encoded query (up to eight encoding levels), the gap `S1d` left open, because `writes.log` stores caller-supplied targets.
+  Actual size: about 570 net hand-written source lines and 330 added test lines, above the ~400 estimate and within the ~800 ceiling.
 
 ## Compact unit overview
 
@@ -98,11 +105,11 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **Spike pass condition:** Confirm whether Node 24 built-in `WebSocket` supports custom `User-Agent`, a 16 MiB incoming message bound, and timeouts under strict types without `as`; otherwise adopt `ws` package.
 - **Observable pass condition:** `pnpm run check` proves the WebSocket acceptance cases in the [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier).
 
-### S1e - Write coordinator, pre-dispatch intent journal, and crash recovery (~400 LOC)
+### S1e - Write coordinator, pre-dispatch intent journal, and crash recovery (~400 LOC estimated, ~570 built)
 
 - **Stage:** Stage 1 | **Prerequisites:** `S1c`, `S1d`
 - **Operations:** `OP-009` (coordinator contract) | **Cases:** `CRED-007` (`writes.log`), `AC-026`
-- **Touched boundaries:** `src/core/writes/`, `src/features/core/writes-status.ts`.
+- **Touched boundaries:** `src/core/writes/`, `src/features/core/writes-status.ts` (see the `S1e` amendment for the shared files it also touches).
 - **Key requirement:** Exhaustive table test over `HA_AXI_READ_ONLY` (true/false) x `writes.allowWrites` (true/false) x grant-in-`writes.operations` (yes/no) x mode (preview/execute) x digest (missing/valid/expired/mismatched/stale-before-state) x journal append (ok/fail) x killed-process orphaned intent + fresh-process `--request-id` retry (`UNKNOWN_OUTCOME`, 1 total upstream mutation, `writes status <entryId>` recovery).
 - **Observable pass condition:** `pnpm run check` proves the full gate matrix, `writes.log` redaction, and orphaned-intent recovery for the dedicated write commands.
 

@@ -1,0 +1,246 @@
+import { randomUUID } from "node:crypto";
+import type { Selection } from "../credentials/config.ts";
+import { AxiError, isErrorCode } from "../credentials/errors.ts";
+import type { Host } from "../credentials/paths.ts";
+import type { PrivateFiles } from "../credentials/private-file.ts";
+import { type Redactor, redactPayload } from "../credentials/redact.ts";
+import type { GrantId } from "../registry/types.ts";
+import { mutateRest, outcomeUnknown, UNKNOWN_OUTCOME } from "../transport/mutate.ts";
+import { mutateWs } from "../transport/mutate-ws.ts";
+import { type RestRequest, type RestResponse, type Session, statusError } from "../transport/rest.ts";
+import type { WsRequest, WsResult } from "../transport/ws.ts";
+import {
+  canonicalJson,
+  CONFIRMATION_TTL_SECONDS,
+  confirmationToken,
+  type DigestInput,
+  parseToken,
+  sha256,
+  stateHash,
+  STATELESS,
+} from "./digest.ts";
+import { type Entry, type Intent, Journal, type Outcome } from "./journal.ts";
+
+export const WRITE_OPTIONS = {
+  execute: { type: "boolean" },
+  confirm: { type: "string" },
+  "request-id": { type: "string" },
+} as const;
+
+const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+export type WriteOptions = { readonly execute?: boolean | undefined; readonly confirm?: string | undefined; readonly "request-id"?: string | undefined };
+export type Readback = { readonly outcome: Extract<Outcome, `executed_${string}`>; readonly details?: Readonly<Record<string, unknown>> };
+type Base = { readonly grantId: GrantId; readonly target: string; readonly before?: () => Promise<unknown> };
+export type WritePlan = Base & (
+  | { readonly rest: RestRequest; readonly verify: (response: RestResponse) => Promise<Readback> }
+  | { readonly ws: WsRequest; readonly verify: (response: WsResult) => Promise<Readback> }
+);
+export type WriteContext = {
+  readonly host: Host;
+  readonly files: PrivateFiles;
+  readonly redactor: Redactor;
+  readonly selection: Selection;
+  readonly session: Session;
+};
+type Output = Record<string, unknown>;
+
+const statusHelp = (entryId: string): string => `Run \`ha-axi writes status ${entryId}\` to see the journal entry`;
+const nowEpoch = (): number => Math.floor(Date.now() / 1000);
+
+function normalized(plan: WritePlan): unknown {
+  if ("ws" in plan) return { transport: "ws", type: plan.ws.type, payload: plan.ws.payload };
+  const { method, path, query = [], headers = [], body } = plan.rest;
+  return { transport: "rest", method, path, query, headers, body: body?.toString("base64") ?? null };
+}
+
+function validate(options: WriteOptions, redactor: Redactor): void {
+  const requestId = options["request-id"];
+  if (options.execute !== true && (options.confirm !== undefined || requestId !== undefined)) {
+    throw new AxiError("INVALID_ARGUMENT", "--confirm and --request-id need --execute", ["Run without them to preview the write"]);
+  }
+  if (options.confirm !== undefined && parseToken(options.confirm) === undefined) {
+    throw new AxiError("INVALID_ARGUMENT", "--confirm must be the <issuedAtEpoch>.<sha256> token printed by the preview");
+  }
+  if (requestId !== undefined && (!REQUEST_ID.test(requestId) || redactor.text(requestId) !== requestId)) {
+    throw new AxiError("INVALID_ARGUMENT", "--request-id must match ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ and must not look like a credential");
+  }
+}
+
+function gate(plan: WritePlan, selection: Selection): void {
+  const refuse = (reason: string, help: string): AxiError =>
+    new AxiError("WRITE_DISABLED", `${plan.grantId} is refused: ${reason}; nothing was sent`, [help, "Run without --execute to preview the write"]);
+  if (selection.readOnly) throw refuse("HA_AXI_READ_ONLY is true", "Previews still work while HA_AXI_READ_ONLY is true");
+  if (!selection.writes.allowWrites) throw refuse(`profile ${selection.name} does not allow writes`, `Set writes.allowWrites to true for profile ${selection.name}`);
+  if (!selection.writes.operations.includes(plan.grantId)) {
+    throw refuse(`profile ${selection.name} does not grant it`, `Add ${plan.grantId} to writes.operations for profile ${selection.name}`);
+  }
+}
+
+function replay(entry: Entry): Output {
+  const { intent, outcome } = entry;
+  if (outcome === undefined || outcome.outcome === "unknown_outcome") {
+    throw new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} for request ${intent.requestId ?? ""} has no known outcome; it was not sent again`, [
+      statusHelp(intent.entryId),
+      UNKNOWN_OUTCOME,
+    ]);
+  }
+  if (outcome.code !== undefined && isErrorCode(outcome.code)) {
+    throw new AxiError(outcome.code, `Write ${intent.entryId} already ended with ${outcome.outcome}: ${outcome.message ?? ""}`, [statusHelp(intent.entryId)]);
+  }
+  return { outcome: outcome.outcome, entryId: intent.entryId, grantId: intent.grantId, target: intent.target, replayed: true, help: [statusHelp(intent.entryId)] };
+}
+
+async function baseStateHash(plan: WritePlan): Promise<string> {
+  return plan.before === undefined ? STATELESS : stateHash(await plan.before());
+}
+
+async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash">, token: string | undefined): Promise<string> {
+  const parsed = token === undefined ? undefined : parseToken(token);
+  if (token === undefined || parsed === undefined) {
+    throw new AxiError("CONFIRMATION_REQUIRED", `${plan.grantId} needs --confirm <digest> from a preview`, ["Run without --execute to preview the write and get a digest"]);
+  }
+  const age = nowEpoch() - parsed.issuedAtEpoch;
+  if (age > CONFIRMATION_TTL_SECONDS) {
+    throw new AxiError("CONFIRMATION_EXPIRED", `The confirmation was issued ${String(age)} seconds ago; it is valid for ${String(CONFIRMATION_TTL_SECONDS)}`, [
+      "Run the preview again for a fresh digest",
+    ]);
+  }
+  if (age < 0 || confirmationToken({ ...input, baseStateHash: await baseStateHash(plan) }, parsed.issuedAtEpoch) !== token) {
+    throw new AxiError("CONFIRMATION_MISMATCH", "The confirmation does not match this write or the current Home Assistant state", [
+      "Run the preview again and review the changes before executing",
+    ]);
+  }
+  return token;
+}
+
+async function dispatch(plan: WritePlan, session: Session): Promise<Readback> {
+  if ("ws" in plan) {
+    const result = await mutateWs(session, plan.ws, "write");
+    if (!result.success) throw new AxiError("UPSTREAM_ERROR", `WebSocket command ${plan.ws.type} failed: ${result.error.code}: ${result.error.message}`);
+    return await readback(() => plan.verify(result));
+  }
+  const response = await mutateRest(session, plan.rest, "write");
+  if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, `${plan.rest.method} ${plan.rest.path}`);
+  return await readback(() => plan.verify(response));
+}
+
+async function readback(verify: () => Promise<Readback>): Promise<Readback> {
+  try {
+    return await verify();
+  } catch (error) {
+    const reason = error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error";
+    return { outcome: "executed_unverified", details: { readback: `failed (${reason})` } };
+  }
+}
+
+function unknown(intent: Intent, cause: string): AxiError {
+  return new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} was sent but its outcome is unknown (${cause})`, [statusHelp(intent.entryId), UNKNOWN_OUTCOME]);
+}
+
+async function execute(plan: WritePlan, journal: Journal, intent: Intent, { session, redactor }: WriteContext): Promise<Output> {
+  const record = (outcome: Outcome, error?: AxiError): void => {
+    journal.append({
+      kind: "outcome",
+      entryId: intent.entryId,
+      outcome,
+      ...(error === undefined ? {} : { code: error.code, message: error.message }),
+      timestamp: new Date().toISOString(),
+    });
+  };
+  let result: Readback;
+  try {
+    result = await dispatch(plan, session);
+  } catch (error) {
+    if (!(error instanceof AxiError) || outcomeUnknown(error)) {
+      const failure = unknown(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
+      try {
+        record("unknown_outcome");
+      } catch {
+        throw failure;
+      }
+      throw failure;
+    }
+    try {
+      record("failed", error);
+    } catch {
+      throw unknown(intent, "the outcome could not be journaled");
+    }
+    throw new AxiError(error.code, error.message, [...error.help, statusHelp(intent.entryId)]);
+  }
+  const mismatch = result.outcome === "executed_mismatch"
+    ? new AxiError("READBACK_MISMATCH", `Write ${intent.entryId} was acknowledged but the readback of ${intent.target} does not match`, [statusHelp(intent.entryId)])
+    : undefined;
+  try {
+    record(result.outcome, mismatch);
+  } catch {
+    throw unknown(intent, "the outcome could not be journaled");
+  }
+  if (mismatch !== undefined) throw mismatch;
+  return {
+    outcome: result.outcome,
+    entryId: intent.entryId,
+    grantId: intent.grantId,
+    target: intent.target,
+    ...(intent.requestId === undefined ? {} : { requestId: intent.requestId }),
+    ...(result.details === undefined ? {} : { details: redactPayload(result.details, redactor) }),
+    help: [
+      ...(result.outcome === "executed_unverified" ? [`Home Assistant acknowledged the write; check ${intent.target} to confirm its effect`] : []),
+      statusHelp(intent.entryId),
+    ],
+  };
+}
+
+export async function runWrite(request: WritePlan, options: WriteOptions, context: WriteContext): Promise<Output> {
+  const { selection, session, redactor } = context;
+  validate(options, redactor);
+  const plan = { ...request, target: redactor.text(request.target) };
+  const input = { grantId: plan.grantId, origin: session.origin, normalizedRequest: normalized(plan) };
+  if (options.execute !== true) {
+    const issuedAtEpoch = nowEpoch();
+    const token = confirmationToken({ ...input, baseStateHash: await baseStateHash(plan) }, issuedAtEpoch);
+    return {
+      outcome: "preview",
+      grantId: plan.grantId,
+      target: plan.target,
+      confirm: token,
+      expiresAt: new Date((issuedAtEpoch + CONFIRMATION_TTL_SECONDS) * 1000).toISOString(),
+      help: [`Run the same command with --execute --confirm ${token} within ${String(CONFIRMATION_TTL_SECONDS / 60)} minutes to apply it`],
+    };
+  }
+  gate(plan, selection);
+  const journal = new Journal(context.host, context.files, redactor);
+  const requestId = options["request-id"];
+  const requestHash = sha256(canonicalJson(input));
+  const claimed = await journal.locked(async (): Promise<{ readonly previous: Entry } | { readonly intent: Intent }> => {
+    if (requestId !== undefined) {
+      const previous = journal.entries().findLast((entry) => entry.intent.requestId === requestId);
+      if (previous !== undefined && previous.intent.requestHash !== requestHash) {
+        throw new AxiError("INVALID_ARGUMENT", `--request-id ${requestId} was already used for a different write (${previous.intent.entryId})`, [
+          "Use a new request ID for a new write",
+        ]);
+      }
+      if (previous !== undefined) return { previous };
+    }
+    const digest = await confirm(plan, input, options.confirm);
+    const intent: Intent = {
+      kind: "intent",
+      entryId: randomUUID(),
+      ...(requestId === undefined ? {} : { requestId }),
+      grantId: plan.grantId,
+      target: plan.target,
+      origin: session.origin,
+      requestHash,
+      digest,
+      timestamp: new Date().toISOString(),
+    };
+    try {
+      journal.append(intent);
+    } catch (error) {
+      if (!(error instanceof AxiError)) throw error;
+      throw new AxiError(error.code, error.message, [...error.help, "The intent could not be journaled, so nothing was sent"]);
+    }
+    return { intent };
+  });
+  return "previous" in claimed ? replay(claimed.previous) : await execute(plan, journal, claimed.intent, context);
+}

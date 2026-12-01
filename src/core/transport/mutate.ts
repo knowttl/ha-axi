@@ -12,6 +12,8 @@ const HTTPS_AGENT = new HttpsAgent();
 
 export const UNKNOWN_OUTCOME = "The write outcome is unknown. Check Home Assistant state before sending it again.";
 
+export const outcomeUnknown = (error: AxiError): boolean => error.help.includes(UNKNOWN_OUTCOME);
+
 export function rejectedStatus(response: IncomingMessage, label: string): AxiError | undefined {
   const status = response.statusCode ?? 0;
   if (REDIRECT_STATUSES.has(status) || (status === 300 && response.headers.location !== undefined)) {

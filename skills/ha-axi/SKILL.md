@@ -24,6 +24,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
+- `ha-axi writes status <entryId>`: show one `writes.log` entry, its grant, target and outcome, or `pending` when only the intent was journaled, with reconciliation guidance when the outcome is unknown.
+- `ha-axi writes pending`: list journaled writes whose outcome is `pending` or `unknown_outcome`.
 
 `doctor`, `status` and `config check` return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
@@ -47,4 +49,8 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 ## Safety model
 
 - Dedicated write commands preview by default and execute only with `--execute --confirm <digest>` and an exact write grant.
+  The digest expires after 5 minutes, and execution fails with `CONFIRMATION_MISMATCH` when the request or the previewed Home Assistant state changed.
+- Each execution journals an intent in `writes.log` before sending anything.
+  Pass `--execute --request-id <id>` to make a retry safe: a retry returns the recorded outcome, and if the earlier run stopped without one it fails with `UNKNOWN_OUTCOME` (exit `7`) instead of sending the write again.
+  Run `ha-axi writes status <entryId>` and check Home Assistant before deciding what to do next.
 - Check the [raw fallback contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) before calling `api` or `ws` for its write passthrough, read-only setting, supported routes, refused inputs and response limits.
