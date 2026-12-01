@@ -441,6 +441,15 @@ describe("AC-024 raw api write passthrough", () => {
     expect(ha.requests).toHaveLength(1);
   });
 
+  it("reports an unknown outcome for a raw write whose connection resets after dispatch", async () => {
+    const ha = await serve({ "POST /api/events/ha_axi_probe": { reset: true } });
+    const result = await runCli(["api", "POST", "/api/events/ha_axi_probe"], env(ha));
+    expect(result.code).toBe(6);
+    expect(result.stdout).toContain("code: UPSTREAM_UNREACHABLE");
+    expect(result.stdout).toContain("The write outcome is unknown");
+    expect(ha.requests).toHaveLength(1);
+  });
+
   it.each([
     ["true", ["POST", "/api/events/ha_axi_probe"]],
     ["1", ["DELETE", "/api/config/automation/config/ha_axi_probe"]],

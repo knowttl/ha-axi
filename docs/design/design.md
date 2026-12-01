@@ -159,7 +159,7 @@ Raw calls never enter the write coordinator: no grant check, preview, confirmati
   - The CLI sends file and stdin bodies byte for byte.
     REST connects directly to the profile origin and verifies HTTPS certificates.
     `--timeout` accepts 1 to 600,000 milliseconds and defaults to 30,000.
-    If a raw write times out, check Home Assistant state before sending it again.
+    If a raw write times out or its connection fails after dispatch, the error says the outcome is unknown; check Home Assistant state before sending it again.
   - Raw `api` returns the HTTP status and redacted vendor body with exit `0`, including for vendor errors such as `404` and `500`.
     It maps `401` to `AUTH_FAILED` and rejects protocol switches (`101`) and redirects (`301`, `302`, `303`, `307`, `308`, or `300` with a `Location` header) with `UPSTREAM_ERROR`.
     Timeouts, unreachable servers and TLS verification failures are transport errors.
@@ -173,7 +173,19 @@ Raw calls never enter the write coordinator: no grant check, preview, confirmati
   - **Out of scope in v1 (refused for reads and writes):** `hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, and `call_service` targeting `hassio.*`.
   - **Guardrail note (also documented in Artium `docs/safety.md`):** Under the passthrough policy the raw fallbacks are not a safety boundary: a full HA admin token can perform any in-scope write through them, and the only operator control is `HA_AXI_READ_ONLY=true`. The deferred-family refusal keeps v2 surfaces out of v1, and is not a security boundary either, because stored scripts and automations can still invoke services indirectly.
   - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only). Every other allowed WS command is a write and passes through unless `HA_AXI_READ_ONLY=true`.
-  - Demultiplexes by `id` and `type: "result"` (ignoring interleaved `event` frames) and applies mandatory redaction.
+  - Command types may contain letters, digits, `_`, `.`, `/` and `-`, and the optional payload must be one JSON object.
+    Deferred families match case-insensitively, and `call_service` is refused when its `domain` is `hassio` in any case.
+    All of these checks run before credentials are resolved.
+  - The client connects to `/api/websocket` on the profile origin (`wss://` for an HTTPS origin) with `User-Agent: ha-axi/<version>`.
+    It verifies certificates, connects directly without proxies, never follows redirects, disables compression and caps each message at 16 MiB (`UPSTREAM_ERROR` beyond it).
+    It sends the `auth` frame with the profile token, maps `auth_invalid` and a handshake `401` to `AUTH_FAILED` and a handshake `403` to `FORBIDDEN`, and then sends the command once with `id` `1`.
+  - Demultiplexes by `id` and `type: "result"` (ignoring interleaved `event` frames and results for other ids) and applies mandatory redaction.
+    A `success: true` result prints the redacted `result`; a `success: false` result prints the redacted vendor `error` with exit `0`, plus a hint for `unknown_command`.
+    Non-JSON messages and malformed result frames return `INVALID_RESPONSE`.
+  - `--timeout` accepts 1 to 600,000 milliseconds and defaults to 30,000.
+    If a raw write times out or its connection drops after dispatch, the error says the outcome is unknown; check Home Assistant state before sending it again.
+- **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
+  It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
 
 ## 5. Error codes, exit codes, and Artium hosted contract
 

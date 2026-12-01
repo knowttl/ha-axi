@@ -10,6 +10,7 @@ const commands = [
     effect: "read",
   })),
   { name: "api", effect: "passthrough" },
+  { name: "ws", effect: "passthrough" },
 ];
 const helpSchema = z.object({ commands: z.array(z.object({ name: z.string(), effect: z.string() })) });
 const packageVersion = z.object({ version: z.string() }).parse(JSON.parse(readFileSync("package.json", "utf8"))).version;

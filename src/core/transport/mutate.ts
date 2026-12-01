@@ -3,20 +3,35 @@ import { Agent as HttpsAgent, request as requestHttps } from "node:https";
 import { AxiError, errnoCode } from "../credentials/errors.ts";
 import type { RestRequest, RestResponse, Session } from "./rest.ts";
 
-const DEFAULT_TIMEOUT_MS = 30_000;
+export const DEFAULT_TIMEOUT_MS = 30_000;
 export const MAX_REST_RESPONSE_BYTES = 64 * 1024 * 1024;
 const CERTIFICATE_ERROR = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const HTTP_AGENT = new HttpAgent();
 const HTTPS_AGENT = new HttpsAgent();
 
-function transportError(error: unknown, origin: string, timedOut: boolean, effect: "read" | "write"): AxiError {
-  if (timedOut) {
-    return new AxiError("UPSTREAM_TIMEOUT", `${origin} did not respond in time`, effect === "write"
-      ? ["The write outcome is unknown. Check Home Assistant state before sending it again."]
-      : []);
+export const UNKNOWN_OUTCOME = "The write outcome is unknown. Check Home Assistant state before sending it again.";
+
+export function rejectedStatus(response: IncomingMessage, label: string): AxiError | undefined {
+  const status = response.statusCode ?? 0;
+  if (REDIRECT_STATUSES.has(status) || (status === 300 && response.headers.location !== undefined)) {
+    return new AxiError("UPSTREAM_ERROR", `${label} was redirected (HTTP ${String(status)}); redirects are never followed`, [
+      "Set the profile origin to the address Home Assistant serves directly",
+    ]);
   }
+  return status === 401 ? authFailed(label, "HTTP 401") : undefined;
+}
+
+export const authFailed = (label: string, reason: string): AxiError =>
+  new AxiError("AUTH_FAILED", `Home Assistant rejected the token for ${label} (${reason})`, [
+    "Create a new long-lived access token and point the profile's SecretRef at it",
+  ]);
+
+export function transportError(error: unknown, origin: string, timedOut: boolean, unknownOutcome: boolean): AxiError {
+  const help = unknownOutcome ? [UNKNOWN_OUTCOME] : [];
+  if (timedOut) return new AxiError("UPSTREAM_TIMEOUT", `${origin} did not respond in time`, help);
   const code = errnoCode(error) ?? "network error";
+  if (unknownOutcome) return new AxiError("UPSTREAM_UNREACHABLE", `Lost the connection to ${origin} (${code})`, help);
   return new AxiError("UPSTREAM_UNREACHABLE", `Cannot reach ${origin} (${code})`, [
     CERTIFICATE_ERROR.test(code)
       ? "Trust a private CA with NODE_EXTRA_CA_CERTS; certificate verification is never disabled"
@@ -39,6 +54,7 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
   const maxBytes = request.maxBytes ?? MAX_REST_RESPONSE_BYTES;
   const label = `${request.method} ${request.path}`;
   const signal = AbortSignal.timeout(request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  let dispatched = false;
   try {
     const https = url.protocol === "https:";
     const send = https ? requestHttps : requestHttp;
@@ -46,6 +62,11 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       const outgoing = send(url, { method: request.method, agent, signal, rejectUnauthorized: true }, resolve);
       outgoing.once("error", reject);
+      outgoing.once("socket", (socket) => {
+        socket.once(https ? "secureConnect" : "connect", () => {
+          dispatched = true;
+        });
+      });
       outgoing.once("upgrade", (_response, socket) => {
         socket.destroy();
         reject(new AxiError("UPSTREAM_ERROR", `${label} attempted to switch protocols (HTTP 101)`));
@@ -55,17 +76,10 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
       outgoing.end(request.body);
     });
     const status = response.statusCode ?? 0;
-    if (REDIRECT_STATUSES.has(status) || (status === 300 && response.headers.location !== undefined)) {
+    const rejected = rejectedStatus(response, label);
+    if (rejected !== undefined) {
       response.destroy();
-      throw new AxiError("UPSTREAM_ERROR", `${label} was redirected (HTTP ${String(status)}); redirects are never followed`, [
-        "Set the profile origin to the address Home Assistant serves directly",
-      ]);
-    }
-    if (status === 401) {
-      response.destroy();
-      throw new AxiError("AUTH_FAILED", `Home Assistant rejected the token for ${label} (HTTP 401)`, [
-        "Create a new long-lived access token and point the profile's SecretRef at it",
-      ]);
+      throw rejected;
     }
     const chunks: Buffer[] = [];
     let size = 0;
@@ -86,6 +100,6 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     };
   } catch (error) {
     if (error instanceof AxiError) throw error;
-    throw transportError(error, session.origin, signal.aborted, effect);
+    throw transportError(error, session.origin, signal.aborted, effect === "write" && dispatched);
   }
 }

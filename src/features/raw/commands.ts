@@ -1,18 +1,23 @@
 import { readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
+import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError, errnoCode } from "../../core/credentials/errors.ts";
 import { type Redactor, redactPayload } from "../../core/credentials/redact.ts";
 import { type Handler, parse, SELECT, secretName, selector } from "../../core/output/command.ts";
 import { connect, MAX_REST_RESPONSE_BYTES, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
-import { passthroughRest } from "../../core/writes/passthrough.ts";
-import { classifyRest } from "./classify.ts";
+import { readWs, type WsPayload } from "../../core/transport/ws.ts";
+import { passthroughRest, passthroughWs } from "../../core/writes/passthrough.ts";
+import { classifyRest, classifyWs } from "./classify.ts";
 
 const FORBIDDEN_HEADERS = new Set([
   "authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding", "connection", "upgrade", "user-agent",
 ]);
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
+const MAX_TIMEOUT_MS = 600_000;
+const payloadSchema = z.record(z.string(), z.unknown());
+const WS_OPTIONS = { ...SELECT, "payload-file": { type: "string" }, stdin: { type: "boolean" }, timeout: { type: "string" } } as const;
 const OPTIONS = {
   ...SELECT,
   query: { type: "string", multiple: true },
@@ -53,12 +58,25 @@ function integer(value: string | undefined, flag: string, max: number): number |
   return parsed;
 }
 
-function readBody(path: string): Buffer {
+function readInput(path: string, flag: string): Buffer {
   try {
     return readFileSync(path);
   } catch (error) {
-    throw new AxiError("INVALID_ARGUMENT", `--body-file ${path} cannot be read (${errnoCode(error) ?? "unknown error"})`);
+    throw new AxiError("INVALID_ARGUMENT", `${flag} ${path} cannot be read (${errnoCode(error) ?? "unknown error"})`);
   }
+}
+
+function wsPayload(source: Buffer | undefined, flag: string): WsPayload {
+  if (source === undefined) return {};
+  let json: unknown;
+  try {
+    json = JSON.parse(source.toString("utf8"));
+  } catch {
+    throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid JSON`);
+  }
+  const parsed = payloadSchema.safeParse(json);
+  if (!parsed.success) throw new AxiError("INVALID_ARGUMENT", `${flag} must contain a JSON object`);
+  return parsed.data;
 }
 
 function vendorBody(response: RestResponse, redactor: Redactor): { body: unknown; text: string } {
@@ -90,9 +108,9 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   const query = pairs(values.query, "=", "--query");
   const headers = pairs(values.header, ":", "--header");
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --body-file and --stdin");
-  const body = file !== undefined ? readBody(file) : values.stdin === true ? await stdin() : undefined;
+  const body = file !== undefined ? readInput(file, "--body-file") : values.stdin === true ? await stdin() : undefined;
   const maxBytes = integer(values["max-bytes"], "--max-bytes", MAX_REST_RESPONSE_BYTES) ?? DEFAULT_MAX_BYTES;
-  const timeoutMs = integer(values.timeout, "--timeout", 600_000);
+  const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
   const base = { query, headers, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(body === undefined ? {} : { body }) };
@@ -114,4 +132,30 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   };
 };
 
-export const handlers: Readonly<Record<string, Handler>> = { api };
+const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
+  const { values, positionals } = parse(args, WS_OPTIONS, 1);
+  const [type = ""] = positionals;
+  const file = values["payload-file"];
+  if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --payload-file and --stdin");
+  const source = file !== undefined ? readInput(file, "--payload-file") : values.stdin === true ? await stdin() : undefined;
+  const payload = wsPayload(source, file !== undefined ? "--payload-file" : "--stdin");
+  const target = classifyWs(type, payload);
+  const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
+  const selection = selectProfile(selector(values), host, files);
+  const session = connect(selection, host, files, redactor, userAgent);
+  const request = { type, payload, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+  const reply = target.kind === "read"
+    ? await readWs(session, { ...request, type: target.type })
+    : await passthroughWs(session, selection.readOnly, request);
+  if (reply.success) return { command: type, success: true, result: redactPayload(reply.result, redactor) };
+  return {
+    command: type,
+    success: false,
+    error: redactPayload(reply.error, redactor),
+    ...(reply.error.code === "unknown_command"
+      ? { help: ["Home Assistant does not recognise this command type; check the spelling and that its integration is loaded"] }
+      : {}),
+  };
+};
+
+export const handlers: Readonly<Record<string, Handler>> = { api, ws };

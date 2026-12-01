@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingHttpHeaders, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { tmpdir } from "node:os";
+import type { Duplex } from "node:stream";
 import { join } from "node:path";
+import { type WebSocket, WebSocketServer } from "ws";
 import { z } from "zod";
 
 export type Recorded = { readonly method: string; readonly url: string; readonly headers: IncomingHttpHeaders; readonly body: Buffer };
@@ -14,13 +16,31 @@ export type Reply = {
   readonly contentType?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly delayMs?: number;
+  readonly reset?: boolean;
 };
-export type FakeHa = { readonly origin: string; readonly caFile: string; readonly requests: Recorded[]; close(): Promise<void> };
-type Options = { readonly token: string; readonly routes: Readonly<Record<string, Reply>>; readonly tls?: boolean; readonly cloudflareBlocksAll?: boolean };
+export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string; readonly drop?: boolean; readonly delayMs?: number };
+export type FakeHa = {
+  readonly origin: string;
+  readonly caFile: string;
+  readonly requests: Recorded[];
+  readonly messages: unknown[];
+  close(): Promise<void>;
+};
+type Options = {
+  readonly token: string;
+  readonly routes: Readonly<Record<string, Reply>>;
+  readonly ws?: Readonly<Record<string, WsReply>>;
+  readonly tls?: boolean;
+  readonly cloudflareBlocksAll?: boolean;
+};
 
 const fixture = (name: string): unknown => z.unknown().parse(JSON.parse(readFileSync(join(import.meta.dirname, "..", "fixtures", name), "utf8")));
 const unauthorized = z.object({ status: z.literal(401), body: z.string() }).parse(fixture("synthetic-rest-401.json"));
 const cloudflare = fixture("synthetic-cloudflare-1010.json");
+const authInvalid = fixture("synthetic-ws-auth-invalid.json");
+const unknownCommand = z.record(z.string(), z.unknown()).parse(fixture("ws-unknown-command.json"));
+const clientFrame = z.object({ type: z.string(), id: z.number().optional(), access_token: z.string().optional() });
+const HA_VERSION = "2026.11.3";
 
 export const loadFixture = fixture;
 
@@ -43,9 +63,40 @@ function reply(response: ServerResponse, value: Reply): void {
   response.end(body);
 }
 
+function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]): void {
+  const send = (frame: unknown): void => {
+    client.send(JSON.stringify(frame));
+  };
+  let authenticated = false;
+  send({ type: "auth_required", ha_version: HA_VERSION });
+  client.on("message", (data: Buffer) => {
+    const message: unknown = JSON.parse(data.toString("utf8"));
+    messages.push(message);
+    const frame = clientFrame.parse(message);
+    if (!authenticated) {
+      authenticated = frame.type === "auth" && frame.access_token === options.token;
+      if (authenticated) send({ type: "auth_ok", ha_version: HA_VERSION });
+      else {
+        send(authInvalid);
+        client.close();
+      }
+      return;
+    }
+    const id = frame.id ?? 0;
+    const reply = options.ws?.[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
+    setTimeout(() => {
+      if (reply.drop === true) client.terminate();
+      else if (reply.raw !== undefined) client.send(reply.raw);
+      else for (const item of reply.frames?.(id) ?? []) send(item);
+    }, reply.delayMs ?? 0);
+  });
+}
+
 export async function startFakeHa(options: Options): Promise<FakeHa> {
   const dir = mkdtempSync(join(tmpdir(), "ha-axi-fake-"));
   const requests: Recorded[] = [];
+  const messages: unknown[] = [];
+  const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   const handle = (request: IncomingMessage, response: ServerResponse): void => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -61,13 +112,25 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
             ? (options.routes[`${recorded.method} ${pathname}`] ?? { status: 404, text: "404: Not Found" })
             : { status: 401, text: unauthorized.body };
       setTimeout(() => {
-        reply(response, route);
+        if (route.reset === true) response.socket?.destroy();
+        else reply(response, route);
       }, route.delayMs ?? 0);
     });
   };
   const tls = options.tls ?? true;
   const { key, cert, caFile } = tls ? certificates(dir) : { key: "", cert: "", caFile: "" };
   const server: Server = tls ? createHttpsServer({ key, cert }, handle) : createHttpServer(handle);
+  server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    requests.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });
+    if (options.cloudflareBlocksAll === true || !(request.headers["user-agent"] ?? "").startsWith("ha-axi/")) {
+      const body = JSON.stringify(cloudflare);
+      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`);
+      return;
+    }
+    sockets.handleUpgrade(request, socket, head, (client) => {
+      serveWebSocket(client, options, messages);
+    });
+  });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   const port = typeof address === "object" && address !== null ? address.port : 0;
@@ -75,7 +138,9 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     origin: `${tls ? "https" : "http"}://127.0.0.1:${String(port)}`,
     caFile,
     requests,
+    messages,
     close: async () => {
+      for (const client of sockets.clients) client.terminate();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => { resolve(); }));
       rmSync(dir, { recursive: true, force: true });

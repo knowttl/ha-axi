@@ -6,7 +6,7 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
-  [/((?:[?&]|\\u00(?:26|3f))(?:sig|access_token|token|api_password)=)[^&\s"'\\]+/gi, `$1${REDACTED}`],
+  [/((?:[?&]|\\u00(?:26|3f))(?:sig|key|[\w.-]*?(?:signature|token|secret|passw|credential|api_?key|access_?key)[\w.-]*)=)[^&\s"'\\]+/gi, `$1${REDACTED}`],
 ];
 
 function redactTextFields(text: string): string {

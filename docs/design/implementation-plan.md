@@ -38,6 +38,14 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   For raw responses, redaction runs before applying `--max-bytes` and before TOON encoding.
   Valid JSON is parsed before applying secret-field redaction and redacting decoded strings.
   Actual size is about 500 net hand-written source lines and 700 added TypeScript test and support lines, above the ~350 source estimate and within the ~800 source ceiling.
+- **`S1d` as built:** The transport spike found that Node 24's built-in `WebSocket` accepts a custom `User-Agent` through undici's `headers` option, but offers no message size bound, and without importing `undici` it cannot force certificate verification or bypass `NODE_USE_ENV_PROXY`.
+  `S1d` therefore adopts the approved fallback, the `ws` package (runtime dependency, with `@types/ws` for strict types and no `as` casts).
+  `src/core/transport/ws.ts` exposes only the typed read entry point for the closed read-safe allowlist; the general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
+  `S1d` also closes three `S1c` review findings at their shared layers.
+  The redactor masks signed-URL query values beyond `sig` (for example `X-Amz-Signature`).
+  REST and WebSocket writes whose connection fails after dispatch now report the unknown-outcome hint, while failures before dispatch keep the connection guidance.
+  The 1 to 600,000 millisecond `--timeout` range stays as documented and applies to `ws` as well.
+  Raw `ws` adds the recorded `fixtures/call-service-result.json` to the three planned fixtures.
 
 ## Compact unit overview
 
