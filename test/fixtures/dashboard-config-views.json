@@ -1,0 +1,15 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": {
+    "title": "ha_axi_probe",
+    "views": [
+      {
+        "title": "Probe",
+        "path": "probe",
+        "cards": []
+      }
+    ]
+  }
+}
