@@ -30,10 +30,11 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **`S1c` as built:** The foundation's boundary rule (only `src/core/writes` may import `src/core/transport/mutate*`) still holds for raw writes.
   `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
   Raw `api` writes go through `src/core/writes/passthrough.ts`, which is the only `HA_AXI_READ_ONLY` gate for raw writes and adds no grant, preview, confirmation or journal; `S1e` builds the dedicated write coordinator beside it.
-  Raw `api` sends each request once and returns the first vendor status with exit `0`, except for `401` and redirect statuses `301`, `302`, `303`, `307` and `308`.
+  Raw `api` sends each request once and returns the first vendor status with exit `0`, except for `401`, protocol switches and redirect statuses `301`, `302`, `303`, `307` and `308`.
   Timeouts, unreachable upstreams and TLS verification failures are transport errors.
   A raw write timeout reports an unknown outcome and tells the caller to check Home Assistant state before sending it again.
   Every HTTPS request verifies the server certificate.
+  REST connects directly to the profile origin and attaches the bearer after constructing the request.
   The sender requests identity encoding and derives HTTP framing from the actual body buffer.
   Raw file and stdin bodies are sent byte for byte.
   Vendor bodies are redacted before TOON encoding, because encoding escapes a JSON-escaped token a second time and would hide it from the exact-value redactor.

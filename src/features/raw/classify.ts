@@ -1,3 +1,4 @@
+import { unescape as decodePercentEscapes } from "node:querystring";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { isReadPost, type ReadPost } from "../../core/transport/rest.ts";
 
@@ -13,8 +14,8 @@ const DEFERRED_PREFIXES = [
   "/api/config/config_entries/flow",
   "/api/config/config_entries/options/flow",
   "/api/config/config_entries/subentries/flow",
+  "/api/services/hassio/",
 ];
-const DEFERRED_SERVICES = /^\/api\/services\/hassio(?:\/|$)/;
 const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?)$/;
 const UNSAFE = /[?#\\\s]|\p{Cc}/u;
 
@@ -22,14 +23,14 @@ const invalid = (problem: string, help: readonly string[] = []): AxiError =>
   new AxiError("INVALID_ARGUMENT", `Path ${problem}`, help);
 
 function decodeFully(path: string): string {
-  let decoded = path;
-  for (let round = 0; round < 4; round++) {
-    let next;
-    try {
-      next = decodeURIComponent(decoded);
-    } catch {
-      throw invalid("has invalid percent-encoding");
-    }
+  let decoded;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    throw invalid("has invalid percent-encoding");
+  }
+  for (let round = 1; round < 4; round++) {
+    const next = decodePercentEscapes(decoded);
     if (next === decoded) return next.replace(/\/{2,}/g, "/");
     decoded = next;
   }
@@ -50,7 +51,7 @@ export function classifyRest(method: string, raw: string): RestTarget {
   }
   if (!path.startsWith("/api/") || !decoded.startsWith("/api/")) throw invalid("is not under /api/");
   const lower = decoded.toLowerCase();
-  if (DEFERRED_PREFIXES.some((prefix) => lower.startsWith(prefix)) || DEFERRED_SERVICES.test(lower)) {
+  if (DEFERRED_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
     throw invalid("is in a family deferred to v2 (Supervisor, backups, HACS or integration config flows) and is refused for every method");
   }
   if (method === "GET" && READ_GETS.test(path)) return { kind: "read-get", path };

@@ -143,10 +143,13 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/../auth/token"], "dot segment"],
     [["GET", "/api/%2e%2e/auth/token"], "dot segment"],
     [["GET", "/api/%252e%252e/auth/token"], "dot segment"],
+    [["GET", "/api/percent%25/%252e%252e"], "dot segment"],
+    [["GET", "/api/percent%"], "has invalid percent-encoding"],
     [["GET", "/api/states?access_token=x"], "contains ?"],
     [["GET", "/api"], "is not under /api/"],
     [["GET", "/auth/token"], "is not under /api/"],
     [["BAD METHOD", "/api/states"], "Method must be a valid HTTP token"],
+    [["connect", "/api/states"], "CONNECT is unavailable"],
     [["GET", "/api/hassio/supervisor/info"], "deferred to v2"],
     [["POST", "/api/hassio_ingress/abc/start"], "deferred to v2"],
     [["GET", "/api/backup"], "deferred to v2"],
@@ -156,6 +159,8 @@ describe("AC-024 raw api request validation", () => {
     [["POST", "/api/config/config_entries/options/flow/abc"], "deferred to v2"],
     [["POST", "/api/config/config_entries/subentries/flow"], "deferred to v2"],
     [["POST", "/api/services/hassio/addon_start"], "deferred to v2"],
+    [["GET", "/api/services/hassio/"], "deferred to v2"],
+    [["POST", "/api/services/hass%2569o/percent%25"], "deferred to v2"],
     [["GET", "/api/HASSIO/info"], "deferred to v2"],
     [["GET", "/api//hassio/info"], "deferred to v2"],
     [["GET", "/api/hass%69o/info"], "deferred to v2"],
@@ -166,6 +171,8 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/states", "--header", "Accept-Encoding: gzip"], "--header Accept-Encoding is refused"],
     [["POST", "/api/template", "--header", "Content-Length: 4"], "--header Content-Length is refused"],
     [["POST", "/api/events/ha_axi_probe", "--header", "Transfer-Encoding: chunked"], "--header Transfer-Encoding is refused"],
+    [["GET", "/api/states", "--header", "Connection: upgrade"], "--header Connection is refused"],
+    [["GET", "/api/states", "--header", "Upgrade: websocket"], "--header Upgrade is refused"],
     [["GET", "/api/states", "--header", "X-Probe: bad\n"], "--header values may only contain printable ASCII and tabs"],
     [["GET", "/api/states", "--query", "access_token=x"], "--query access_token is refused"],
     [["GET", "/api/states", "--query", "sig=x"], "--query sig is refused"],
@@ -202,6 +209,37 @@ describe("AC-024 raw api request validation", () => {
     expect(ha.requests).toHaveLength(1);
   });
 
+  it("keeps the bearer out of HTTPS connection diagnostics", async () => {
+    const ha = await serve({ "GET /api/states": { json: [] } });
+    const result = await runCli(["api", "GET", "/api/states"], env(ha, { NODE_DEBUG: "https" }));
+    expect(result.code).toBe(0);
+    expect(result.stderr).toMatch(/HTTPS.*createConnection/);
+    expect(result.stderr).not.toContain(CANARY);
+    expect(result.stderr).not.toMatch(/authorization|bearer/i);
+    expect(ha.requests.map(({ headers }) => headers.authorization)).toEqual([`Bearer ${CANARY}`]);
+  });
+
+  it("connects directly even when Node enables a LAN HTTP proxy", async () => {
+    const ha = await startFakeHa({ token: CANARY, routes: { "GET /api/states": { json: [] } }, tls: false });
+    fake = ha;
+    const proxy = await startFakeHa({ token: "proxy-unused", routes: {}, tls: false });
+    try {
+      const result = await runCli(["api", "GET", "/api/states"], env(ha, {
+        HA_AXI_ALLOW_INSECURE_HTTP: "true",
+        NODE_USE_ENV_PROXY: "1",
+        HTTP_PROXY: proxy.origin,
+        http_proxy: proxy.origin,
+        NO_PROXY: "",
+        no_proxy: "",
+      }));
+      expect(result.code).toBe(0);
+      expect(ha.requests.map(({ method, url }) => [method, url])).toEqual([["GET", "/api/states"]]);
+      expect(proxy.requests).toEqual([]);
+    } finally {
+      await proxy.close();
+    }
+  });
+
   it("reaches credential resolution for a valid request with the same incomplete profile", async () => {
     const ha = await serve({});
     const result = await runCli(["api", "GET", "/api/states"], isolatedEnv(home, { HA_AXI_ORIGIN: ha.origin }));
@@ -217,6 +255,15 @@ describe("AC-024 raw api request validation", () => {
     expect(ha.requests).toHaveLength(1);
   });
 
+  it("returns a structured error when the upstream attempts to switch protocols", async () => {
+    const ha = await serve({ "GET /api/states": { status: 101, headers: { connection: "upgrade", upgrade: "websocket" } } });
+    const result = await runCli(["api", "GET", "/api/states"], env(ha));
+    expect(result.code).toBe(6);
+    expect(result.stdout).toContain("code: UPSTREAM_ERROR");
+    expect(result.stdout).toContain("HTTP 101");
+    expect(ha.requests).toHaveLength(1);
+  });
+
   it("maps a slow upstream to UPSTREAM_TIMEOUT", async () => {
     const ha = await serve({ "GET /api/states": { json: [], delayMs: 3000 } });
     const result = await runCli(["api", "GET", "/api/states", "--timeout", "200"], env(ha));
@@ -226,6 +273,14 @@ describe("AC-024 raw api request validation", () => {
 });
 
 describe("AC-024 raw api write passthrough", () => {
+  it.each(["/api/services/hassio", "/api/percent%25"])("passes through the exact route %s", async (path) => {
+    const ha = await serve({});
+    const result = await runCli(["api", "GET", path], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({ request: `GET ${path}`, status: 404, body: "404: Not Found" });
+    expect(ha.requests.map((request) => request.url)).toEqual([path]);
+  });
+
   it("dispatches HEAD once and classifies it as a write", async () => {
     const ha = await serve({ "HEAD /api/": { status: 204 } });
     const args = ["api", "head", "/api/"];
@@ -291,6 +346,7 @@ describe("AC-024 raw api write passthrough", () => {
     ["true", ["POST", "/api/events/ha_axi_probe"]],
     ["1", ["DELETE", "/api/config/automation/config/ha_axi_probe"]],
     ["true", ["GET", "/api/error_log"]],
+    ["true", ["GET", "/api/services/hassio"]],
     ["true", ["GET", "/api/%63onfig"]],
     ["true", ["POST", "/api/%74emplate"]],
   ])("refuses a raw write with WRITE_DISABLED when HA_AXI_READ_ONLY=%s and sends nothing", async (readOnly, args) => {

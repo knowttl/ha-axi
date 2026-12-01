@@ -7,7 +7,9 @@ import { connect, type Pairs, readRest, type RestResponse } from "../../core/tra
 import { passthroughRest } from "../../core/writes/passthrough.ts";
 import { classifyRest } from "./classify.ts";
 
-const FORBIDDEN_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding"]);
+const FORBIDDEN_HEADERS = new Set([
+  "authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding", "connection", "upgrade",
+]);
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const OPTIONS = {
@@ -76,6 +78,7 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   const [verb = "", raw = ""] = positionals;
   if (!HTTP_TOKEN.test(verb)) throw new AxiError("INVALID_ARGUMENT", "Method must be a valid HTTP token");
   const method = verb.toUpperCase();
+  if (method === "CONNECT") throw new AxiError("INVALID_ARGUMENT", "CONNECT is unavailable for raw REST requests");
   const target = classifyRest(method, raw);
   const query = pairs(values.query, "=", "--query");
   const headers = pairs(values.header, ":", "--header");

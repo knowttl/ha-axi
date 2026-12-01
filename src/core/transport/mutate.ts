@@ -1,5 +1,5 @@
-import { request as requestHttp, type IncomingMessage } from "node:http";
-import { request as requestHttps } from "node:https";
+import { Agent as HttpAgent, request as requestHttp, type IncomingMessage } from "node:http";
+import { Agent as HttpsAgent, request as requestHttps } from "node:https";
 import { AxiError, errnoCode } from "../credentials/errors.ts";
 import type { RestRequest, RestResponse, Session } from "./rest.ts";
 
@@ -7,6 +7,8 @@ const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 const CERTIFICATE_ERROR = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const HTTP_AGENT = new HttpAgent();
+const HTTPS_AGENT = new HttpsAgent();
 
 function transportError(error: unknown, origin: string, timedOut: boolean, effect: "read" | "write"): AxiError {
   if (timedOut) {
@@ -33,16 +35,23 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     headers.set("content-length", String(request.body.byteLength));
   }
   headers.set("accept-encoding", "identity");
-  headers.set("authorization", `Bearer ${session.token}`);
   headers.set("user-agent", session.userAgent);
   const maxBytes = request.maxBytes ?? DEFAULT_MAX_BYTES;
   const label = `${request.method} ${request.path}`;
   const signal = AbortSignal.timeout(request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
-    const send = url.protocol === "https:" ? requestHttps : requestHttp;
+    const https = url.protocol === "https:";
+    const send = https ? requestHttps : requestHttp;
+    const agent = https ? HTTPS_AGENT : HTTP_AGENT;
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      const outgoing = send(url, { method: request.method, headers: Object.fromEntries(headers), signal, rejectUnauthorized: true }, resolve);
+      const outgoing = send(url, { method: request.method, agent, signal, rejectUnauthorized: true }, resolve);
       outgoing.once("error", reject);
+      outgoing.once("upgrade", (_response, socket) => {
+        socket.destroy();
+        reject(new AxiError("UPSTREAM_ERROR", `${label} attempted to switch protocols (HTTP 101)`));
+      });
+      headers.forEach((value, name) => outgoing.setHeader(name, value));
+      outgoing.setHeader("authorization", `Bearer ${session.token}`);
       outgoing.end(request.body);
     });
     const status = response.statusCode ?? 0;
