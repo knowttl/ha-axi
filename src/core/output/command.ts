@@ -70,7 +70,7 @@ const SHELL_SAFE = /^[\w@%+=:,./-]+$/;
 const shellQuote = (value: string): string => (SHELL_SAFE.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
 
 export const selectorFlags = (values: { readonly config?: string | undefined; readonly profile?: string | undefined }): string =>
-  `${values.profile === undefined ? "" : ` --profile ${shellQuote(values.profile)}`}${values.config === undefined ? "" : ` --config ${shellQuote(values.config)}`}`;
+  `${values.profile === undefined ? "" : ` --profile=${shellQuote(values.profile)}`}${values.config === undefined ? "" : ` --config=${shellQuote(values.config)}`}`;
 
 export const isEntityId = (value: string): boolean => ENTITY_ID.test(value);
 
@@ -100,6 +100,16 @@ export function readInput(path: string, flag: string): Buffer {
   }
 }
 
+function decimalValue(source: string): string {
+  const [coefficient = "", exponent = "0"] = source.toLowerCase().split("e");
+  const [integer = "", fraction = ""] = coefficient.replace(/^-/, "").split(".");
+  const digits = (integer + fraction).replace(/^0+/, "");
+  if (digits === "") return "0";
+  const significant = digits.replace(/0+$/, "");
+  const scale = BigInt(exponent) + BigInt(digits.length - significant.length - fraction.length);
+  return `${coefficient.startsWith("-") ? "-" : ""}${significant}e${String(scale)}`;
+}
+
 export async function payload(
   values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined },
   stdin: () => Promise<Buffer>,
@@ -113,9 +123,13 @@ export async function payload(
   if (!isUtf8(source)) throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid UTF-8`);
   let json: unknown;
   try {
-    json = JSON.parse(source.toString("utf8"), mode === "raw" ? undefined : (_key, value: unknown): unknown => {
-      if (typeof value === "number" && !Number.isFinite(value)) {
+    json = JSON.parse(source.toString("utf8"), mode === "raw" ? undefined : (_key: string, value: unknown, context?: { source?: string }): unknown => {
+      if (typeof value !== "number") return value;
+      if (!Number.isFinite(value)) {
         throw new AxiError("INVALID_ARGUMENT", `${flag} must contain only finite numbers`);
+      }
+      if (context?.source !== undefined && decimalValue(context.source) !== decimalValue(JSON.stringify(value))) {
+        throw new AxiError("INVALID_ARGUMENT", `${flag} contains a number that cannot be sent without rounding`);
       }
       return value === 0 ? 0 : value;
     });

@@ -72,7 +72,30 @@ describe("AC-007 and AC-008 states", () => {
       help: ["Run `ha-axi states get <entity_id>` for one entity's attributes"],
     });
     const empty = await runCli(["states", "list", "--domain", "climate"], env(ha));
-    expect(decode(empty.stdout)).toMatchObject({ count: 0, states: "0 results: no entities in domain climate" });
+    expect(decode(empty.stdout)).toEqual({
+      count: 0,
+      states: "0 results: no entities in domain climate",
+      help: ["Run `ha-axi states list` without --domain to see every domain"],
+    });
+  });
+
+  it("reports an empty unfiltered state list without a filter hint", async () => {
+    const ha = await serve({ "GET /api/states": { json: [] } });
+    const run = await runCli(["states", "list"], env(ha));
+    expect([run.code, decode(run.stdout)]).toEqual([0, { count: 0, states: "0 results: no entities" }]);
+  });
+
+  it("redacts JSON-text credentials from state rows and attributes", async () => {
+    const text = '{"access_token":"integration-credential"}';
+    const state = { ...SUN, state: text, attributes: { friendly_name: text } };
+    const ha = await serve({ "GET /api/states": { json: [state] }, "GET /api/states/sun.sun": { json: state } });
+    const redacted = '{"access_token":"[REDACTED]"}';
+    const row = { entity_id: "sun.sun", state: redacted, friendly_name: redacted, last_changed: SUN["last_changed"] };
+    const list = await runCli(["states", "list"], env(ha));
+    const get = await runCli(["states", "get", "sun.sun"], env(ha));
+    expect([list.code, get.code]).toEqual([0, 0]);
+    expect(decode(list.stdout)).toMatchObject({ states: [row] });
+    expect(decode(get.stdout)).toEqual({ ...row, attributes: { friendly_name: redacted } });
   });
 
   it("gets one entity with its attributes", async () => {
@@ -247,7 +270,7 @@ describe("AC-010 actions call", () => {
     });
   });
 
-  it("leaves explicitly excluded entities out of the target, baseline and readback", async () => {
+  it.each(["target", "data"] as const)("applies %s exclusions to the target, baseline and readback", async (source) => {
     const other = "input_boolean.other";
     const routes: Record<string, Reply> = {
       [`GET /api/states/${FLAG}`]: { json: flagState("off") },
@@ -261,7 +284,10 @@ describe("AC-010 actions call", () => {
         },
       },
     });
-    const input = JSON.stringify({ target: { entity_id: [FLAG, other], exclude: { entity_id: other } } });
+    const exclude = { entity_id: other };
+    const target = { entity_id: [FLAG, other], ...(source === "target" ? { exclude } : {}) };
+    const data = source === "data" ? { exclude } : { exclude: { area_id: "garden" } };
+    const input = JSON.stringify({ target, data });
     const { run, output } = await previewThenExecute(toggle, ha, input);
     expect(run.code).toBe(0);
     expect(output).toMatchObject({
@@ -270,6 +296,20 @@ describe("AC-010 actions call", () => {
       details: { states: [{ entity_id: FLAG, before: "off", after: "off" }] },
     });
     expect(ha.requests.filter((request) => request.url === `/api/states/${other}`)).toEqual([]);
+  });
+
+  it("skips baseline and readback for an indirect exclusion", async () => {
+    const ha = await serve({}, { call_service: result(CALL_RESULT["result"]) });
+    const input = JSON.stringify({ target: { entity_id: FLAG, exclude: { area_id: ["garden"] } } });
+    const { run, output } = await previewThenExecute(toggle, ha, input);
+    expect(run.code).toBe(0);
+    expect(output).toMatchObject({
+      outcome: "executed_unverified",
+      target: `input_boolean.toggle on ${FLAG}`,
+      details: { readback: "indirect exclusion could not be resolved" },
+    });
+    expect(ha.requests.map(({ url }) => url)).toEqual(["/api/websocket"]);
+    expect(journal()).toEqual(["intent", "executed_unverified"]);
   });
 
   it("returns response data for a non-entity target with --return-response and skips entity readback", async () => {
@@ -453,6 +493,15 @@ it.each([
   expect([ha.requests, journal()]).toEqual([[], []]);
 });
 
+it("refuses event data that loses integer precision before preview", async () => {
+  const ha = await serve({});
+  const run = await runCli(["events", "fire", "garden_watered", "--stdin"], env(ha), '{"timestamp":1796077200000000001}');
+  expect([run.code, errorOutput.parse(decode(run.stdout)).error]).toEqual([
+    2, { code: "INVALID_ARGUMENT", message: "--stdin contains a number that cannot be sent without rounding" },
+  ]);
+  expect([ha.requests, journal()]).toEqual([[], []]);
+});
+
 describe("AC-027 bare home summary", () => {
   it("summarizes the version, entity domains, active repairs and recent warnings with next steps", async () => {
     const [warning = {}] = SYSTEM_LOG;
@@ -477,9 +526,9 @@ describe("AC-027 bare home summary", () => {
         { level: "WARNING", source: "components/example/sensor.py:42", lastOccurred: "2026-11-30T21:20:00.123Z", message: "Example warning message from integration" },
       ],
       help: [
-        "Run `ha-axi states list --domain <domain> --profile home` to list a domain's entities",
-        "Run `ha-axi repairs list --profile home` to see the active repair issues",
-        "Run `ha-axi logs list --level warning --profile home` for every warning and error",
+        "Run `ha-axi states list --domain <domain> --profile=home` to list a domain's entities",
+        "Run `ha-axi repairs list --profile=home` to see the active repair issues",
+        "Run `ha-axi logs list --level warning --profile=home` for every warning and error",
         "Run `ha-axi --help` to list every command",
       ],
     });
