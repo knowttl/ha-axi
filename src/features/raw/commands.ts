@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError, errnoCode } from "../../core/credentials/errors.ts";
-import { type Redactor, redactPayload } from "../../core/credentials/redact.ts";
+import { type Redactor, redactJsonPrefix, redactPayload } from "../../core/credentials/redact.ts";
 import { type Handler, parse, secretName, selector } from "../../core/output/command.ts";
 import { connect, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
 import { passthroughRest } from "../../core/writes/passthrough.ts";
@@ -27,13 +27,20 @@ function pairs(items: readonly string[] | undefined, separator: string, flag: st
     const index = item.indexOf(separator);
     const key = item.slice(0, index).trim();
     if (index < 1 || key === "") throw new AxiError("INVALID_ARGUMENT", `${flag} expects <name>${separator}<value>`);
-    if (secretName(key) && flag === "--query") {
-      throw new AxiError("INVALID_ARGUMENT", `--query ${key} is refused: credentials are never accepted in the query string`);
+    const value = item.slice(index + 1);
+    if (flag === "--query") {
+      if (secretName(key) || /^(?:sig|signature)$/i.test(key)) {
+        throw new AxiError("INVALID_ARGUMENT", `--query ${key} is refused: credentials are never accepted in the query string`);
+      }
+      return [key, value];
     }
-    if (flag === "--header" && (!HEADER_NAME.test(key) || FORBIDDEN_HEADERS.has(key.toLowerCase()))) {
+    if (!HEADER_NAME.test(key) || FORBIDDEN_HEADERS.has(key.toLowerCase())) {
       throw new AxiError("INVALID_ARGUMENT", `--header ${key} is refused: ha-axi owns the Authorization, Proxy-Authorization, Cookie and Host headers`);
     }
-    return [key, item.slice(index + 1).trim()];
+    if (/[^\t -~]/.test(value)) {
+      throw new AxiError("INVALID_ARGUMENT", "--header values may only contain printable ASCII and tabs");
+    }
+    return [key, value.trim()];
   });
 }
 
@@ -44,9 +51,9 @@ function integer(value: string | undefined, flag: string, max: number): number |
   return parsed;
 }
 
-function readBody(path: string): string {
+function readBody(path: string): Buffer {
   try {
-    return readFileSync(path, "utf8");
+    return readFileSync(path);
   } catch (error) {
     throw new AxiError("INVALID_ARGUMENT", `--body-file ${path} cannot be read (${errnoCode(error) ?? "unknown error"})`);
   }
@@ -54,13 +61,15 @@ function readBody(path: string): string {
 
 function vendorBody(response: RestResponse, redactor: Redactor): unknown {
   const text = redactor.text(response.text);
-  if (response.truncated || !/json/i.test(response.contentType)) return text;
+  const mediaType = response.contentType.split(";", 1)[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json" && !mediaType?.endsWith("+json")) return text;
+  let json: unknown;
   try {
-    const json: unknown = JSON.parse(text);
-    return redactPayload(json);
+    json = response.truncated ? undefined : JSON.parse(text);
   } catch {
-    return text;
+    json = undefined;
   }
+  return json === undefined ? redactor.text(redactJsonPrefix(response.text)) : redactPayload(json);
 }
 
 const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
@@ -91,7 +100,7 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
     status: response.status,
     body: vendorBody(response, redactor),
     ...(response.truncated
-      ? { truncated: true, help: [`The body was cut at ${String(maxBytes)} bytes; rerun with --max-bytes <n> to see more`] }
+      ? { truncated: true, help: [`The body was cut at ${String(maxBytes)} bytes (set by --max-bytes)`] }
       : {}),
   };
 };

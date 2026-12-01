@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync } from "node:fs";
-import { text } from "node:stream/consumers";
+import { buffer } from "node:stream/consumers";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import { AxiError } from "./core/credentials/errors.ts";
@@ -51,7 +51,7 @@ async function main(args: readonly string[]): Promise<number> {
       if (flag !== undefined) throw refusedFlag(flag);
       throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
     }
-    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: () => text(process.stdin) };
+    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: () => buffer(process.stdin) };
     process.stdout.write(render(await handler(args.slice(name.split(" ").length), context), redactor));
     return 0;
   } catch (error) {

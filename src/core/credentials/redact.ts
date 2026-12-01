@@ -35,3 +35,18 @@ export function redactPayload(value: unknown): unknown {
     Object.entries(value).map(([key, item]) => [key, SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item)]),
   );
 }
+
+export function redactJsonPrefix(text: string): string {
+  for (const token of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/gsu)) {
+    const [field, literal = "", colon] = token;
+    if (colon === undefined) continue;
+    let key: unknown;
+    try {
+      key = JSON.parse(literal);
+    } catch {
+      return text.slice(0, token.index) + REDACTED;
+    }
+    if (typeof key === "string" && SECRET_KEY.test(key)) return text.slice(0, token.index) + field + JSON.stringify(REDACTED);
+  }
+  return text;
+}

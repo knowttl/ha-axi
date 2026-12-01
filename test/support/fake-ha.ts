@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-export type Recorded = { readonly method: string; readonly url: string; readonly headers: IncomingHttpHeaders; readonly body: string };
+export type Recorded = { readonly method: string; readonly url: string; readonly headers: IncomingHttpHeaders; readonly body: Buffer };
 export type Reply = {
   readonly status?: number;
   readonly json?: unknown;
@@ -50,7 +50,7 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
-      const recorded = { method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.concat(chunks).toString("utf8") };
+      const recorded = { method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.concat(chunks) };
       requests.push(recorded);
       const agent = request.headers["user-agent"] ?? "";
       const pathname = new URL(recorded.url, "http://fake").pathname;

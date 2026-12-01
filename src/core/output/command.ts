@@ -11,7 +11,7 @@ export type Context = {
   readonly files: PrivateFiles;
   readonly redactor: Redactor;
   readonly userAgent: string;
-  readonly stdin: () => Promise<string>;
+  readonly stdin: () => Promise<Buffer>;
 };
 export type Handler = (args: readonly string[], context: Context) => Output | Promise<Output>;
 

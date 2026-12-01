@@ -8,5 +8,5 @@ export async function passthroughRest(session: Session, readOnly: boolean, reque
       "Raw reads on the read-safe allowlist still work while HA_AXI_READ_ONLY is true",
     ]);
   }
-  return await mutateRest(session, request);
+  return await mutateRest(session, request, "write");
 }

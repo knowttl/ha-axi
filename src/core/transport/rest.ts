@@ -18,17 +18,20 @@ type Base = {
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
 };
-export type RestRequest = Base & { readonly method: string; readonly body?: string };
-export type ReadRequest = (Base & { readonly method: "GET" }) | (Base & { readonly method: "POST"; readonly path: ReadPost; readonly body?: string });
+export type RestRequest = Base & { readonly method: string; readonly body?: Buffer };
+export type ReadRequest = (Base & { readonly method: "GET" }) | (Base & { readonly method: "POST"; readonly path: ReadPost; readonly body?: Buffer });
 export type RestResponse = { readonly status: number; readonly contentType: string; readonly text: string; readonly truncated: boolean };
 
 export const isReadPost = (path: string): path is ReadPost => READ_POSTS.some((read) => read === path);
 
 export function connect(selection: Selection, host: Host, files: PrivateFiles, redactor: Redactor, userAgent: string): Session {
+  if (host.env.NODE_TLS_REJECT_UNAUTHORIZED === "0" && new URL(selection.origin).protocol === "https:") {
+    throw new AxiError("CONFIG_INSECURE", "HTTPS requires certificate verification", ["Unset NODE_TLS_REJECT_UNAUTHORIZED"]);
+  }
   return { origin: selection.origin, token: resolveToken(selection.token, host, files, redactor, true), userAgent };
 }
 
-export const readRest = (session: Session, request: ReadRequest): Promise<RestResponse> => mutateRest(session, request);
+export const readRest = (session: Session, request: ReadRequest): Promise<RestResponse> => mutateRest(session, request, "read");
 
 function statusError(response: RestResponse, label: string): AxiError {
   const status = `${label} returned HTTP ${String(response.status)}`;

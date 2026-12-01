@@ -21,6 +21,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi status [--profile <name>] [--config <path>]`: show the version, state, location, time zone, config source and component count.
 - `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and vendor body (cut at 512 KiB by default, with a truncation notice).
+  Request bodies from a file or stdin are sent byte for byte.
 
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
@@ -37,6 +38,7 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - The profile is chosen by `--profile`, then `HA_AXI_PROFILE`, then a complete environment profile (`HA_AXI_ORIGIN` plus `HA_AXI_TOKEN`), then `defaultProfile`, then the only profile.
 - The token is a Home Assistant long-lived access token referenced by a SecretRef (`{"env": "NAME"}` or `{"file": "/absolute/path"}`, default `{"env": "HA_AXI_TOKEN"}`); secrets are never accepted as flags or inline values.
 - Use a bare `https://` origin without a trailing slash, path, credentials, query or fragment.
+  HTTPS requires certificate verification and refuses `NODE_TLS_REJECT_UNAUTHORIZED=0`.
   `allowInsecureHttp: true` (or `HA_AXI_ALLOW_INSECURE_HTTP=true` for the environment profile) permits `http://` only for loopback, RFC 1918, link-local, IPv6 ULA, `.local` or single-label LAN hosts.
   `profile set` and `auth status` warn when the option is enabled for the profile.
 
@@ -45,6 +47,9 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - Dedicated write commands preview by default and execute only with `--execute --confirm <digest>` and an exact write grant.
 - The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` (or `1`) refuses them, with `WRITE_DISABLED` and nothing sent.
 - Raw `api` reads on the read-safe allowlist always work: `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/<id>`, `/api/services`, `/api/history/period/<time>`, `/api/logbook/<time>`, `/api/calendars` and `/api/calendars/<id>`, and `POST` on `/api/config/core/check_config` and `/api/template`.
+  The allowlist matches the path sent to Home Assistant without percent-decoding it.
 - Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), the `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers, and credential-like query keys before reading any credentials.
-  It never follows redirects and always sends `User-Agent: ha-axi/<version>`.
+  Query values are sent verbatim, and header values accept printable ASCII and tabs.
+  It sends each request once, refuses redirects, and always sends `User-Agent: ha-axi/<version>`.
+  If a raw write times out, check Home Assistant state before sending it again.
 - Supervisor, backups, HACS, integration config flows and YAML file edits are out of scope in v1.

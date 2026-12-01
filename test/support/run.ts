@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 export type Run = { code: number | null; stdout: string; stderr: string };
 
-export function runNode(args: readonly string[], env?: NodeJS.ProcessEnv, input?: string): Promise<Run> {
+export function runNode(args: readonly string[], env?: NodeJS.ProcessEnv, input?: string | Buffer): Promise<Run> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [...args], { stdio: "pipe", ...(env === undefined ? {} : { env }) });
     let stdout = "";
@@ -18,10 +18,10 @@ export function runNode(args: readonly string[], env?: NodeJS.ProcessEnv, input?
   });
 }
 
-export const runCli = (args: readonly string[], env?: NodeJS.ProcessEnv, input?: string): Promise<Run> =>
+export const runCli = (args: readonly string[], env?: NodeJS.ProcessEnv, input?: string | Buffer): Promise<Run> =>
   runNode(["src/cli.ts", ...args], env, input);
 
 export function isolatedEnv(home: string, extra: Readonly<Record<string, string>> = {}): NodeJS.ProcessEnv {
-  const inherited = Object.entries(process.env).filter(([key]) => !/^(?:HA_AXI_|XDG_|APPDATA$|LOCALAPPDATA$|USERPROFILE$|HOME$|NODE_EXTRA_CA_CERTS$)/i.test(key));
+  const inherited = Object.entries(process.env).filter(([key]) => !/^(?:HA_AXI_|XDG_|APPDATA$|LOCALAPPDATA$|USERPROFILE$|HOME$|NODE_EXTRA_CA_CERTS$|NODE_TLS_REJECT_UNAUTHORIZED$)/i.test(key));
   return { ...Object.fromEntries(inherited), HOME: home, USERPROFILE: home, APPDATA: join(home, "Roaming"), LOCALAPPDATA: join(home, "Local"), ...extra };
 }
