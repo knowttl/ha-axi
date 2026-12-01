@@ -77,6 +77,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **`S3` as built:** `events fire` lives in `src/features/actions/` because the foundation names no events feature.
   The bare `ha-axi` home summary lives in `src/features/core/home.ts`.
   It reads `GET /api/config`, `GET /api/states`, `repairs/list_issues` and `system_log/list` in parallel.
+  Sharing the home summary's log and repair schemas with the diagnostics feature is left for a follow-up.
   See the [command reference](../../skills/ha-axi/SKILL.md#commands) for S3 payloads, previews and readback rules.
   The before-state in the digest uses `{entity_id, state, attributes}` per entity (`null` when `states set` creates an entity), so timestamp-only updates between preview and execute leave the digest valid.
   `actions call` waits 250 milliseconds between polls for each entity, bounded by the readback deadline.
@@ -86,12 +87,13 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Dedicated write payloads and observed state attributes normalize negative zero to zero before state attribute comparison.
   State readback and confirmation digests use numbers after JavaScript parses the JSON response, so distinct integers outside the safe integer range can compare equal after rounding.
   Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
-  The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, the WebSocket rejection and `writes.log` redaction tests drive `actions call`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
+  The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
+  The `writes.log` redaction tests drive `actions call` for a WebSocket rejection and `events fire` for a caller-supplied target.
   The `TYPE-003` runtime proof uses `states get` with malformed or unexpected state responses and expects `INVALID_RESPONSE`.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   A `call_service` refusal reported as `unauthorized`, or as `home_assistant_error` with the message `Unauthorized` when the token's user may not control the entity, returns `FORBIDDEN` through the same WebSocket error classifier that reads use.
   A WebSocket `not_found` reply returns `NOT_FOUND` through that classifier, and the write journal preserves it for replay.
-  Actual size is 546 net hand-written source lines against the ~450 estimate, plus 672 net TypeScript test and support lines.
+  Actual size is 546 net hand-written source lines against the ~450 estimate, plus 703 net TypeScript test and support lines.
 
 ## Compact unit overview
 

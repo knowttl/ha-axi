@@ -346,6 +346,37 @@ describe("AC-026 crash recovery and outcomes", () => {
 });
 
 describe("CRED-007 writes.log redaction", () => {
+  it("preserves the outbound event name and masks the journaled target", async () => {
+    const home = mkdtempSync(join(tmpdir(), "ha-axi-journal-"));
+    const event = `journal.${CANARY}`;
+    const target = "journal.[REDACTED]";
+    const path = "/api/events/journal.canary%22write%2Ftok%2B5";
+    const ha = await startFakeHa({ token: CANARY, routes: { [`POST ${path}`]: { json: { message: `Event ${event} fired.` } } } });
+    try {
+      writeProfile(home, ha.origin, { allowWrites: true, operations: ["events.fire"] });
+      const env = probeEnv(home, ha);
+      const args = ["events", "fire", event];
+      const first = await runCli(args, env);
+      expect(first.code, first.stdout).toBe(0);
+      const proposed = output.parse(decode(first.stdout));
+      expect(proposed["target"]).toBe(target);
+      const { confirm } = preview.parse(proposed);
+      const run = await runCli([...args, "--execute", "--confirm", confirm], env);
+      expect(run.code, run.stdout).toBe(0);
+      const executed = output.parse(decode(run.stdout));
+      expect(executed).toMatchObject({ outcome: "executed_unverified", target });
+      expect(ha.requests.map(({ method, url }) => [method, url])).toEqual([["POST", path]]);
+      const [intent] = journal(home);
+      expect(intent).toMatchObject({ kind: "intent", entryId: executed["entryId"], grantId: "events.fire", target });
+      const status = await runCli(["writes", "status", intent?.entryId ?? ""], isolatedEnv(home));
+      expect(status.code, status.stdout).toBe(0);
+      expect(decode(status.stdout)).toMatchObject({ state: "executed_unverified", target });
+    } finally {
+      await ha.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("keeps every secret form in a rejected write out of writes.log, the output and writes status", async () => {
     const home = mkdtempSync(join(tmpdir(), "ha-axi-journal-"));
     const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ3cml0ZSJ9.c2lnbmF0dXJlLXdyaXRl";
