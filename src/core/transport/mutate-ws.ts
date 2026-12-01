@@ -1,4 +1,5 @@
 import type { IncomingMessage } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import { AxiError, errnoCode } from "../credentials/errors.ts";
@@ -6,38 +7,40 @@ import { authFailed, DEFAULT_TIMEOUT_MS, rejectedStatus, transportError, UNKNOWN
 import { type Session, statusError } from "./rest.ts";
 import type { WsRequest, WsResult } from "./ws.ts";
 
-export const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
+const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
 const COMMAND_ID = 1;
 const MAX_HANDSHAKE_BODY_BYTES = 64 * 1024;
 
 const frameSchema = z.object({ type: z.string(), id: z.unknown().optional() });
 const resultSchema = z.discriminatedUnion("success", [
-  z.object({ success: z.literal(true), result: z.unknown().optional() }),
-  z.object({ success: z.literal(false), error: z.looseObject({ code: z.string(), message: z.string() }) }),
+  z.object({ id: z.number().int(), success: z.literal(true), result: z.unknown().nonoptional() }),
+  z.object({ id: z.number().int(), success: z.literal(false), error: z.looseObject({ code: z.string(), message: z.string() }) }),
 ]);
 
-async function handshakeError(response: IncomingMessage, label: string): Promise<AxiError> {
-  const rejected = rejectedStatus(response, label);
-  if (rejected !== undefined) return rejected;
+async function handshakeBody(response: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   try {
     const body: AsyncIterable<Buffer> = response;
     for await (const chunk of body) {
-      chunks.push(chunk);
+      chunks.push(chunk.subarray(0, MAX_HANDSHAKE_BODY_BYTES - size));
       size += chunk.byteLength;
       if (size >= MAX_HANDSHAKE_BODY_BYTES) break;
     }
   } catch {
-    chunks.length = 0;
+    return "";
   }
-  return statusError(response.statusCode ?? 0, Buffer.concat(chunks).toString("utf8"), label);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
-function resultOf(message: unknown, label: string): WsResult | AxiError {
-  const parsed = resultSchema.safeParse(message);
-  if (!parsed.success) return new AxiError("INVALID_RESPONSE", `${label} returned a result frame with an unexpected shape`);
-  return parsed.data.success ? { success: true, result: parsed.data.result ?? null } : { success: false, error: parsed.data.error };
+async function handshakeError(response: IncomingMessage, label: string, remainingMs: number): Promise<AxiError> {
+  const rejected = rejectedStatus(response, label);
+  if (rejected !== undefined) return rejected;
+  const status = response.statusCode ?? 0;
+  const body = status === 403 && remainingMs > 0
+    ? await Promise.race([handshakeBody(response), delay(Math.min(1_000, remainingMs), "", { ref: false })])
+    : "";
+  return statusError(status, body, label);
 }
 
 const text = (data: WebSocket.RawData): string =>
@@ -59,16 +62,22 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
     const unknownOutcome = (): boolean => effect === "write" && phase === "sent";
     const settle = (outcome: WsResult | AxiError): void => {
       if (phase === "settled") return;
+      const invalidWriteReply = outcome instanceof AxiError && outcome.code === "INVALID_RESPONSE" && unknownOutcome();
       phase = "settled";
       clearTimeout(timer);
       socket.terminate();
-      if (outcome instanceof AxiError) reject(outcome);
+      if (outcome instanceof AxiError) reject(invalidWriteReply
+        ? new AxiError(outcome.code, outcome.message, [...outcome.help, UNKNOWN_OUTCOME])
+        : outcome);
       else resolve(outcome);
     };
+    const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const deadline = performance.now() + timeoutMs;
     const timer = setTimeout(() => {
       settle(transportError(undefined, session.origin, true, unknownOutcome()));
-    }, request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    }, timeoutMs);
     const handle = (message: unknown): void => {
+      if (phase === "settled") return;
       const frame = frameSchema.safeParse(message);
       if (!frame.success) {
         settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message with no type`));
@@ -83,29 +92,46 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
         socket.send(JSON.stringify({ ...request.payload, id: COMMAND_ID, type: request.type }));
       } else if (type === "auth_invalid") {
         settle(authFailed(label, "auth_invalid"));
-      } else if (type === "result" && id === COMMAND_ID && phase === "sent") {
-        settle(resultOf(message, label));
+      } else if (phase === "sent" && type === "result") {
+        const reply = resultSchema.safeParse(message);
+        if (!reply.success) {
+          settle(new AxiError("INVALID_RESPONSE", `${label} returned a result frame with an unexpected shape`));
+        } else if (reply.data.id === COMMAND_ID) {
+          const result = reply.data;
+          settle(result.success ? { success: true, result: result.result } : { success: false, error: result.error });
+        }
+      } else if (phase === "sent" && request.type === "ping" && type === "pong" && id === COMMAND_ID) {
+        settle({ success: true, result: null });
       }
     };
     socket.on("message", (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) {
+        settle(new AxiError("INVALID_RESPONSE", `${label} received a binary WebSocket message`));
+        return;
+      }
       let parsed: unknown;
       try {
         parsed = JSON.parse(text(data));
       } catch {
-        settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message that is not JSON`, unknownOutcome() ? [UNKNOWN_OUTCOME] : []));
+        settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message that is not JSON`));
         return;
       }
       const messages: readonly unknown[] = Array.isArray(parsed) ? parsed : [parsed];
       for (const message of messages) handle(message);
     });
     socket.on("unexpected-response", (_request, response) => {
-      void handshakeError(response, label).then(settle);
+      clearTimeout(timer);
+      void handshakeError(response, label, deadline - performance.now()).then(settle);
     });
     socket.on("error", (error) => {
-      settle(errnoCode(error) === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH"
-        ? new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_WS_MESSAGE_BYTES)}-byte message limit`, unknownOutcome() ? [UNKNOWN_OUTCOME] : [])
-        : transportError(error, session.origin, false, unknownOutcome()));
+      const code = errnoCode(error);
+      if (code === "WS_ERR_INVALID_UTF8") {
+        settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message with invalid UTF-8`));
+      } else if (code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
+        settle(new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_WS_MESSAGE_BYTES)}-byte message limit`, unknownOutcome() ? [UNKNOWN_OUTCOME] : []));
+      } else {
+        settle(transportError(error, session.origin, false, unknownOutcome()));
+      }
     });
     socket.on("close", (code) => {
       const sent = phase === "sent";

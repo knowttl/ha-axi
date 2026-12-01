@@ -1,13 +1,32 @@
+import { unescape as decodePercentEscapes } from "node:querystring";
+
 const REDACTED = "[REDACTED]";
 const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie/i;
+const SECRET_QUERY_KEY = /^(?:sig|key)$|signature|token|secret|passw|credential|api_?key|access_?key/i;
 
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, REDACTED],
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
-  [/((?:[?&]|\\u00(?:26|3f))(?:sig|key|[\w.-]*?(?:signature|token|secret|passw|credential|api_?key|access_?key)[\w.-]*)=)[^&\s"'\\]+/gi, `$1${REDACTED}`],
 ];
+
+function redactQueryValues(text: string): string {
+  const parameter = /(?:\?|&(?:amp;|#0*38;|#x0*26;)?|\\u00(?:26|3f))((?:[\w.-]|%[\da-f]{2})+)=/gi;
+  const value = /[^&\s"'\\]+/y;
+  let result = "";
+  let end = 0;
+  for (let match = parameter.exec(text); match !== null; match = parameter.exec(text)) {
+    if (!SECRET_QUERY_KEY.test(decodePercentEscapes(match[1] ?? ""))) continue;
+    const start = parameter.lastIndex;
+    value.lastIndex = start;
+    if (value.exec(text) === null) continue;
+    result += text.slice(end, start) + REDACTED;
+    end = value.lastIndex;
+    parameter.lastIndex = end;
+  }
+  return result + text.slice(end);
+}
 
 function redactTextFields(text: string): string {
   const field = /(?<!\\)(\\?")([^"\r\n]*?)\1[ \t\r\n]*:[ \t\r\n]*(?=\1)/g;
@@ -52,7 +71,7 @@ export class Redactor {
     let result = value;
     for (const secret of [...this.#secrets].sort((a, b) => b.length - a.length)) result = result.split(secret).join(REDACTED);
     for (const [pattern, replacement] of PATTERNS) result = result.replace(pattern, replacement);
-    return result;
+    return redactQueryValues(result);
   }
 }
 

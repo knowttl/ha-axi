@@ -1,8 +1,6 @@
 import { mutateWs } from "./mutate-ws.ts";
 import type { Session } from "./rest.ts";
 
-export { MAX_WS_MESSAGE_BYTES } from "./mutate-ws.ts";
-
 export const WS_READS = [
   "get_config",
   "get_states",

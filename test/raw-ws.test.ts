@@ -28,7 +28,10 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function serve(ws: Readonly<Record<string, WsReply>>, options: { tls?: boolean; cloudflareBlocksAll?: boolean } = {}): Promise<FakeHa> {
+async function serve(
+  ws: Readonly<Record<string, WsReply>>,
+  options: { tls?: boolean; cloudflareBlocksAll?: boolean; stallWebSocketHandshake?: boolean } = {},
+): Promise<FakeHa> {
   fake = await startFakeHa({ token: CANARY, routes: {}, ws, ...options });
   return fake;
 }
@@ -40,9 +43,23 @@ const result = (value: unknown): WsReply => ({ frames: (id) => [{ id, type: "res
 const commands = (ha: FakeHa): unknown[] => ha.messages.slice(1);
 
 describe("AC-025 raw ws reads", () => {
+  it.each([
+    "get_config", "get_states", "get_services", "system_log/list", "repairs/list_issues", "config_entries/get",
+    "trace/list", "trace/get", "automation/config", "lovelace/dashboards/list", "lovelace/config", "lovelace/resources",
+    "config/entity_registry/list", "config/device_registry/list", "config/area_registry/list", "config/floor_registry/list",
+    "config/label_registry/list", "input_boolean/list", "input_number/list", "input_text/list", "input_select/list",
+    "input_datetime/list", "input_button/list", "counter/list", "timer/list", "schedule/list", "search/related",
+  ])("dispatches allowlisted %s once in read-only mode", async (type) => {
+    const ha = await serve({ [type]: result([]) });
+    const run = await runCli(["ws", type], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({ command: type, success: true, result: [] });
+    expect(commands(ha)).toEqual([{ id: 1, type }]);
+  });
+
   it("demultiplexes the result by id and type, ignoring interleaved frames, under HA_AXI_READ_ONLY=true", async () => {
     const ha = await serve({
-      get_config: { frames: (id) => [EVENT, { id: id + 1, type: "result", success: true, result: { version: "stray" } }, { ...RESULT, id }] },
+      get_config: { frames: (id) => [EVENT, { id, type: "pong" }, { id: id + 1, type: "result", success: true, result: { version: "stray" } }, { ...RESULT, id }] },
     });
     const run = await runCli(["ws", "get_config"], env(ha, { HA_AXI_READ_ONLY: "true" }));
     expect(run.code).toBe(0);
@@ -132,7 +149,7 @@ describe("AC-025 raw ws request validation", () => {
     ["config_entries/flow/progress", {}, "deferred to v2"],
     ["config_entries/flow", {}, "deferred to v2"],
     ["call_service", { domain: "hassio", service: "addon_start" }, "deferred to v2"],
-    ["call_service", { domain: " HassIO ", service: "addon_stop" }, "deferred to v2"],
+    ["CALL_SERVICE", { domain: "HaSsIo", service: "addon_stop" }, "deferred to v2"],
     ["get states", {}, "Command type may only contain"],
   ])("refuses %s %j before resolving credentials", async (type, payload, message) => {
     const ha = await serve({});
@@ -156,7 +173,7 @@ describe("AC-025 raw ws request validation", () => {
 describe("CRED-007 raw WS output redaction", () => {
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ3cyJ9.c2lnbmF0dXJlLXdz";
   const leaks = [CANARY, JSON.stringify(CANARY).slice(1, -1), encodeURIComponent(CANARY), "ws/tok+7", jwt, "proxy-token-42", "sasSignature42", "accountKey42",
-    "amzSignature42", "amzSession42", "googSignature42"];
+    "amzSignature42", "amzSession42", "googSignature42", "htmlSignature42", "numericSignature42", "encodedSignature42"];
   const state = {
     entity_id: "camera.porch",
     attributes: {
@@ -167,6 +184,8 @@ describe("CRED-007 raw WS output redaction", () => {
       connection: "DefaultEndpointsProtocol=https;AccountKey=accountKey42",
       s3: "https://bucket.s3.amazonaws.com/o?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Security-Token=amzSession42&X-Amz-Signature=amzSignature42",
       gcs: "https://storage.googleapis.com/b/o?X-Goog-Expires=60&X-Goog-Signature=googSignature42",
+      html: '<a href="https://example.org/?v=1&amp;X-Amz-Signature=htmlSignature42&#38;X%2DAmz%2DSignature=numericSignature42&amp;v=2">link</a>',
+      nested: "https://example.org/?link=https://example.org/?%73%69%67=encodedSignature42",
     },
   };
 
@@ -179,11 +198,20 @@ describe("CRED-007 raw WS output redaction", () => {
     expect(run.code).toBe(0);
     expect(run.stdout).toContain("[REDACTED]");
     expect(run.stdout).toContain("X-Amz-Algorithm=AWS4-HMAC-SHA256");
+    expect(run.stdout).toContain("X%2DAmz%2DSignature=[REDACTED]&amp;v=2");
     for (const leak of leaks) expect(run.stdout).not.toContain(leak);
   });
 });
 
 describe("raw ws transport", () => {
+  it("accepts the correlated pong for ping in a coalesced message", async () => {
+    const ha = await serve({ ping: { frames: (id) => [[{ id: id + 1, type: "pong" }, { id, type: "pong" }]] } });
+    const run = await runCli(["ws", "ping", "--timeout", "1000"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({ command: "ping", success: true, result: null });
+    expect(commands(ha)).toEqual([{ id: 1, type: "ping" }]);
+  });
+
   it("refuses a message over the 16 MiB bound", async () => {
     const ha = await serve({ get_states: result("x".repeat(16 * 1024 * 1024)) });
     const run = await runCli(["ws", "get_states"], env(ha));
@@ -194,13 +222,20 @@ describe("raw ws transport", () => {
 
   it.each([
     ["a non-JSON message", { raw: "not json" }, "is not JSON"],
+    ["a binary message", { raw: "not json", binary: true }, "binary WebSocket message"],
+    ["an invalid UTF-8 text message", { raw: Buffer.from([0xff]) }, "invalid UTF-8"],
+    ["a message without a type", { frames: () => [{}] }, "no type"],
     ["a malformed result frame", { frames: (id: number) => [{ id, type: "result", success: "yes" }] }, "unexpected shape"],
-  ])("returns INVALID_RESPONSE for %s", async (_case, reply, message) => {
-    const ha = await serve({ get_states: reply });
-    const run = await runCli(["ws", "get_states"], env(ha));
+    ["a success without a result", { frames: (id: number) => [{ id, type: "result", success: true }] }, "unexpected shape"],
+    ["a result without an integer id", { frames: (id: number) => [{ id: String(id), type: "result", success: true, result: null }] }, "unexpected shape"],
+  ])("returns INVALID_RESPONSE and an unknown write outcome for %s", async (_case, reply, message) => {
+    const ha = await serve({ "config/label_registry/create": reply });
+    const run = await runCli(["ws", "config/label_registry/create", "--timeout", "1000"], env(ha));
     expect(run.code).toBe(6);
     expect(run.stdout).toContain("code: INVALID_RESPONSE");
     expect(run.stdout).toContain(message);
+    expect(run.stdout).toContain(UNKNOWN_OUTCOME);
+    expect(commands(ha)).toEqual([{ id: 1, type: "config/label_registry/create" }]);
   });
 
   it("maps a Cloudflare handshake refusal to FORBIDDEN with the User-Agent hint", async () => {
@@ -209,6 +244,15 @@ describe("raw ws transport", () => {
     expect(run.code).toBe(3);
     expect(run.stdout).toContain("code: FORBIDDEN");
     expect(run.stdout).toContain("Error 1010");
+    expect(ha.messages).toEqual([]);
+  });
+
+  it("reports FORBIDDEN when the handshake body stalls past the timeout", async () => {
+    const ha = await serve({}, { cloudflareBlocksAll: true, stallWebSocketHandshake: true });
+    const run = await runCli(["ws", "get_config", "--timeout", "400"], env(ha));
+    expect(run.code).toBe(3);
+    expect(run.stdout).toContain("code: FORBIDDEN");
+    expect(run.stdout).toContain("Use a token from a Home Assistant administrator account");
     expect(ha.messages).toEqual([]);
   });
 

@@ -77,7 +77,7 @@ export function classifyWs(type: string, payload: WsPayload): WsTarget {
   }
   const family = `${type.toLowerCase()}/`;
   const domain = payload["domain"];
-  const hassioService = family === "call_service/" && typeof domain === "string" && domain.trim().toLowerCase() === "hassio";
+  const hassioService = family === "call_service/" && typeof domain === "string" && domain.toLowerCase() === "hassio";
   if (hassioService || WS_DEFERRED_PREFIXES.some((prefix) => family.startsWith(prefix))) {
     throw new AxiError("INVALID_ARGUMENT", `Command ${type} is in a family deferred to v2 (Supervisor, backups, HACS, integration config flows, or user and auth management) and is refused for reads and writes`);
   }

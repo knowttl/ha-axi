@@ -18,7 +18,7 @@ export type Reply = {
   readonly delayMs?: number;
   readonly reset?: boolean;
 };
-export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string; readonly drop?: boolean; readonly delayMs?: number };
+export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean; readonly delayMs?: number };
 export type FakeHa = {
   readonly origin: string;
   readonly caFile: string;
@@ -32,6 +32,7 @@ type Options = {
   readonly ws?: Readonly<Record<string, WsReply>>;
   readonly tls?: boolean;
   readonly cloudflareBlocksAll?: boolean;
+  readonly stallWebSocketHandshake?: boolean;
 };
 
 const fixture = (name: string): unknown => z.unknown().parse(JSON.parse(readFileSync(join(import.meta.dirname, "..", "fixtures", name), "utf8")));
@@ -86,7 +87,7 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
     const reply = options.ws?.[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
     setTimeout(() => {
       if (reply.drop === true) client.terminate();
-      else if (reply.raw !== undefined) client.send(reply.raw);
+      else if (reply.raw !== undefined) client.send(reply.raw, { binary: reply.binary ?? false });
       else for (const item of reply.frames?.(id) ?? []) send(item);
     }, reply.delayMs ?? 0);
   });
@@ -124,7 +125,9 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     requests.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });
     if (options.cloudflareBlocksAll === true || !(request.headers["user-agent"] ?? "").startsWith("ha-axi/")) {
       const body = JSON.stringify(cloudflare);
-      socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${String(Buffer.byteLength(body))}\r\n\r\n${body}`);
+      const headers = `HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${String(Buffer.byteLength(body))}\r\n\r\n`;
+      if (options.stallWebSocketHandshake === true) socket.write(headers);
+      else socket.end(headers + body);
       return;
     }
     sockets.handleUpgrade(request, socket, head, (client) => {
