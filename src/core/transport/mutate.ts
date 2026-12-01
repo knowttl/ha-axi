@@ -4,7 +4,7 @@ import { AxiError, errnoCode } from "../credentials/errors.ts";
 import type { RestRequest, RestResponse, Session } from "./rest.ts";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
+export const MAX_REST_RESPONSE_BYTES = 64 * 1024 * 1024;
 const CERTIFICATE_ERROR = /CERT|SELF_SIGNED|UNABLE_TO_(?:GET|VERIFY)/;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const HTTP_AGENT = new HttpAgent();
@@ -36,7 +36,7 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
   }
   headers.set("accept-encoding", "identity");
   headers.set("user-agent", session.userAgent);
-  const maxBytes = request.maxBytes ?? DEFAULT_MAX_BYTES;
+  const maxBytes = request.maxBytes ?? MAX_REST_RESPONSE_BYTES;
   const label = `${request.method} ${request.path}`;
   const signal = AbortSignal.timeout(request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   try {
@@ -55,7 +55,7 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
       outgoing.end(request.body);
     });
     const status = response.statusCode ?? 0;
-    if (REDIRECT_STATUSES.has(status)) {
+    if (REDIRECT_STATUSES.has(status) || (status === 300 && response.headers.location !== undefined)) {
       response.destroy();
       throw new AxiError("UPSTREAM_ERROR", `${label} was redirected (HTTP ${String(status)}); redirects are never followed`, [
         "Set the profile origin to the address Home Assistant serves directly",
@@ -71,6 +71,9 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     let size = 0;
     const body: AsyncIterable<Buffer> = response;
     for await (const chunk of body) {
+      if (size + chunk.byteLength > MAX_REST_RESPONSE_BYTES) {
+        throw new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_REST_RESPONSE_BYTES)}-byte response limit`);
+      }
       chunks.push(chunk.subarray(0, maxBytes - size));
       size += chunk.byteLength;
       if (size > maxBytes) break;

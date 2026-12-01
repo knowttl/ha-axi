@@ -52,6 +52,25 @@ describe("AC-023 raw api reads", () => {
     expect(result.stdout).toContain("--max-bytes");
   });
 
+  it("withholds the body when the upstream exceeds the 64 MiB ceiling", async () => {
+    const prefix = "upstream-body-marker ";
+    const ha = await serve({ "GET /api/states": { text: prefix.padEnd(64 * 1024 * 1024 + 1, "x") } });
+    const result = await runCli(["api", "GET", "/api/states", "--max-bytes", "32"], env(ha));
+    expect(result.code).toBe(6);
+    expect(result.stdout).toContain("code: UPSTREAM_ERROR");
+    expect(result.stdout).toContain("67108864-byte response limit");
+    expect(result.stdout).not.toContain(prefix.trim());
+  });
+
+  it("passes an encoded history timestamp through as a read", async () => {
+    const path = "/api/history/period/2026-11-30%2010:00:00Z";
+    const ha = await serve({ [`GET ${path}`]: { json: [] } });
+    const result = await runCli(["api", "GET", path, "--query", "filter_entity_id=sensor.temperature"], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({ request: `GET ${path}`, status: 200, body: [] });
+    expect(ha.requests.map((request) => request.url)).toEqual([`${path}?filter_entity_id=sensor.temperature`]);
+  });
+
   it("sends --query parameters and returns non-2xx vendor statuses as they are", async () => {
     const ha = await serve({});
     const result = await runCli(["api", "GET", "/api/error_log", "--query", "filter= a=b "], env(ha));
@@ -61,6 +80,7 @@ describe("AC-023 raw api reads", () => {
   });
 
   it.each([
+    [300, "Multiple choices"],
     [304, ""],
     [407, "Proxy authentication required"],
   ])("preserves vendor status %i", async (status, text) => {
@@ -120,20 +140,37 @@ describe("CRED-007 raw REST output redaction", () => {
     });
   });
 
-  const boundedPrefix = String.raw`{"access_token":"camera-proxy-token-42","entity_picture":"/api/image?width=320\u0026token=opaque-token","signed":"/api/image\u003Fsig=opaque-sig","tail":"`;
-  const redactedPrefix = String.raw`{"access_token":"[REDACTED]","entity_picture":"/api/image?width=320\u0026token=[REDACTED]","signed":"/api/image\u003Fsig=[REDACTED]","tail":"`;
+  it("redacts decoded JSON strings with escaped whitespace and URL characters", async () => {
+    const text = String.raw`{"message":"Bearer\topaque-bearer","urls":["/api/image?width=320\u0026token=opaque-token","/image\u003Fsig=opaque\/signature-tail"],"keep":true}`;
+    const ha = await serve({ "GET /api/states": { text, contentType: "application/json" } });
+    const result = await runCli(["api", "GET", "/api/states"], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toMatchObject({
+      body: { message: "Bearer\t[REDACTED]", urls: ["/api/image?width=320&token=[REDACTED]", "/image?sig=[REDACTED]"], keep: true },
+    });
+  });
+
+  const tail = "public information that follows the credential and remains available";
   it.each([
-    [`${boundedPrefix}more"}`, boundedPrefix.length, true, redactedPrefix],
-    ['{"name":"porch","access_\\u0074oken":"camera-proxy-token-42', 100, false, '{"name":"porch","access_\\u0074oken":"[REDACTED]"'],
-  ])("redacts secret fields in incomplete JSON (%s)", async (text, limit, truncated, body) => {
-    const ha = await serve({ "GET /api/states/camera.porch": { text, contentType: "application/json" } });
+    ["a PEM block", { text: `${payload.attributes.pem}\n${tail}` }, 42, `[REDACTED]\n${tail}`],
+    ["a registered secret", { text: `${CANARY} ${tail}` }, 8, `[REDACTED] ${tail}`],
+    ["a JSON secret field", { json: { access_token: "camera-proxy-token-42", tail } }, 30, JSON.stringify({ access_token: "[REDACTED]", tail })],
+  ])("redacts %s before applying the output limit", async (_case, reply, limit, redacted) => {
+    const ha = await serve({ "GET /api/states/camera.porch": reply });
     const result = await runCli(["api", "GET", "/api/states/camera.porch", "--max-bytes", String(limit)], env(ha));
     expect(result.code).toBe(0);
     expect(decode(result.stdout)).toMatchObject({
-      body,
-      ...(truncated ? { truncated: true } : {}),
+      body: redacted.slice(0, limit),
+      truncated: true,
     });
-    expect(result.stdout).not.toContain("camera-proxy-token-42");
+  });
+
+  it("withholds malformed JSON while retaining the vendor status", async () => {
+    const text = String.raw`{"name":"porch","access_\u0074oken":"camera-proxy-token-42`;
+    const ha = await serve({ "GET /api/states": { status: 500, text, contentType: "application/json" } });
+    const result = await runCli(["api", "GET", "/api/states"], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({ request: "GET /api/states", status: 500, body: "[REDACTED]" });
   });
 });
 
@@ -146,6 +183,7 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/%252e%252e/auth/token"], "dot segment"],
     [["GET", "/api/percent%25/%252e%252e"], "dot segment"],
     [["GET", "/api/percent%"], "has invalid percent-encoding"],
+    [["GET", "/api/history/period/bad%09stamp"], "encoded unsafe character"],
     [["GET", "/api/states?access_token=x"], "contains ?"],
     [["GET", "/api"], "is not under /api/"],
     [["GET", "/auth/token"], "is not under /api/"],
@@ -247,8 +285,8 @@ describe("AC-024 raw api request validation", () => {
     expect(result.stdout).toContain("code: CONFIG_INVALID");
   });
 
-  it("refuses a redirect response without following it", async () => {
-    const ha = await serve({ "GET /api/states": { status: 302, headers: { location: "https://evil.example/api/states" } } });
+  it.each([300, 302])("refuses a redirect response with HTTP %i without following it", async (status) => {
+    const ha = await serve({ "GET /api/states": { status, headers: { location: "https://evil.example/api/states" } } });
     const result = await runCli(["api", "GET", "/api/states"], env(ha));
     expect(result.code).toBe(6);
     expect(result.stdout).toContain("code: UPSTREAM_ERROR");

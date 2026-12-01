@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
+import { StringDecoder } from "node:string_decoder";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError, errnoCode } from "../../core/credentials/errors.ts";
-import { type Redactor, redactJsonPrefix, redactPayload } from "../../core/credentials/redact.ts";
+import { REDACTED, type Redactor, redactPayload } from "../../core/credentials/redact.ts";
 import { type Handler, parse, SELECT, secretName, selector } from "../../core/output/command.ts";
-import { connect, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
+import { connect, MAX_REST_RESPONSE_BYTES, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
 import { passthroughRest } from "../../core/writes/passthrough.ts";
 import { classifyRest } from "./classify.ts";
 
@@ -60,17 +61,18 @@ function readBody(path: string): Buffer {
   }
 }
 
-function vendorBody(response: RestResponse, redactor: Redactor): unknown {
+function vendorBody(response: RestResponse, redactor: Redactor): { body: unknown; text: string } {
   const text = redactor.text(response.text);
   const mediaType = response.contentType.split(";", 1)[0]?.trim().toLowerCase();
-  if (mediaType !== "application/json" && !mediaType?.endsWith("+json")) return text;
+  if (text === "" || (mediaType !== "application/json" && !mediaType?.endsWith("+json"))) return { body: text, text };
   let json: unknown;
   try {
-    json = response.truncated ? undefined : JSON.parse(text);
+    json = JSON.parse(text);
   } catch {
-    json = undefined;
+    return { body: REDACTED, text: REDACTED };
   }
-  return json === undefined ? redactor.text(redactJsonPrefix(response.text)) : redactPayload(json);
+  const body = redactPayload(json, redactor);
+  return { body, text: JSON.stringify(body) };
 }
 
 const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
@@ -86,22 +88,24 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --body-file and --stdin");
   const body = file !== undefined ? readBody(file) : values.stdin === true ? await stdin() : undefined;
   if (body !== undefined && method === "GET") throw new AxiError("INVALID_ARGUMENT", "GET requests take no body");
-  const maxBytes = integer(values["max-bytes"], "--max-bytes", 64 * 1024 * 1024) ?? DEFAULT_MAX_BYTES;
+  const maxBytes = integer(values["max-bytes"], "--max-bytes", MAX_REST_RESPONSE_BYTES) ?? DEFAULT_MAX_BYTES;
   const timeoutMs = integer(values.timeout, "--timeout", 600_000);
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
-  const base = { query, headers, maxBytes, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(body === undefined ? {} : { body }) };
+  const base = { query, headers, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(body === undefined ? {} : { body }) };
   const response =
     target.kind === "read-get"
       ? await readRest(session, { ...base, method: "GET", path: target.path })
       : target.kind === "read-post"
         ? await readRest(session, { ...base, method: "POST", path: target.path })
         : await passthroughRest(session, selection.readOnly, { ...base, method, path: target.path });
+  const { body: redactedBody, text } = vendorBody(response, redactor);
+  const truncated = Buffer.byteLength(text) > maxBytes;
   return {
     request: `${method} ${target.path}`,
     status: response.status,
-    body: vendorBody(response, redactor),
-    ...(response.truncated
+    body: truncated ? new StringDecoder("utf8").write(Buffer.from(text).subarray(0, maxBytes)) : redactedBody,
+    ...(truncated
       ? { truncated: true, help: [`The body was cut at ${String(maxBytes)} bytes (set by --max-bytes)`] }
       : {}),
   };

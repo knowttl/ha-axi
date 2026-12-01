@@ -31,15 +31,17 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
   Raw `api` writes go through `src/core/writes/passthrough.ts`, which is the only `HA_AXI_READ_ONLY` gate for raw writes and adds no grant, preview, confirmation or journal; `S1e` builds the dedicated write coordinator beside it.
   Raw `api` sends each request once and returns the first vendor status with exit `0`, except for `401`, protocol switches and redirect statuses `301`, `302`, `303`, `307` and `308`.
+  HTTP `300` is also refused when it includes a `Location` header.
   Timeouts, unreachable upstreams and TLS verification failures are transport errors.
   A raw write timeout reports an unknown outcome and tells the caller to check Home Assistant state before sending it again.
   Every HTTPS request verifies the server certificate.
   REST connects directly to the profile origin and attaches the bearer after constructing the request.
   The sender requests identity encoding and derives HTTP framing from the actual body buffer.
   Raw file and stdin bodies are sent byte for byte.
-  Vendor bodies are redacted before TOON encoding, because encoding escapes a JSON-escaped token a second time and would hide it from the exact-value redactor.
-  JSON media types also get secret-field redaction, including when the response is malformed or truncated.
-  The fallback preserves vendor text after complete secret string values.
+  Raw responses over 64 MiB fail with `UPSTREAM_ERROR` without emitting the body, and typed JSON reads retain their 16 MiB bound.
+  For raw responses, redaction runs before applying `--max-bytes` and before TOON encoding.
+  JSON media types get secret-field redaction and a second redaction pass on decoded strings.
+  Malformed JSON is replaced with a redaction marker while preserving the vendor status.
   The fake HTTPS Home Assistant server generates its test CA with `openssl` at test time, so no private key is committed.
   Actual size: about 480 added and 50 removed hand-written source lines (about 45 of them moved from `src/features/core/` into `src/core/output/`), plus about 400 test lines, above the ~350 estimate and within the ~800 ceiling.
 

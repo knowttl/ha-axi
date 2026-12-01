@@ -20,7 +20,10 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi doctor [--profile <name>] [--config <path>]`: check the profile and token with one bounded `GET /api/config`; reports the Home Assistant version, state and component count.
 - `ha-axi status [--profile <name>] [--config <path>]`: show the version, state, location, time zone, config source and component count.
 - `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
-- `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and vendor body (cut at 512 KiB by default, with a truncation notice).
+- `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
+  The redacted body is cut at 512 KiB by default, with a truncation notice.
+  Upstream bodies over 64 MiB fail with `UPSTREAM_ERROR`.
+  Malformed JSON bodies are replaced with a redaction marker.
   Request bodies from a file or stdin are sent byte for byte.
 
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
@@ -48,6 +51,7 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` (or `1`) refuses them, with `WRITE_DISABLED` and nothing sent.
 - Raw `api` reads on the read-safe allowlist always work: `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/<id>`, `/api/services`, `/api/history/period/<time>`, `/api/logbook/<time>`, `/api/calendars` and `/api/calendars/<id>`, and `POST` on `/api/config/core/check_config` and `/api/template`.
   The allowlist matches the path sent to Home Assistant without percent-decoding it.
+  Use `%20` for spaces in paths, including history timestamps.
   HTTP methods are normalized to uppercase before classification.
 - Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), and credential-like query keys before reading any credentials.
   It also refuses `CONNECT` and caller-supplied `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Accept-Encoding`, `Content-Length`, `Transfer-Encoding`, `Connection`, and `Upgrade` headers.

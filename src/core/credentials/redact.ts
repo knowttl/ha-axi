@@ -1,4 +1,4 @@
-const REDACTED = "[REDACTED]";
+export const REDACTED = "[REDACTED]";
 const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie/i;
 
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
@@ -27,33 +27,11 @@ export class Redactor {
   }
 }
 
-export function redactPayload(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(redactPayload);
+export function redactPayload(value: unknown, redactor: Redactor): unknown {
+  if (typeof value === "string") return redactor.text(value);
+  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item)]),
+    Object.entries(value).map(([key, item]) => [key, SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor)]),
   );
-}
-
-export function redactJsonPrefix(text: string): string {
-  const stringValue = /"(?:[^"\\]|\\.)*"/syu;
-  let result = "";
-  let end = 0;
-  for (const token of text.matchAll(/("(?:[^"\\]|\\.)*")(\s*:\s*)?/gsu)) {
-    const [field, literal = "", colon] = token;
-    if (token.index < end || colon === undefined) continue;
-    let key: unknown;
-    try {
-      key = JSON.parse(literal);
-    } catch {
-      return result + text.slice(end, token.index) + REDACTED;
-    }
-    if (typeof key !== "string" || !SECRET_KEY.test(key)) continue;
-    const start = token.index + field.length;
-    result += text.slice(end, start) + JSON.stringify(REDACTED);
-    stringValue.lastIndex = start;
-    if (stringValue.exec(text) === null) return result;
-    end = stringValue.lastIndex;
-  }
-  return result + text.slice(end);
 }

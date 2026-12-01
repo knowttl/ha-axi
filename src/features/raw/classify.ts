@@ -17,7 +17,7 @@ const DEFERRED_PREFIXES = [
   "/api/services/hassio/",
 ];
 const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?)$/;
-const UNSAFE = /[?#\\\s]|\p{Cc}/u;
+const UNSAFE = /[?#\\]|\p{Cc}/u;
 
 const invalid = (problem: string, help: readonly string[] = []): AxiError =>
   new AxiError("INVALID_ARGUMENT", `Path ${problem}`, help);
@@ -41,7 +41,7 @@ export function classifyRest(method: string, raw: string): RestTarget {
   if (/^[a-z][a-z\d+.-]*:/i.test(raw) || raw.startsWith("//") || raw.includes("://")) {
     throw invalid("is a full URL; pass a path under /api/ and keep the origin in the profile");
   }
-  if (UNSAFE.test(raw)) {
+  if (UNSAFE.test(raw) || /\s/u.test(raw)) {
     throw invalid("contains ?, #, a backslash, whitespace or a control character", ["Pass query parameters with --query <key>=<value>"]);
   }
   const path = (raw.startsWith("/") ? raw : `/api/${raw}`).replace(/\/{2,}/g, "/");

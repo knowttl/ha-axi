@@ -125,6 +125,14 @@ describe("TYPE-003 runtime validation of /api/config", () => {
     expect(result.stdout).toContain("code: INVALID_RESPONSE");
     expect(result.stdout).toContain(message);
   });
+
+  it("keeps the 16 MiB response bound for typed reads", async () => {
+    const ha = await serve({ "GET /api/config": { text: " ".repeat(16 * 1024 * 1024 + 1), contentType: "application/json" } });
+    const result = await runCli(["status"], env(ha));
+    expect(result.code).toBe(6);
+    expect(result.stdout).toContain("code: INVALID_RESPONSE");
+    expect(result.stdout).toContain("exceeded the response size bound");
+  });
 });
 
 describe("AC-002 config check", () => {

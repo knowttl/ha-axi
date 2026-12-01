@@ -6,7 +6,10 @@ import type { PrivateFiles } from "../credentials/private-file.ts";
 import type { Redactor } from "../credentials/redact.ts";
 import { mutateRest } from "./mutate.ts";
 
+export { MAX_REST_RESPONSE_BYTES } from "./mutate.ts";
+
 export const READ_POSTS = ["/api/config/core/check_config", "/api/template"] as const;
+const MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export type ReadPost = (typeof READ_POSTS)[number];
 export type Session = { readonly origin: string; readonly token: string; readonly userAgent: string };
@@ -43,7 +46,7 @@ function statusError(response: RestResponse, label: string): AxiError {
 }
 
 export async function readJson<T>(session: Session, request: ReadRequest, schema: z.ZodType<T>): Promise<T> {
-  const response = await readRest(session, request);
+  const response = await readRest(session, { ...request, maxBytes: request.maxBytes ?? MAX_JSON_RESPONSE_BYTES });
   const label = `${request.method} ${request.path}`;
   if (response.status < 200 || response.status > 299) throw statusError(response, label);
   if (response.truncated) throw new AxiError("INVALID_RESPONSE", `${label} exceeded the response size bound`);
