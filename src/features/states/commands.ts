@@ -7,6 +7,7 @@ import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selec
 import { connect, readEntityState, readJson, type Session } from "../../core/transport/rest.ts";
 import { type Readback, runWrite, WRITE_OPTIONS } from "../../core/writes/coordinator.ts";
 
+const STATE_VALUE = /^[\s\S]{0,255}$/u;
 const DOMAIN = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
 
 type State = z.infer<typeof stateSchema>;
@@ -67,6 +68,7 @@ const statesSet: Handler = async (args, { host, files, redactor, userAgent, stdi
   const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS }, 2);
   const entity = entityId(positionals[0] ?? "", "<entity_id>");
   const value = positionals[1] ?? "";
+  if (!STATE_VALUE.test(value)) throw new AxiError("INVALID_ARGUMENT", "<state> must be at most 255 characters");
   const attributes = await payload(values, stdin);
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);

@@ -58,6 +58,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   A number that cannot be sent without changing its value returns `INVALID_ARGUMENT` before preview.
   See the [safety model](#safety-model) for preview and replay.
 - `ha-axi states set <entity_id> <state> [--payload-file <path> | --stdin]` (grant `states.set`): post the state to Home Assistant's state machine, with the optional JSON object as the entity's attributes.
+  A state longer than 255 characters returns `INVALID_ARGUMENT` before credentials are resolved, matching Home Assistant's limit.
   The preview shows the redacted current and requested state and attributes under `changes`, and warns when an empty or omitted payload will clear existing attributes.
   Home Assistant replaces the entity's attributes with the ones sent, so include every attribute to keep.
   The readback reports `executed_verified` when the state and every sent attribute match, or `READBACK_MISMATCH` when they differ or the entity is missing.

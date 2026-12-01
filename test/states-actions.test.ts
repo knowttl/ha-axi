@@ -360,10 +360,22 @@ describe("AC-010 actions call", () => {
     expect(output["details"]).toEqual({ ...expected, readback: "no entity target" });
   });
 
-  it.each(["homeassistant.restart", "HomeAssistant.Stop", "hassio.addon_stop"])("hard-denies %s before any request", async (name) => {
+  it.each([
+    { name: "an admin-only refusal", error: { code: "unauthorized", message: "Unauthorized" } },
+    { name: "an entity control refusal", error: { code: "home_assistant_error", message: "Unauthorized" } },
+  ])("reports $name of call_service as FORBIDDEN", async ({ error }) => {
+    const ha = await serve({}, { call_service: { frames: (id) => [{ id, type: "result", success: false, error }] } });
+    const { run, output } = await previewThenExecute(["actions", "call", "script.ha_axi_probe"], ha);
+    expect([run.code, errorOutput.parse(output).error.code]).toEqual([3, "FORBIDDEN"]);
+    expect(journal()).toEqual(["intent", "failed"]);
+  });
+
+  it.each(["homeassistant.restart", "HomeAssistant.Stop", "hassio.addon_stop"])("hard-denies %s before credentials or requests", async (name) => {
     const ha = await serve({});
-    const run = await runCli(["actions", "call", name, "--execute", "--confirm", `${String(Math.floor(Date.now() / 1000))}.${"0".repeat(64)}`], env(ha));
-    expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "WRITE_DISABLED"]);
+    for (const flags of [[], ["--execute", "--confirm", `${String(Math.floor(Date.now() / 1000))}.${"0".repeat(64)}`]]) {
+      const run = await runCli(["actions", "call", name, ...flags], env(ha, { HA_AXI_TOKEN: "" }));
+      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "WRITE_DISABLED"]);
+    }
     expect([ha.requests, ha.messages]).toEqual([[], []]);
   });
 });
@@ -432,6 +444,23 @@ describe("AC-011 states set", () => {
       ["GET", url, null],
     ]);
     expect(journal()).toEqual(["intent", "executed_verified"]);
+  });
+
+  it("refuses a state longer than 255 characters before credentials or requests", async () => {
+    const ha = await serve({});
+    for (const flags of [[], ["--execute", "--confirm", `${String(Math.floor(Date.now() / 1000))}.${"0".repeat(64)}`]]) {
+      const run = await runCli(["states", "set", TEMP, "x".repeat(256), ...flags], env(ha, { HA_AXI_TOKEN: "" }));
+      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
+    }
+    expect(ha.requests).toEqual([]);
+  });
+
+  it("previews a state of 255 characters counted as code points", async () => {
+    const ha = await serve({ [`GET ${url}`]: ENTITY_NOT_FOUND });
+    const value = "\u{1F600}".repeat(255);
+    const run = await runCli(["states", "set", TEMP, value], env(ha));
+    expect(run.code, run.stdout).toBe(0);
+    expect(decode(run.stdout)).toMatchObject({ outcome: "preview", changes: { after: { state: value } } });
   });
 
   it("warns when writing without attributes clears existing attributes", async () => {

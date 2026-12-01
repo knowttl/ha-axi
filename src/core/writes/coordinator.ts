@@ -8,7 +8,7 @@ import type { GrantId } from "../registry/types.ts";
 import { mutateRest, outcomeUnknown, UNKNOWN_OUTCOME } from "../transport/mutate.ts";
 import { mutateWs } from "../transport/mutate-ws.ts";
 import { type RestRequest, type RestResponse, type Session, statusError } from "../transport/rest.ts";
-import type { WsRequest, WsResult } from "../transport/ws.ts";
+import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
 import {
   canonicalJson,
   CONFIRMATION_TTL_SECONDS,
@@ -127,10 +127,10 @@ async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash"
   return token;
 }
 
-async function dispatch(plan: WritePlan, session: Session): Promise<Readback> {
+async function dispatch(plan: WritePlan, session: Session, redactor: Redactor): Promise<Readback> {
   if ("ws" in plan) {
     const result = await mutateWs(session, plan.ws, "write");
-    if (!result.success) throw new AxiError("UPSTREAM_ERROR", `WebSocket command ${plan.ws.type} failed: ${result.error.code}: ${result.error.message}`);
+    if (!result.success) throw wsFailure(`WebSocket command ${plan.ws.type}`, result.error, redactor);
     return await readback(() => plan.verify(result));
   }
   const response = await mutateRest(session, plan.rest, "write");
@@ -163,7 +163,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
   };
   let result: Readback;
   try {
-    result = await dispatch(plan, session);
+    result = await dispatch(plan, session, redactor);
   } catch (error) {
     if (!(error instanceof AxiError) || outcomeUnknown(error)) {
       const failure = unknown(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
