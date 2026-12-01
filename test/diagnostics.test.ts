@@ -122,6 +122,19 @@ describe("AC-004 repairs and integrations", () => {
     });
   });
 
+  it("counts only non-ignored repairs as active and only loaded entries as loaded", async () => {
+    const issue = { domain: "example", issue_id: "deprecated_yaml", severity: "warning", is_fixable: false, ignored: false };
+    const entry = z.object({ result: z.array(frame) }).parse(CONFIG_ENTRIES).result[0] ?? {};
+    const ha = await serve({}, {
+      "repairs/list_issues": result({ issues: [issue, { ...issue, issue_id: "old_option", ignored: true }] }),
+      "config_entries/get": result([entry, { ...entry, entry_id: "01EXAMPLECONFIGENTRY000002", domain: "example", title: "Example", state: "setup_retry" }]),
+    });
+    const repairs = await runCli(["repairs", "list"], env(ha));
+    expect(decode(repairs.stdout)).toMatchObject({ count: 2, active: 1 });
+    const integrations = await runCli(["integrations", "list"], env(ha));
+    expect(decode(integrations.stdout)).toMatchObject({ count: 2, loaded: 1 });
+  });
+
   it("maps a repairs result with an unexpected shape to INVALID_RESPONSE", async () => {
     const ha = await serve({}, { "repairs/list_issues": result({ issues: [{ domain: "example" }] }) });
     const run = await runCli(["repairs", "list"], env(ha));
@@ -263,15 +276,27 @@ describe("AC-031 logbook list", () => {
     });
   });
 
-  it("accepts a seven-digit seconds duration within 365 days", async () => {
-    const ha = await serve({ "GET /api/logbook/*": { json: loadFixture("logbook-empty.json") } });
+  it("lists state and message entries for every entity over a seven-digit seconds window", async () => {
+    const entries = [
+      { when: "2026-11-30T15:30:00.000000+00:00", state: "above_horizon", entity_id: "sun.sun", name: "Sun" },
+      { when: "2026-11-30T15:31:00.000000+00:00", name: "Home Assistant", message: "started", domain: "homeassistant" },
+    ];
+    const ha = await serve({ "GET /api/logbook/*": { json: entries } });
     const before = Date.now();
     const run = await runCli(["logbook", "list", "--since", "1000000s"], env(ha));
     const after = Date.now();
     expect(run.code).toBe(0);
     const url = new URL(ha.requests[0]?.url ?? "", ha.origin);
     const start = expectWindow(url, "/api/logbook/", before, after, 1_000_000_000);
-    expect(decode(run.stdout)).toMatchObject({ count: 0, since: start });
+    expect(url.searchParams.has("entity")).toBe(false);
+    expect(decode(run.stdout)).toEqual({
+      since: start,
+      count: 2,
+      entries: [
+        { when: "2026-11-30T15:30:00.000000+00:00", name: "Sun", entityId: "sun.sun", event: "above_horizon" },
+        { when: "2026-11-30T15:31:00.000000+00:00", name: "Home Assistant", entityId: null, event: "started" },
+      ],
+    });
   });
 });
 
