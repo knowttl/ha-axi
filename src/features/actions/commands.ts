@@ -5,7 +5,7 @@ import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { redactPayload } from "../../core/credentials/redact.ts";
 import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor } from "../../core/output/command.ts";
-import { connect, readJson, type Session } from "../../core/transport/rest.ts";
+import { connect, readEntityState, type Session } from "../../core/transport/rest.ts";
 import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
@@ -45,7 +45,6 @@ const callPayloadSchema = z.strictObject({
   target: z.record(z.string(), z.unknown()).optional(),
   data: z.record(z.string(), z.unknown()).optional(),
 });
-const excludeSchema = z.record(z.string(), z.unknown());
 const responseSchema = z.object({ response: z.unknown() });
 const eventReplySchema = z.object({ message: z.string() });
 
@@ -64,11 +63,7 @@ function entityIds(value: unknown): string[] {
 }
 
 async function readState(session: Session, entity: string, timeoutMs?: number): Promise<EntityState> {
-  const { entity_id, state, attributes } = await readJson(
-    session,
-    { method: "GET", path: `/api/states/${entity}`, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
-    stateFor(entity),
-  );
+  const { entity_id, state, attributes } = await readEntityState(session, entity, stateFor(entity), timeoutMs);
   return { entity_id, state, attributes };
 }
 
@@ -151,9 +146,8 @@ const actionsCall: Handler = async (args, context) => {
   const returnResponse = values["return-response"] === true;
   const write = open(values, context);
   const effective = { ...data, ...target };
-  const exclude = excludeSchema.safeParse(effective["exclude"]).data;
   const requested = entityIds(effective["entity_id"]);
-  const exclusion = Object.values(exclude ?? {}).some((ids) => (Array.isArray(ids) ? ids.length > 0 : typeof ids === "string"));
+  const exclusion = Object.hasOwn(effective, "exclude");
   const entities = exclusion ? [] : requested;
   let baseline: EntityState[] = [];
   const before = async () => {
@@ -208,7 +202,7 @@ const eventsFire: Handler = async (args, context) => {
   if (eventType === "" || Array.from(eventType).length > 64 || eventType === "." || eventType === "..") {
     throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 characters and cannot be . or ..");
   }
-  if (eventType.startsWith("homeassistant_") || DENIED_EVENTS.has(eventType)) {
+  if (eventType.startsWith("homeassistant_") || eventType.endsWith("_registry_updated") || DENIED_EVENTS.has(eventType)) {
     throw new AxiError("WRITE_DISABLED", `${eventType} is reserved by Home Assistant; nothing was sent`);
   }
   const data = (await payload(values, context.stdin)) ?? {};
