@@ -152,6 +152,16 @@ describe("dashboards list, get and resources", () => {
     expect(sends(ha, "lovelace/config").at(-1)).toEqual({ type: "lovelace/config", url_path: "probe-board" });
   });
 
+  it("redacts the strategy type in the summary as it does in the config", async () => {
+    const secret = "Bearer abcdefghijklmnop1234567890";
+    configs.set(null, { strategy: { type: secret } });
+    const ha = await serve();
+    const run = await runCli(["dashboards", "get"], env(ha));
+    expect(run.code).toBe(0);
+    expect(run.stdout).not.toContain("abcdefghijklmnop1234567890");
+    expect(decode(run.stdout)).toMatchObject({ kind: "strategy" });
+  });
+
   it("returns NOT_FOUND for a dashboard without a saved config or an unknown URL path, and INVALID_RESPONSE for a bad config", async () => {
     rows = [dashboard("empty-board"), dashboard("odd-board")];
     configs.set("odd-board", { title: "no views or strategy" });
@@ -210,6 +220,18 @@ describe("dashboards create, update and delete", () => {
     expect(sends(ha, "lovelace/dashboards/delete")).toEqual([{ type: "lovelace/dashboards/delete", dashboard_id: "ha_axi_probe" }]);
     expect(rows).toEqual([]);
     expect(journal()).toEqual(["intent", "executed_verified", "intent", "executed_verified", "intent", "executed_verified"]);
+  });
+
+  it("replays a retried delete by request ID after it succeeded, without resolving the dashboard again", async () => {
+    rows = [dashboard("probe-board")];
+    const ha = await serve();
+    const args = ["dashboards", "delete", "--url-path", "probe-board"];
+    const { confirm } = await confirmFor(args, ha);
+    const first = await apply(args, ha, confirm, undefined, ["--request-id", "retry-1"]);
+    expect([first.code, decode(first.stdout)]).toMatchObject([0, { outcome: "executed_verified" }]);
+    const again = await apply(args, ha, confirm, undefined, ["--request-id", "retry-1"]);
+    expect([again.code, decode(again.stdout)]).toMatchObject([0, { outcome: "executed_verified", replayed: true }]);
+    expect(sends(ha, "lovelace/dashboards/delete")).toEqual([{ type: "lovelace/dashboards/delete", dashboard_id: "probe_board" }]);
   });
 
   it("returns ALREADY_EXISTS when the URL path or its normalized ID is taken", async () => {

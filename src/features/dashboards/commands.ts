@@ -86,7 +86,7 @@ const get: Handler = async (args, context) => {
   if (config === null) {
     throw new AxiError("NOT_FOUND", `${where(urlPath)} has no saved config`, [`Run \`ha-axi dashboards save${urlPath === null ? "" : ` --url-path ${urlPath}`} (--payload-file <path> | --stdin)\` to save one`]);
   }
-  return { url_path: urlPath, ...summary(config), config: redactPayload(config, context.redactor) };
+  return { url_path: urlPath, ...z.record(z.string(), z.unknown()).parse(redactPayload(summary(config), context.redactor)), config: redactPayload(config, context.redactor) };
 };
 
 const resources: Handler = async (args, context) => {
@@ -162,12 +162,19 @@ const remove: Handler = async (args, context) => {
   const { values } = parse(args, { ...SELECT, ...URL_PATH_FLAG, ...WRITE_OPTIONS }, 0);
   const urlPath = urlPathOf(values["url-path"], true) ?? "";
   const write = open(values, context);
-  const current = await find(write.session, urlPath, context, values);
-  const before = () => Promise.resolve({ snapshot: current, changes: { before: current, after: null } });
+  let current: z.infer<typeof dashboardRow> | undefined;
+  const before = async () => {
+    current = await find(write.session, urlPath, context, values);
+    return { snapshot: current, changes: { before: current, after: null } };
+  };
+  const send = () => {
+    if (current === undefined) throw new AxiError("INVALID_ARGUMENT", "The dashboard was not read before the delete");
+    return { type: "lovelace/dashboards/delete", payload: { dashboard_id: current.id } };
+  };
   const verify = async (): Promise<Readback> => ({
-    outcome: (await readAll(write.session, context)).some((row) => row.id === current.id) ? "executed_mismatch" : "executed_verified",
+    outcome: (await readAll(write.session, context)).some((row) => row.id === current?.id) ? "executed_mismatch" : "executed_verified",
   });
-  return await runWrite({ grantId: "dashboards.delete", target: `dashboard ${urlPath}`, ws: { type: "lovelace/dashboards/delete", payload: { dashboard_id: current.id } }, before, verify }, values, write);
+  return await runWrite({ grantId: "dashboards.delete", target: `dashboard ${urlPath}`, ws: { type: "lovelace/dashboards/delete", payload: { url_path: urlPath } }, send, before, verify }, values, write);
 };
 
 export const handlers: Readonly<Record<string, Handler>> = {
