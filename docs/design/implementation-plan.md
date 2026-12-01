@@ -89,7 +89,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   A `call_service` refusal reported as `unauthorized`, or as `home_assistant_error` with the message `Unauthorized` when the token's user may not control the entity, returns `FORBIDDEN` through the same WebSocket error classifier that reads use.
   A WebSocket `not_found` reply returns `NOT_FOUND` through that classifier, and the write journal preserves it for replay.
-  Actual size is 537 net hand-written source lines against the ~450 estimate, plus 606 net TypeScript test and support lines.
+  Actual size is 534 net hand-written source lines against the ~450 estimate, plus 623 net TypeScript test and support lines.
 
 ## Compact unit overview
 

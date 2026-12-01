@@ -176,6 +176,8 @@ describe("AC-010 actions call", () => {
   it.each([
     { name: "a numeric entity ID", target: { entity_id: 123 } },
     { name: "a malformed entity ID", target: { entity_id: `${FLAG}, other` } },
+    { name: "consecutive underscores in a target entity ID", target: { entity_id: `${FLAG}, sensor.basement__temperature` } },
+    { name: "consecutive underscores in a target entity list", target: { entity_id: ["sensor.basement__temperature"] } },
     { name: "a mixed device list", target: { device_id: ["device", 123] } },
     { name: "an object area", target: { area_id: { id: "area" } } },
     { name: "a boolean floor", target: { floor_id: false } },
@@ -183,6 +185,8 @@ describe("AC-010 actions call", () => {
     { name: "an unknown selector", target: { entity_ids: [FLAG] } },
     { name: "a list exclusion", target: { exclude: [FLAG] } },
     { name: "a malformed excluded entity ID", target: { exclude: { entity_id: `${FLAG}, other` } } },
+    { name: "consecutive underscores in an excluded entity ID", target: { exclude: { entity_id: "sensor.basement__temperature" } } },
+    { name: "consecutive underscores in an excluded entity list", target: { exclude: { entity_id: ["sensor.basement__temperature"] } } },
     { name: "a numeric excluded device", target: { exclude: { device_id: 123 } } },
     { name: "an object excluded area", target: { exclude: { area_id: { id: "area" } } } },
     { name: "a boolean excluded floor", target: { exclude: { floor_id: false } } },
@@ -195,6 +199,19 @@ describe("AC-010 actions call", () => {
       expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
     }
     expect([ha.requests, ha.messages, journal()]).toEqual([[], [], []]);
+  });
+
+  it("omits unknown payload keys and values from validation errors", async () => {
+    const ha = await serve({});
+    const key = "f4027d56a8334c70a1ffaabd6b57d863";
+    const value = "e1885872ddd0477a9431111745432e96";
+    const unknown = { [key]: value };
+    for (const input of [unknown, { target: unknown }, { target: { exclude: unknown } }]) {
+      const run = await runCli(toggle, env(ha, { HA_AXI_TOKEN: "" }), JSON.stringify(input));
+      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
+      expect(run.stdout).not.toContain(key);
+      expect(run.stdout).not.toContain(value);
+    }
   });
 
   it("previews with no call under read-only mode, then sends call_service and reports the entity readback", async () => {

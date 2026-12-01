@@ -67,6 +67,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Preview and execute validate `target` before resolving credentials.
   Its selectors are `entity_id`, `device_id`, `area_id`, `floor_id`, and `label_id`, and `exclude` accepts those same selector keys.
   Selectors take strings or lists of strings, and the top-level `entity_id` also accepts comma-separated IDs or the special values `all` and `none`.
+  Excluded entity IDs must already be lowercase and contain no surrounding whitespace.
   Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
   The CLI trims and lowercases entity IDs for reads.
