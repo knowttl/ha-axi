@@ -15,6 +15,8 @@ const commands = [
     name,
     effect: "read",
   })),
+  { name: "helpers list", effect: "read" },
+  ...["create", "update", "delete"].map((name) => ({ name: `helpers ${name}`, effect: "write" })),
   { name: "api", effect: "passthrough" },
   { name: "ws", effect: "passthrough" },
   ...["entities", "devices", "areas", "floors", "labels"].flatMap((group) => [

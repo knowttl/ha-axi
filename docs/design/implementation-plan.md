@@ -122,6 +122,19 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The entity, device and area and floor update probes `P-017`, `P-017E` and `P-017D` stay pending for `S8`, so the offline tests use the recorded entity and label fixtures and the synthetic area, floor, entity and device replies.
   The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
   Actual size is 389 net hand-written source lines against the ~450 estimate, plus 343 net TypeScript test lines.
+- **`S6` as built:** `src/features/helpers/` ships the [helpers commands](../../skills/ha-axi/SKILL.md#commands).
+  One table in `types.ts` describes the nine helper types (required and optional fields as strict Zod shapes, the `<type>_id` key and the clearable fields), and `commands.ts` builds `helpers list`, `create`, `update` and `delete` from it.
+  Home Assistant replaces the whole stored helper on update (probe `P-019`), so `update` reads the helper, merges the payload over it, removes each `--clear-<field>` field and sends the whole record.
+  Fields stored as `null` are dropped from the merged record, because Home Assistant rejects `null` for optional helper fields.
+  The write coordinator gains an optional `send` on a WebSocket plan, which builds the request sent at dispatch from the state read during `before`, while the digest and the `--request-id` hash cover the requested change (payload plus cleared fields) and the before-state hash covers the stored helper.
+  Rejected: building the merged record when the plan is created, because a retried `--request-id` after the write was applied would then hash a different request.
+  `--clear-<field>` is accepted only for fields that stay absent when omitted, because Home Assistant restores a default for the others (such as a timer's `restore` and `duration`), so an absence readback would report a false mismatch; those fields are set to a value instead.
+  Create returns the generated helper ID under `details`, and every readback lists the type again, requiring each merged field to match and each cleared field to be absent.
+  Create sends no duplicate-name check, because Home Assistant generates a unique ID for a repeated name.
+  The Artium dispatch proof and the `artium-axi` inventory re-sync wait for a published release that includes `S6`, as for `S4a` to `S5`.
+  The non-boolean helper probes `P-019B` stay pending for `S8`, so the offline tests use the recorded `helper-input-boolean.json` and the synthetic `synthetic-helpers-other.json` records.
+  The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
+  Actual size is 267 net hand-written source lines against the ~550 estimate, plus 293 net TypeScript test lines.
 
 ## Compact unit overview
 
@@ -238,7 +251,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Key implementation requirements:** Entity `update` supports `area_id`, `labels`, `name`, `icon`, `disabled_by`, `hidden_by`, `new_entity_id` (preview warns explicitly on disable/rename hazards); device `update` supports `area_id`, `labels`, `name_by_user`, `disabled_by`; area/floor `create` returns generated `area_id`/`floor_id`; delete verifies absence via subsequent list readback.
 - **Observable pass condition:** `pnpm run check` proves all 5 list filters, label/area/floor CRUD, entity/device updates with hazard warnings, and Artium dispatch.
 
-### S6 - Helpers across all 9 types with read-modify-write (~550 LOC)
+### S6 - Helpers across all 9 types with read-modify-write (~550 LOC estimated, ~267 built)
 
 - **Stage:** Stage 4b | **Prerequisites:** `S1f`, `S3`
 - **Operations:** `OP-018`, `OP-019` | **Cases:** `AC-019`, `AC-020`

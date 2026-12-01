@@ -39,7 +39,7 @@ type Base = {
 };
 export type WritePlan = Base & (
   | { readonly rest: RestRequest; readonly verify: (response: RestResponse) => Promise<Readback> }
-  | { readonly ws: WsRequest; readonly verify: (response: WsResult) => Promise<Readback> }
+  | { readonly ws: WsRequest; readonly send?: () => WsRequest; readonly verify: (response: WsResult) => Promise<Readback> }
 );
 export type WriteContext = {
   readonly host: Host;
@@ -129,8 +129,9 @@ async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash"
 
 async function dispatch(plan: WritePlan, session: Session, redactor: Redactor): Promise<Readback> {
   if ("ws" in plan) {
-    const result = await mutateWs(session, plan.ws, "write");
-    if (!result.success) throw wsFailure(`WebSocket command ${plan.ws.type}`, result.error, redactor);
+    const request = plan.send?.() ?? plan.ws;
+    const result = await mutateWs(session, request, "write");
+    if (!result.success) throw wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
     return await readback(() => plan.verify(result));
   }
   const response = await mutateRest(session, plan.rest, "write");

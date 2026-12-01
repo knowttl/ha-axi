@@ -1,0 +1,95 @@
+{
+  "input_number": {
+    "idKey": "input_number_id",
+    "record": {
+      "id": "example_temp",
+      "name": "Example Temp",
+      "min": 15,
+      "max": 28,
+      "step": 0.5,
+      "mode": "slider",
+      "unit_of_measurement": "C",
+      "icon": "mdi:thermometer"
+    }
+  },
+  "input_text": {
+    "idKey": "input_text_id",
+    "record": {
+      "id": "example_note",
+      "name": "Example Note",
+      "min": 0,
+      "max": 100,
+      "mode": "text",
+      "pattern": null,
+      "icon": "mdi:text"
+    }
+  },
+  "input_select": {
+    "idKey": "input_select_id",
+    "record": {
+      "id": "example_mode",
+      "name": "Example Mode",
+      "options": [
+        "Home",
+        "Away",
+        "Sleep"
+      ],
+      "icon": "mdi:format-list-bulleted"
+    }
+  },
+  "input_datetime": {
+    "idKey": "input_datetime_id",
+    "record": {
+      "id": "example_alarm",
+      "name": "Example Alarm",
+      "has_date": false,
+      "has_time": true,
+      "icon": "mdi:clock"
+    }
+  },
+  "input_button": {
+    "idKey": "input_button_id",
+    "record": {
+      "id": "example_btn",
+      "name": "Example Button",
+      "icon": "mdi:gesture-tap-button"
+    }
+  },
+  "counter": {
+    "idKey": "counter_id",
+    "record": {
+      "id": "example_cnt",
+      "name": "Example Counter",
+      "initial": 0,
+      "step": 1,
+      "minimum": 0,
+      "maximum": 100,
+      "restore": true,
+      "icon": "mdi:counter"
+    }
+  },
+  "timer": {
+    "idKey": "timer_id",
+    "record": {
+      "id": "example_timer",
+      "name": "Example Timer",
+      "duration": "00:05:00",
+      "restore": true,
+      "icon": "mdi:timer"
+    }
+  },
+  "schedule": {
+    "idKey": "schedule_id",
+    "record": {
+      "id": "example_sched",
+      "name": "Example Schedule",
+      "monday": [
+        {
+          "from": "07:00:00",
+          "to": "22:00:00"
+        }
+      ],
+      "icon": "mdi:calendar-clock"
+    }
+  }
+}
