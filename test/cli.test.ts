@@ -5,6 +5,9 @@ import { z } from "zod";
 import { runCli } from "./support/run.ts";
 
 const commands = [
+  { name: "actions list", effect: "read" },
+  { name: "actions call", effect: "write" },
+  { name: "events fire", effect: "write" },
   ...["help", "auth status", "profile list", "profile set", "profile remove", "config path", "doctor", "status", "config check", "writes status", "writes pending",
     "logs list", "repairs list", "integrations list", "template render", "history get", "logbook list"].map((name) => ({
     name,
@@ -12,6 +15,9 @@ const commands = [
   })),
   { name: "api", effect: "passthrough" },
   { name: "ws", effect: "passthrough" },
+  { name: "states list", effect: "read" },
+  { name: "states get", effect: "read" },
+  { name: "states set", effect: "write" },
 ];
 const helpSchema = z.object({ commands: z.array(z.object({ name: z.string(), effect: z.string() })) });
 const packageVersion = z.object({ version: z.string() }).parse(JSON.parse(readFileSync("package.json", "utf8"))).version;

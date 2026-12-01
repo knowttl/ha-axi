@@ -1,0 +1,23 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": {
+    "input_boolean": {
+      "toggle": {
+        "name": "Toggle",
+        "description": "Toggles the helper.",
+        "fields": {},
+        "target": {
+          "entity": [
+            {
+              "domain": [
+                "input_boolean"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -49,7 +49,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The normalized request in the digest is `{transport: "rest", method, path, query, headers, body}` (body in base64, or `null`) or `{transport: "ws", type, payload}`.
   `PrivateFiles` gains a private append with `fsync`, using an initial newline on nonempty files so a torn record stays separate from later appends.
   The journal reader skips malformed records.
-  No dedicated write command exists before `S3`, so the gate matrix and crash recovery are proved through `test/support/write-probe.ts`, a test-only process that drives `runWrite` the way a `states.set` command would; `S3` proves `AC-026` again through `actions call`.
+  No dedicated write command existed before `S3`, so `S1e` proved the gate matrix and crash recovery through a test-only process that drove `runWrite` the way a `states.set` command would; `S3` replaces it with the real commands (see the `S3` as-built note).
   `writes status <entryId>` and `writes pending` ship in `src/features/core/writes-status.ts`, since the design lists both and no later unit owns them.
   The shared redactor adds [nested signed URL handling](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) because the journal stores caller-supplied targets.
   Actual size: about 570 net hand-written source lines and 330 added test lines, above the ~400 estimate and within the ~800 ceiling.
@@ -71,6 +71,18 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   See the [opt-in Artium check](../testing.md#opt-in-artium-check) for the conditions under which it runs or skips.
   Actual size is 218 net hand-written source lines against the ~350 estimate, plus 326 net TypeScript test and support lines.
+- **`S3` as built:** `src/features/states/` ships `states list`, `states get` and `states set`, and `src/features/actions/` ships `actions list`, `actions call` and `events fire`, since the foundation names no events feature.
+  The bare `ha-axi` home summary lives in `src/features/core/home.ts`; `src/cli.ts` runs it when the first argument is absent or a flag, so `ha-axi --profile home` works and unknown flags still return `INVALID_ARGUMENT`.
+  It reads `GET /api/config`, `GET /api/states`, `repairs/list_issues` and `system_log/list` in parallel.
+  The [command usage](../../skills/ha-axi/SKILL.md#commands) records the payloads and readback rules.
+  The before-state in each digest is `{entity_id, state, attributes}` per targeted entity (`null` for an entity that `states set` creates), so timestamp-only updates between preview and execute do not invalidate a confirmation.
+  `actions call` polls targeted entities for up to 2 seconds, every 250 milliseconds, and reports `executed_verified` on any observed change and `executed_unverified` otherwise; it never reports a mismatch because an action's expected end state is unknown.
+  Its hard-deny returns `WRITE_DISABLED` (a write-policy refusal) and lowercases the action first, because Home Assistant lowercases the domain and service it receives.
+  Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
+  The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, the WebSocket rejection and `writes.log` redaction tests drive `actions call`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
+  The `TYPE-003` runtime proof is `states get` on `fixtures/synthetic-malformed-state.json` returning `INVALID_RESPONSE`.
+  The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
+  Actual size is 376 net hand-written source lines against the ~450 estimate, plus 223 net TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -153,7 +165,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, integration config entries, `text/plain` template render and history rows.
   See the [as-built notes](#amendments-2026-11-30) for the hosted verification deferral.
 
-### S3 - States, bare home summary, actions, and events (~450 LOC)
+### S3 - States, bare home summary, actions, and events (~450 LOC estimated, ~376 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`, `S2`
 - **Operations:** `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-026` | **Cases:** `TYPE-003` (malformed state), `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-026`, `AC-027`, `AC-028`

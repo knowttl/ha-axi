@@ -12,6 +12,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 
 ## Commands
 
+- `ha-axi [--profile <name>] [--config <path>]` with no command: print a home summary with the Home Assistant version, state and location, entity counts by domain, the active repair count, the warning and error count with the three most recent entries, and next steps.
 - `ha-axi help` (or `ha-axi --help`): list every command with its effect (`read`, `write` or `passthrough`).
 - `ha-axi --version`: print the installed version.
 - `ha-axi auth status [--profile <name>] [--config <path>]`: show the selected profile, how it was selected, the origin, the token source (`env:<VAR>` or `file:<path>`), file protection, read-only state and write grants. It resolves the token but never prints it.
@@ -43,6 +44,22 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Both commands take `--since` as a positive integer without leading zeroes followed by `s`, `m`, `h` or `d`, from 1 second to 365 days.
 - Every diagnostics command accepts `--profile <name>` and `--config <path>`.
   An empty list prints `count: 0` and replaces the rows with `0 results: <context>`.
+- `ha-axi states list [--domain <domain>]`: list entities sorted by ID with `entity_id`, `state`, `friendly_name` and `last_changed`.
+- `ha-axi states get <entity_id>`: show one entity's state, `last_changed`, `last_updated` and redacted attributes; an unknown entity returns `NOT_FOUND`.
+- `ha-axi actions list [--domain <domain>]`: list actions as `<domain>.<action>` with name, description, field names and target schema.
+- Every states and actions command accepts `--profile <name>` and `--config <path>`, and an empty list prints `0 results`.
+- The dedicated write commands below preview by default and apply only with `--execute --confirm <digest>` (see the safety model); each also accepts `--request-id <id>`.
+  Their JSON input comes from `--payload-file <path>` or `--stdin` and must be one JSON object.
+- `ha-axi states set <entity_id> <state> [--payload-file <path> | --stdin]` (grant `states.set`): post the state to Home Assistant's state machine, with the optional JSON object as the entity's attributes.
+  Home Assistant replaces the entity's attributes with the ones sent, so include every attribute to keep.
+  The readback reports `executed_verified` when the state and every sent attribute match, and `READBACK_MISMATCH` otherwise.
+- `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
+  With entity IDs in `target.entity_id` or `data.entity_id`, it reads those entities before and for up to 2 seconds after the call, reports each `before` and `after` state and returns `executed_verified` once any of them changed.
+  An entity that has not changed yet, or a target without entity IDs, returns `executed_unverified`; check Home Assistant for the effect.
+  `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.
+  `hassio` actions, `homeassistant.restart` and `homeassistant.stop` are refused in any letter case with `WRITE_DISABLED` before anything is sent, even as a preview.
+- `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
+  Home Assistant only acknowledges the event, so the outcome is `executed_unverified` with its reply message.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
