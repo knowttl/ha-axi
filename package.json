@@ -1,6 +1,6 @@
 {
   "name": "@knowttl/ha-axi",
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.0",
   "description": "Home Assistant OS core admin AXI CLI for agents (strict TypeScript, standalone and via artium-axi)",
   "license": "MIT",
   "type": "module",
@@ -19,6 +19,9 @@
     "README.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=24.11.0"
   },
