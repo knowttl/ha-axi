@@ -1,0 +1,22 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": [
+    {
+      "name": "homeassistant.components.example",
+      "message": [
+        "Example warning message from integration"
+      ],
+      "level": "WARNING",
+      "source": [
+        "components/example/sensor.py",
+        42
+      ],
+      "timestamp": 1796073600.123,
+      "exception": "",
+      "count": 2,
+      "first_occurred": 1796070000.456
+    }
+  ]
+}

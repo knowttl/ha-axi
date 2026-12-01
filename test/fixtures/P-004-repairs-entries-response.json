@@ -1,0 +1,30 @@
+{
+  "repairs": {
+    "id": 1,
+    "type": "result",
+    "success": true,
+    "result": {
+      "issues": []
+    }
+  },
+  "config_entries": {
+    "id": 2,
+    "type": "result",
+    "success": true,
+    "result": [
+      {
+        "entry_id": "01EXAMPLECONFIGENTRY000001",
+        "domain": "sun",
+        "title": "Sun",
+        "source": "import",
+        "state": "loaded",
+        "disabled_by": null,
+        "reason": null,
+        "created_at": 1730000000.0,
+        "modified_at": 1730000000.0
+      }
+    ]
+  },
+  "sanitization": "Reduced config_entries to one generic entry and replaced entry_id.",
+  "observedOutcome": "repairs/list_issues returned {issues: []}; config_entries/get returned loaded integration config entries."
+}

@@ -13,6 +13,7 @@ Unit `S1c` adds the REST transport, `doctor`, `status`, `config check` and the r
 Unit `S1d` adds the WebSocket transport and the raw `ws` fallback.
 Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) and local write journal inspection.
 Unit `S1f` (`ha-axi` side) names the npm package `@knowttl/ha-axi` and ships the [hosted integration artifacts](docs/design/design.md#artium-hosted-contract-s1f).
+Unit `S2` adds the diagnostics commands: `logs list`, `repairs list`, `integrations list`, `template render`, `history get` and `logbook list`.
 The package is awaiting its first npm release.
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
@@ -54,6 +55,8 @@ node dist/cli.js auth status --profile home
 node dist/cli.js doctor --profile home
 node dist/cli.js api GET /api/calendars --profile home
 node dist/cli.js ws get_config --profile home
+node dist/cli.js logs list --level warning --profile home
+node dist/cli.js history get sun.sun --since 1h --profile home
 ```
 
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.

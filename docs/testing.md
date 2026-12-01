@@ -68,6 +68,7 @@ Units that need an upstream use the controlled fake HTTPS Home Assistant server 
 `test/support/fake-ha.ts` records HTTP requests, WebSocket upgrade requests and WebSocket client messages, and generates a throwaway CA and server certificate with `openssl` for each HTTPS server.
 It simulates Cloudflare Error 1010 on either transport when the `User-Agent` lacks the `ha-axi/` prefix or when a test forces the block.
 The REST handler answers `401` for a wrong bearer token and serves the routes supplied by the test for a valid token.
+A route key ending in `*` matches any path with that prefix, for paths that embed a timestamp.
 The WebSocket handler validates the `auth` frame and sends test-supplied replies that can use the incoming command ID.
 Tests can load sanitized or synthetic payloads from `test/fixtures/`, which holds fixtures copied unchanged from the evidence pack (the SHA-256 of each file matches the pack manifest).
 Live behaviour is observed only through opt-in `S8` commissioning, recorded separately from this gate.

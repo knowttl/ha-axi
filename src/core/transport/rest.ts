@@ -61,7 +61,11 @@ export async function readJson<T>(session: Session, request: ReadRequest, schema
   } catch {
     throw new AxiError("INVALID_RESPONSE", `${label} did not return JSON`);
   }
-  const parsed = schema.safeParse(json);
+  return validate(json, schema, label);
+}
+
+export function validate<T>(value: unknown, schema: z.ZodType<T>, label: string): T {
+  const parsed = schema.safeParse(value);
   if (parsed.success) return parsed.data;
   const [issue] = parsed.error.issues;
   const field = issue?.path.map(String).join(".") ?? "";
