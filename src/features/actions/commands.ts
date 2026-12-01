@@ -33,7 +33,6 @@ const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
 const DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
-const INDIRECT_SELECTORS = ["area_id", "device_id", "floor_id", "label_id"] as const;
 
 const fieldSectionSchema = z.object({ fields: z.record(z.string(), z.unknown()) });
 const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
@@ -77,7 +76,7 @@ async function observe(session: Session, before: readonly EntityState[]) {
   const deadline = performance.now() + READBACK_WAIT_MS;
   let changed = false;
   const watch = async (base: EntityState) => {
-    let latest: PromiseSettledResult<EntityState> | undefined;
+    let latest: PromiseSettledResult<EntityState | null> | undefined;
     while (!changed) {
       const remaining = deadline - performance.now();
       if (remaining <= 0) break;
@@ -87,7 +86,10 @@ async function observe(session: Session, before: readonly EntityState[]) {
         latest = { status: "fulfilled", value };
         if (!isDeepStrictEqual(value, base)) changed = true;
       } catch (reason) {
-        if (latest?.status !== "fulfilled") latest = { status: "rejected", reason };
+        if (reason instanceof AxiError && reason.code === "NOT_FOUND" && performance.now() < deadline) {
+          latest = { status: "fulfilled", value: null };
+          changed = true;
+        } else if (latest?.status !== "fulfilled") latest = { status: "rejected", reason };
       }
       const wait = Math.min(READBACK_POLL_MS, deadline - performance.now());
       if (changed || wait <= 0) break;
@@ -151,14 +153,8 @@ const actionsCall: Handler = async (args, context) => {
   const effective = { ...data, ...target };
   const exclude = excludeSchema.safeParse(effective["exclude"]).data;
   const requested = entityIds(effective["entity_id"]);
-  const excludedIds = entityIds(exclude?.["entity_id"]);
-  const indirectExclusion = excludedIds.some((entity) => entity.startsWith("group.")) || INDIRECT_SELECTORS.some((key) => {
-    const ids = exclude?.[key];
-    return Array.isArray(ids) ? ids.length > 0 : typeof ids === "string";
-  });
-  const excluded = new Set(excludedIds);
-  const entities = indirectExclusion ? [] : requested.filter((entity) => !excluded.has(entity));
-  const labeled = indirectExclusion ? requested : entities;
+  const exclusion = Object.values(exclude ?? {}).some((ids) => (Array.isArray(ids) ? ids.length > 0 : typeof ids === "string"));
+  const entities = exclusion ? [] : requested;
   let baseline: EntityState[] = [];
   const before = async () => {
     baseline = await Promise.all(entities.map((entity) => readState(write.session, entity)));
@@ -170,13 +166,13 @@ const actionsCall: Handler = async (args, context) => {
       ? (reply.success && reply.data.response !== undefined ? { response: reply.data.response } : { responseMissing: true })
       : {};
     if (entities.length === 0) {
-      const readback = indirectExclusion ? "indirect exclusion could not be resolved" : "no entity target";
+      const readback = exclusion ? "exclusions are not resolved locally" : "no entity target";
       return { outcome: "executed_unverified", details: { ...response, readback } };
     }
     const observed = await observe(write.session, baseline);
     const states = baseline.map(({ entity_id, state }, index) => {
       const read = observed.after[index];
-      return { entity_id, before: state, after: read?.status === "fulfilled" ? read.value.state : null };
+      return { entity_id, before: state, after: read?.status === "fulfilled" ? (read.value?.state ?? "absent") : null };
     });
     const failure = observed.after.find((read) => read?.status === "rejected");
     const error: unknown = failure?.reason;
@@ -196,7 +192,7 @@ const actionsCall: Handler = async (args, context) => {
   return await runWrite(
     {
       grantId: "actions.call",
-      target: labeled.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${labeled.join(", ")}`,
+      target: requested.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${requested.join(", ")}`,
       ws: { type: "call_service", payload: payloadFields },
       ...(entities.length === 0 ? {} : { before }),
       verify,

@@ -66,11 +66,12 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
   Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
-  The CLI trims and lowercases entity IDs for reads and leaves out IDs listed in the effective `exclude.entity_id`.
-  A string or nonempty list in `exclude.area_id`, `exclude.device_id`, `exclude.floor_id` or `exclude.label_id`, or a `group.*` ID in `exclude.entity_id`, skips both the preview snapshot and readback.
+  The CLI trims and lowercases entity IDs for reads.
+  Any nonempty value in the effective `exclude` skips both the preview snapshot and readback, because Home Assistant resolves areas, devices, floors, labels and groups before subtracting them.
   In that case, an acknowledged call returns `executed_unverified` with a readback note.
   When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently under a shared 2-second deadline after the call.
-  Readback reports each `before` state and the latest `after` state read within the deadline, with `after: null` when no read succeeded within that window.
+  Readback reports each `before` state and the latest `after` state read within the deadline, with `after: absent` when the entity no longer exists and `after: null` when no read succeeded within that window.
+  An entity that disappears counts as a change.
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.

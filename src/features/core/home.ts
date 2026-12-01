@@ -8,7 +8,7 @@ const WARNING_LEVELS = new Set(["WARNING", "ERROR", "CRITICAL"]);
 const RECENT_WARNINGS = 3;
 
 const configSchema = z.object({ version: z.string(), state: z.string(), location_name: z.string() });
-const statesSchema = z.array(stateSchema);
+const statesSchema = z.array(stateSchema.pick({ entity_id: true }));
 const repairsSchema = z.object({ issues: z.array(z.object({ ignored: z.boolean() })) });
 const systemLogSchema = z.array(z.object({
   message: z.tuple([z.string()], z.string()),

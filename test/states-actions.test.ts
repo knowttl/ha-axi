@@ -232,7 +232,7 @@ describe("AC-010 actions call", () => {
       call_service: {
         frames: (id) => {
           routes[`GET /api/states/${FLAG}`] = { json: flagState("on") };
-          routes[`GET /api/states/${other}`] = { status: 404 };
+          routes[`GET /api/states/${other}`] = { status: 500, text: "500: Internal Server Error" };
           return [{ ...CALL_RESULT, id }];
         },
       },
@@ -270,49 +270,33 @@ describe("AC-010 actions call", () => {
     });
   });
 
-  it.each(["target", "data"] as const)("applies %s exclusions to the target, baseline and readback", async (source) => {
-    const other = "input_boolean.other";
-    const routes: Record<string, Reply> = {
-      [`GET /api/states/${FLAG}`]: { json: flagState("off") },
-      [`GET /api/states/${other}`]: { json: { ...flagState("off"), entity_id: other } },
-    };
-    const ha = await serve(routes, {
-      call_service: {
-        frames: (id) => {
-          routes[`GET /api/states/${other}`] = { json: { ...flagState("on"), entity_id: other } };
-          return [{ ...CALL_RESULT, id }];
-        },
-      },
-    });
-    const exclude = { entity_id: other };
-    const target = { entity_id: [FLAG, other], ...(source === "target" ? { exclude } : {}) };
-    const data = source === "data" ? { exclude } : { exclude: { area_id: "garden" } };
-    const input = JSON.stringify({ target, data });
-    const { run, output } = await previewThenExecute(toggle, ha, input);
-    expect(run.code).toBe(0);
-    expect(output).toMatchObject({
-      outcome: "executed_unverified",
-      target: `input_boolean.toggle on ${FLAG}`,
-      details: { states: [{ entity_id: FLAG, before: "off", after: "off" }] },
-    });
-    expect(ha.requests.filter((request) => request.url === `/api/states/${other}`)).toEqual([]);
-  });
-
   it.each([
+    { name: "a target entity exclusion", payload: { target: { entity_id: [FLAG, "input_boolean.other"], exclude: { entity_id: "input_boolean.other" } } } },
+    { name: "a data entity exclusion", payload: { target: { entity_id: FLAG }, data: { exclude: { entity_id: ["lock.group"] } } } },
     { name: "an area list", payload: { target: { entity_id: FLAG, exclude: { area_id: ["garden"] } } } },
     { name: "an area named none", payload: { target: { entity_id: FLAG, exclude: { area_id: "none" } } } },
-    { name: "an excluded group", payload: { target: { entity_id: FLAG }, data: { exclude: { entity_id: ["group.garden"] } } } },
   ])("skips baseline and readback for $name", async ({ payload }) => {
     const ha = await serve({}, { call_service: result(CALL_RESULT["result"]) });
     const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify(payload));
     expect(run.code).toBe(0);
-    expect(output).toMatchObject({
-      outcome: "executed_unverified",
-      target: `input_boolean.toggle on ${FLAG}`,
-      details: { readback: "indirect exclusion could not be resolved" },
-    });
+    expect(output).toMatchObject({ outcome: "executed_unverified", details: { readback: "exclusions are not resolved locally" } });
     expect(ha.requests.map(({ url }) => url)).toEqual(["/api/websocket"]);
     expect(journal()).toEqual(["intent", "executed_unverified"]);
+  });
+
+  it("verifies a call whose targeted entity disappears during readback", async () => {
+    const routes: Record<string, Reply> = { [`GET /api/states/${FLAG}`]: { json: flagState("off") } };
+    const ha = await serve(routes, {
+      call_service: {
+        frames: (id) => {
+          routes[`GET /api/states/${FLAG}`] = { status: 404, json: loadFixture("rest-404-entity.json") };
+          return [{ ...CALL_RESULT, id }];
+        },
+      },
+    });
+    const { run, output } = await previewThenExecute(toggle, ha, flagTarget);
+    expect(run.code).toBe(0);
+    expect(output).toMatchObject({ outcome: "executed_verified", details: { states: [{ entity_id: FLAG, before: "off", after: "absent" }] } });
   });
 
   it("returns response data for a non-entity target with --return-response and skips entity readback", async () => {
@@ -516,8 +500,15 @@ describe("AC-027 bare home summary", () => {
       { "GET /api/config": { json: loadFixture("core-config.json") }, "GET /api/states": { json: [light("light.porch"), SUN, light("light.kitchen")] } },
       { "repairs/list_issues": result({ issues: [issue, { ...issue, issue_id: "old", ignored: true }] }), "system_log/list": result([warning, error, info]) },
     );
+    const bare = await runCli([], env(ha));
     const run = await runCli(["--profile", "home"], env(ha));
-    expect(run.code).toBe(0);
+    expect([bare.code, run.code]).toEqual([0, 0]);
+    expect(decode(bare.stdout)).toEqual({ ...record.parse(decode(run.stdout)), help: [
+      "Run `ha-axi states list --domain <domain>` to list a domain's entities",
+      "Run `ha-axi repairs list` to see the active repair issues",
+      "Run `ha-axi logs list --level warning` for every warning and error",
+      "Run `ha-axi --help` to list every command",
+    ] });
     expect(decode(run.stdout)).toEqual({
       homeAssistant: { version: "2026.11.3", state: "RUNNING", location: "Example Home" },
       entities: 3,
