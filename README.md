@@ -2,7 +2,7 @@
 
 Home Assistant OS core admin AXI CLI for agents (strict TypeScript, standalone and via artium-axi).
 
-`ha-axi` gives an AI agent UI-free command-line management of a Home Assistant OS instance: core and diagnostics, states, actions, events, automations, scripts, scenes, registries, helpers, dashboards, and raw REST and WebSocket fallbacks.
+`ha-axi` gives an AI agent UI-free command-line access to Home Assistant OS core commands, diagnostics and raw REST and WebSocket fallbacks.
 It follows the AXI Credential Standard v2 (with one approved standalone deviation for local LAN HTTP) and sends no telemetry.
 
 ## Status

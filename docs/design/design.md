@@ -89,16 +89,19 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 
 ### Global conventions
 
-- **Content first:** Bare `ha-axi` renders a compact home summary (version, entity counts by domain, active repairs, recent warnings, next steps).
+- **Content first:** Bare `ha-axi` currently lists commands and their effects.
+  The compact home summary is planned for [S3](implementation-plan.md#s3---states-bare-home-summary-actions-and-events-450-loc).
 - **Output:** TOON by default with 3 to 5 columns, pre-computed counts and explicit `0 results`.
   Unknown flags return `INVALID_ARGUMENT`.
   Truncation with `--full` and structured output with `--json` are planned.
+- **Arguments:** `--` ends option parsing and treats subsequent arguments as positionals.
 - **Auth & config commands:** Defined in [credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) (`auth status`, `profile list`, `profile set`, `profile remove`, `config path`, `doctor`).
 - **Write journal inspection:** See the [journal commands](#write-journal-inspection).
 
 ### Native command groups
 
 - **Diagnostics:** `status`, `config check`, `logs list [--level ...]`, `repairs list`, `integrations list`, `template render <expr>`, `history get <entity_id> --since <dur>`, `logbook list [--entity ...] --since <dur>`
+  The S2 diagnostics commands apply the same free-text redaction as the [raw fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) to message and result text before encoding.
 - **States, actions & events:** `states {list,get,set}`, `actions {list,call [--payload-file <path> | --stdin]}`, `events fire <event_type> [--payload-file <path> | --stdin]`
 - **Automations, scripts & scenes:** `automations {list,get,traces,trace-get,create,update,delete}`, `scripts {list,get,create,update,delete}`, `scenes {list,get,create,update,delete}` (all create/update accept `--payload-file <path> | --stdin`)
 - **Registries:** `registries {entities,devices,areas,floors,labels} list`, plus `create`/`update`/`delete` on labels, areas, floors and `update` on entities/devices

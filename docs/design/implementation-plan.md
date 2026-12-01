@@ -67,7 +67,8 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   `history get` and `logbook list` send the start time in the path and the current time as `end_time`, preserving milliseconds, because Home Assistant otherwise ends the window one day after the start.
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
   The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
-  The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding, so `pnpm run check:artium` skips without `ARTIUM_AXI_REPO`.
+  The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
+  See the [opt-in Artium check](../testing.md#opt-in-artium-check) for the conditions under which it runs or skips.
   Actual size is 218 net hand-written source lines against the ~350 estimate, plus 301 net TypeScript test and support lines.
 
 ## Compact unit overview
