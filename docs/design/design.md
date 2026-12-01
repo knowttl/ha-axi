@@ -89,8 +89,8 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 
 ### Global conventions
 
-- **Content first:** Bare `ha-axi` currently lists commands and their effects.
-  The compact home summary is planned for [S3](implementation-plan.md#s3---states-bare-home-summary-actions-and-events-450-loc).
+- **Content first:** Bare `ha-axi` (optionally with `--profile` or `--config`) prints the compact home summary: version, entity counts by domain, active repairs, recent warnings and next steps.
+  `ha-axi --help` lists commands and their effects.
 - **Output:** TOON by default with 3 to 5 columns, pre-computed counts and explicit `0 results`.
   Unknown flags return `INVALID_ARGUMENT`.
   Truncation with `--full` and structured output with `--json` are planned.
@@ -103,7 +103,10 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 - **Diagnostics:** See the [diagnostics command usage](../../skills/ha-axi/SKILL.md#commands).
   The S2 diagnostics commands apply the same free-text redaction as the [raw fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) before encoding.
   Home Assistant controls logbook access for the selected token, and `ha-axi` applies no additional access policy.
-- **States, actions & events:** `states {list,get,set}`, `actions {list,call [--payload-file <path> | --stdin]}`, `events fire <event_type> [--payload-file <path> | --stdin]`
+- **States, actions & events:** `states {list,get,set}`, `actions {list,call [--payload-file <path> | --stdin]}`, `events fire <event_type> [--payload-file <path> | --stdin]`.
+  See the [command usage](../../skills/ha-axi/SKILL.md#commands) for payloads and readback outcomes.
+  The `actions call` hard-deny matches the domain and action case-insensitively and returns `WRITE_DISABLED` before credentials are resolved, for previews too.
+  It sends only `call_service`, so it can never send `execute_script`.
 - **Automations, scripts & scenes:** `automations {list,get,traces,trace-get,create,update,delete}`, `scripts {list,get,create,update,delete}`, `scenes {list,get,create,update,delete}` (all create/update accept `--payload-file <path> | --stdin`)
 - **Registries:** `registries {entities,devices,areas,floors,labels} list`, plus `create`/`update`/`delete` on labels, areas, floors and `update` on entities/devices
 - **Helpers:** `helpers list [--type <type>]`, `helpers {create,update,delete} <type> ...` (`--clear-<field>` on update)

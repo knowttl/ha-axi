@@ -1,11 +1,15 @@
+import { isUtf8 } from "node:buffer";
+import { readFileSync } from "node:fs";
 import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
 import { encode } from "@toon-format/toon";
-import { AxiError } from "../credentials/errors.ts";
+import { z } from "zod";
+import { AxiError, errnoCode } from "../credentials/errors.ts";
 import type { Host } from "../credentials/paths.ts";
 import type { PrivateFiles } from "../credentials/private-file.ts";
 import type { Redactor } from "../credentials/redact.ts";
 
 export type Output = Record<string, unknown>;
+export type JsonObject = Readonly<Record<string, unknown>>;
 export type Context = {
   readonly host: Host;
   readonly files: PrivateFiles;
@@ -16,9 +20,12 @@ export type Context = {
 export type Handler = (args: readonly string[], context: Context) => Output | Promise<Output>;
 
 const SECRET_NAME = /token|secret|passw|key|credential|bearer|auth/i;
+const ENTITY_ID = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*\.[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
+const jsonObjectSchema = z.custom<JsonObject>((value) => typeof value === "object" && value !== null && !Array.isArray(value));
 
 export const CONFIG = { config: { type: "string" } } as const;
 export const SELECT = { ...CONFIG, profile: { type: "string" } } as const;
+export const PAYLOAD = { "payload-file": { type: "string" }, stdin: { type: "boolean" } } as const;
 
 export const secretName = (name: string): boolean => SECRET_NAME.test(name);
 
@@ -58,6 +65,45 @@ export const selector = (values: { readonly config?: string | undefined; readonl
   ...(values.config === undefined ? {} : { config: values.config }),
   ...(values.profile === undefined ? {} : { profile: values.profile }),
 });
+
+export const isEntityId = (value: string): boolean => ENTITY_ID.test(value);
+
+export function entityId(value: string, flag: string): string {
+  if (!isEntityId(value)) throw new AxiError("INVALID_ARGUMENT", `${flag} must be an entity ID such as sun.sun`);
+  return value;
+}
+
+export const listing = (name: string, rows: readonly Output[], empty: string): Output =>
+  rows.length > 0 ? { count: rows.length, [name]: rows } : { count: 0, [name]: `0 results: ${empty}` };
+
+export function readInput(path: string, flag: string): Buffer {
+  try {
+    return readFileSync(path);
+  } catch (error) {
+    throw new AxiError("INVALID_ARGUMENT", `${flag} ${path} cannot be read (${errnoCode(error) ?? "unknown error"})`);
+  }
+}
+
+export async function payload(
+  values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined },
+  stdin: () => Promise<Buffer>,
+): Promise<JsonObject | undefined> {
+  const file = values["payload-file"];
+  if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --payload-file and --stdin");
+  const source = file !== undefined ? readInput(file, "--payload-file") : values.stdin === true ? await stdin() : undefined;
+  if (source === undefined) return undefined;
+  const flag = file !== undefined ? "--payload-file" : "--stdin";
+  if (!isUtf8(source)) throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid UTF-8`);
+  let json: unknown;
+  try {
+    json = JSON.parse(source.toString("utf8"));
+  } catch {
+    throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid JSON`);
+  }
+  const parsed = jsonObjectSchema.safeParse(json);
+  if (!parsed.success) throw new AxiError("INVALID_ARGUMENT", `${flag} must contain a JSON object`);
+  return parsed.data;
+}
 
 export const render = (value: Output, redactor: Redactor): string => `${redactor.output(encode(value))}\n`;
 

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
-import { type Context, type Handler, type Output, parse, SELECT, selector } from "../../core/output/command.ts";
+import { type Context, entityId, type Handler, listing, parse, SELECT, selector } from "../../core/output/command.ts";
 import { connect, readJson, readRest, type Session, statusError } from "../../core/transport/rest.ts";
 import { readWsJson } from "../../core/transport/ws.ts";
 
@@ -10,7 +10,6 @@ const DURATION = /^([1-9]\d*)([smhd])$/;
 const DAY_MS = 86_400_000;
 const UNIT_MS: Readonly<Record<string, number>> = { s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
 const MAX_WINDOW_MS = 365 * DAY_MS;
-const ENTITY_ID = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*\.[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
 const MAX_TEMPLATE_BYTES = 16 * 1024 * 1024;
 
 const systemLogSchema = z.array(z.object({
@@ -44,14 +43,6 @@ type Selector = { readonly config?: string | undefined; readonly profile?: strin
 
 function open(values: Selector, { host, files, redactor, userAgent }: Context): Session {
   return connect(selectProfile(selector(values), host, files), host, files, redactor, userAgent);
-}
-
-const listing = (name: string, rows: readonly Output[], empty: string): Output =>
-  rows.length > 0 ? { count: rows.length, [name]: rows } : { count: 0, [name]: `0 results: ${empty}` };
-
-function entityId(value: string, flag: string): string {
-  if (!ENTITY_ID.test(value)) throw new AxiError("INVALID_ARGUMENT", `${flag} must be an entity ID such as sun.sun`);
-  return value;
 }
 
 function window(since: string | undefined): { readonly start: string; readonly end: string } {

@@ -3,6 +3,28 @@ import type { Registry } from "../core/registry/types.ts";
 export const registry: Registry = {
   "features": [
     {
+      "name": "actions",
+      "commands": [
+        {
+          "name": "actions list",
+          "effect": "read",
+          "summary": "List actions (services) with name, description, fields and target schema, optionally for one --domain"
+        },
+        {
+          "name": "actions call",
+          "effect": "write",
+          "grantId": "actions.call",
+          "summary": "Call an action with an optional target and data, reading back targeted entities; hassio actions, restart and stop are refused"
+        },
+        {
+          "name": "events fire",
+          "effect": "write",
+          "grantId": "events.fire",
+          "summary": "Fire a custom event with optional event data; Home Assistant only acknowledges it"
+        }
+      ]
+    },
+    {
       "name": "core",
       "commands": [
         {
@@ -111,6 +133,27 @@ export const registry: Registry = {
           "name": "ws",
           "effect": "passthrough",
           "summary": "Send a WebSocket command; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused"
+        }
+      ]
+    },
+    {
+      "name": "states",
+      "commands": [
+        {
+          "name": "states list",
+          "effect": "read",
+          "summary": "List entity states with entity ID, state, friendly name and last change, optionally for one --domain"
+        },
+        {
+          "name": "states get",
+          "effect": "read",
+          "summary": "Show one entity's state, attributes and last change"
+        },
+        {
+          "name": "states set",
+          "effect": "write",
+          "grantId": "states.set",
+          "summary": "Set an entity's state and attributes in Home Assistant's state machine, with readback"
         }
       ]
     }

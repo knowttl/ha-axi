@@ -1,0 +1,175 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { z } from "zod";
+import { selectProfile } from "../../core/credentials/config.ts";
+import { AxiError } from "../../core/credentials/errors.ts";
+import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector } from "../../core/output/command.ts";
+import { connect, readJson, type Session } from "../../core/transport/rest.ts";
+import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
+import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
+
+const SLUG = /^[\p{Nd}a-z_]+$/u;
+const EVENT_TYPE = /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,63}$/;
+const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
+const DENIED_DOMAINS = new Set(["hassio"]);
+const READBACK_WAIT_MS = 2_000;
+const READBACK_POLL_MS = 250;
+
+const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
+  name: z.string().optional(),
+  description: z.string().optional(),
+  fields: z.record(z.string(), z.unknown()).optional(),
+  target: z.unknown().optional(),
+})));
+const callPayloadSchema = z.strictObject({
+  target: z.record(z.string(), z.unknown()).optional(),
+  data: z.record(z.string(), z.unknown()).optional(),
+});
+const entityStateSchema = z.object({ entity_id: z.string(), state: z.string(), attributes: z.record(z.string(), z.unknown()) });
+const responseSchema = z.object({ response: z.unknown() });
+const eventReplySchema = z.object({ message: z.string() });
+
+type EntityState = z.infer<typeof entityStateSchema>;
+
+function open(values: { readonly config?: string | undefined; readonly profile?: string | undefined }, context: Context): WriteContext {
+  const { host, files, redactor, userAgent } = context;
+  const selection = selectProfile(selector(values), host, files);
+  return { host, files, redactor, selection, session: connect(selection, host, files, redactor, userAgent) };
+}
+
+function entityIds(...values: readonly unknown[]): string[] {
+  const ids = values.flatMap((value) => {
+    const list = typeof value === "string" ? value.split(",") : Array.isArray(value) ? value : [];
+    return list.flatMap((item: unknown) => (typeof item === "string" && isEntityId(item.trim()) ? [item.trim()] : []));
+  });
+  return [...new Set(ids)].sort();
+}
+
+const readStates = (session: Session, entities: readonly string[]): Promise<EntityState[]> =>
+  Promise.all(entities.map(async (entity) => {
+    const { entity_id, state, attributes } = await readJson(session, { method: "GET", path: `/api/states/${entity}` }, entityStateSchema);
+    return { entity_id, state, attributes };
+  }));
+
+async function observe(session: Session, before: readonly EntityState[]): Promise<{ readonly changed: boolean; readonly after: EntityState[] }> {
+  const deadline = performance.now() + READBACK_WAIT_MS;
+  for (;;) {
+    const after = await readStates(session, before.map((state) => state.entity_id));
+    const changed = !isDeepStrictEqual(after, before);
+    if (changed || performance.now() + READBACK_POLL_MS > deadline) return { changed, after };
+    await delay(READBACK_POLL_MS);
+  }
+}
+
+const actionsList: Handler = async (args, context) => {
+  const { values } = parse(args, { ...SELECT, domain: { type: "string" } }, 0);
+  const domain = values.domain;
+  if (domain !== undefined && !SLUG.test(domain)) throw new AxiError("INVALID_ARGUMENT", "--domain must be a domain such as light or input_boolean");
+  const { session } = open(values, context);
+  const services = await readWsJson(session, { type: "get_services", payload: {} }, servicesSchema, context.redactor);
+  const rows = Object.entries(services)
+    .filter(([name]) => domain === undefined || name === domain)
+    .flatMap(([name, actions]) => Object.entries(actions).map(([service, action]) => ({
+      action: `${name}.${service}`,
+      name: action.name ?? null,
+      description: action.description ?? null,
+      fields: Object.keys(action.fields ?? {}),
+      target: action.target ?? null,
+    })))
+    .sort((a, b) => (a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
+  const scope = domain === undefined ? "" : ` in domain ${domain}`;
+  return {
+    ...listing("actions", rows, `no actions${scope}`),
+    ...(rows.length > 0 ? { help: ["Run `ha-axi actions call <domain.action> --payload-file <path>` to preview a call"] } : {}),
+  };
+};
+
+function action(raw: string): { readonly domain: string; readonly service: string } {
+  const name = raw.toLowerCase();
+  const [domain = "", service = "", ...rest] = name.split(".");
+  if (rest.length > 0 || !SLUG.test(domain) || !SLUG.test(service)) {
+    throw new AxiError("INVALID_ARGUMENT", "<action> must be <domain>.<action>, such as light.turn_on");
+  }
+  if (DENIED_DOMAINS.has(domain) || DENIED_ACTIONS.has(name)) {
+    throw new AxiError("WRITE_DISABLED", `${name} is refused: ha-axi actions call never sends hassio actions, homeassistant.restart or homeassistant.stop; nothing was sent`, [
+      "Restart or stop Home Assistant from its own interface",
+    ]);
+  }
+  return { domain, service };
+}
+
+const actionsCall: Handler = async (args, context) => {
+  const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS, "return-response": { type: "boolean" } }, 1);
+  const { domain, service } = action(positionals[0] ?? "");
+  const parsed = callPayloadSchema.safeParse((await payload(values, context.stdin)) ?? {});
+  if (!parsed.success) throw new AxiError("INVALID_ARGUMENT", "The payload must be a JSON object with only optional target and data objects");
+  const { target, data } = parsed.data;
+  const returnResponse = values["return-response"] === true;
+  const write = open(values, context);
+  const entities = entityIds(target?.["entity_id"], data?.["entity_id"]);
+  let baseline: EntityState[] = [];
+  const verify = async (result: WsResult): Promise<Readback> => {
+    const reply = responseSchema.safeParse(result.success ? result.result : undefined);
+    const response = returnResponse ? { response: reply.success ? reply.data.response : null } : {};
+    if (entities.length === 0) return { outcome: "executed_unverified", details: { ...response, readback: "no entity target" } };
+    let observed;
+    try {
+      observed = await observe(write.session, baseline);
+    } catch (error) {
+      const reason = error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error";
+      return { outcome: "executed_unverified", details: { ...response, readback: `failed (${reason})` } };
+    }
+    const states = observed.after.map((after, index) => ({ entity_id: after.entity_id, before: baseline[index]?.state ?? null, after: after.state }));
+    return { outcome: observed.changed ? "executed_verified" : "executed_unverified", details: { ...response, states } };
+  };
+  const payloadFields: JsonObject = {
+    domain,
+    service,
+    ...(data === undefined ? {} : { service_data: data }),
+    ...(target === undefined ? {} : { target }),
+    ...(returnResponse ? { return_response: true } : {}),
+  };
+  return await runWrite(
+    {
+      grantId: "actions.call",
+      target: entities.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${entities.join(", ")}`,
+      ws: { type: "call_service", payload: payloadFields },
+      ...(entities.length === 0 ? {} : { before: async () => (baseline = await readStates(write.session, entities)) }),
+      verify,
+    },
+    values,
+    write,
+  );
+};
+
+const eventsFire: Handler = async (args, context) => {
+  const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS }, 1);
+  const eventType = positionals[0] ?? "";
+  if (!EVENT_TYPE.test(eventType)) throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 letters, digits, _, ., : or -, starting with a letter, digit or _");
+  const data = (await payload(values, context.stdin)) ?? {};
+  const write = open(values, context);
+  const verify = (response: { readonly text: string }): Promise<Readback> => {
+    let json: unknown;
+    try {
+      json = JSON.parse(response.text);
+    } catch {
+      json = undefined;
+    }
+    const reply = eventReplySchema.safeParse(json);
+    return Promise.resolve({
+      outcome: "executed_unverified",
+      details: { message: reply.success ? write.redactor.text(reply.data.message) : null },
+    });
+  };
+  return await runWrite(
+    { grantId: "events.fire", target: eventType, rest: { method: "POST", path: `/api/events/${eventType}`, body: Buffer.from(JSON.stringify(data)) }, verify },
+    values,
+    write,
+  );
+};
+
+export const handlers: Readonly<Record<string, Handler>> = {
+  "actions list": actionsList,
+  "actions call": actionsCall,
+  "events fire": eventsFire,
+};
