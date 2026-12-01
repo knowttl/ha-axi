@@ -12,7 +12,7 @@ Evidence index: [manifest.json](https://github.com/knowttl/brytton/blob/14ca0f54
 **Counts:** 5 build stages, 14 outcome units (`S1a` to `S1f`, `S2`, `S3`, `S4a`, `S4b`, `S5`, `S6`, `S7`, `S8`), 26 operations (`OP-001` to `OP-026`), 48 named acceptance cases (31 functional `AC-001` to `AC-031`, 9 static/bstack `TYPE-001` to `TYPE-009`, 8 credential `CRED-001` to `CRED-008`).
 Every build unit stays within bstack's ~500 target / ~800 hand-written LOC ceiling (`bstack/skills/plan/references/plan.md`).
 All units exit on the single paved aggregate command `pnpm run check` created in `S1a`, with no filtered-only exits.
-Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout and run the [opt-in Artium check](../testing.md#opt-in-artium-check) for hosted verification.
+Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout and run the [opt-in Artium check](../testing.md#opt-in-artium-check) for hosted verification, subject to the [S2 deferral](#amendments-2026-11-30).
 
 ## Amendments (2026-11-30)
 
@@ -61,23 +61,14 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
 - For the `S1f` hand-off, set `ARTIUM_AXI_REPO` to the onboarding checkout with both regular files required by [`pnpm run check:artium`](../testing.md#opt-in-artium-check), `package.json` and `tools/inventories/ha-axi.json`.
   Run the check on the onboarding branch before merging it.
   Artium's check must run successfully to prove `CRED-008` before `S2` relies on hosted dispatch.
-- **`S2` as built:** `src/features/diagnostics/` ships `logs list`, `repairs list`, `integrations list`, `template render`, `history get` and `logbook list`, all with effect `read`.
+- **`S2` as built:** `src/features/diagnostics/` ships the [diagnostics commands](../../skills/ha-axi/SKILL.md#commands), all with effect `read`.
   Typed WebSocket reads go through `readWsJson` in `src/core/transport/ws.ts`, which validates the result with Zod like `readJson` and shares its `INVALID_RESPONSE` message.
   A vendor `unauthorized` error maps to `FORBIDDEN` with the administrator-token hint, and other vendor errors map to `UPSTREAM_ERROR`.
-  `logs list --level <level>` filters by stored entry severity (`debug`, `info`, `warning`, `error`, `critical`, case-insensitive) and reports `count` beside the unfiltered `total`.
-  Each row shows the stored entry severity and the last retained distinct message.
-  An empty list reports `count: 0` and replaces the rows with `0 results: <context>`, which proves `AC-004` and `AC-031`.
-  `--since` is required for `history get` and `logbook list` and takes `<n>s`, `<n>m`, `<n>h` or `<n>d` from 1 second to 365 days.
-  Both commands put the start time in the path and send `end_time` set to the current time, because Home Assistant otherwise ends the window one day after the start.
+  `history get` and `logbook list` send the start time in the path and the current time as `end_time`, preserving milliseconds, because Home Assistant otherwise ends the window one day after the start.
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
-  The timeline includes the state at the start of the window when available, followed by later changes.
-  A successful `template render` response must have the `text/plain` media type.
-  `template render` maps an HTTP `400` to `INVALID_ARGUMENT` with the Home Assistant message, because a template that cannot render is a caller input error.
-  The pack has no `config_entries/get` fixture, so the `integrations list` test uses the `P-004` evidence response copied unchanged into `test/fixtures/`.
-  The fake Home Assistant server accepts a route key ending in `*` as a path prefix for the timestamped history and logbook paths.
-  The `--full` truncation and `--json` output conventions are still unimplemented for every command and are not part of this unit.
+  The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding, so `pnpm run check:artium` skips without `ARTIUM_AXI_REPO`.
-  Actual size is about 215 net hand-written source lines and 270 added test lines.
+  Actual size is 216 net hand-written source lines against the ~350 estimate, plus 268 added TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -150,13 +141,15 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
 - Hosted verification runs locally against fake HTTPS Home Assistant with a test CA via `NODE_EXTRA_CA_CERTS`.
   Artium's own `pnpm check` must prove `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api` and `ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`, `--payload-file` and `--stdin` (with outside-directory refusal), output bounds, `SIGTERM` mid-write leaving the intent journal intact after temp cleanup, and blocked flags and `http://` rejection.
 
-### S2 - Diagnostics feature (~350 source LOC estimated, ~215 built)
+### S2 - Diagnostics feature (~350 LOC)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`
 - **Operations:** `OP-003`, `OP-004`, `OP-005`, `OP-006` | **Cases:** `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-031`
 - **Fixtures:** `fixtures/system-log-list.json`, `fixtures/repairs-list.json`, `fixtures/template-response.txt`, `fixtures/history-minimal.json`, `fixtures/logbook-empty.json`
-- **Touched boundaries:** `src/features/diagnostics/`, generated registry + `artium-axi` inventory sync.
-- **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, `text/plain` template render, history rows, and Artium dispatch.
+  There is no standalone `config_entries/get` fixture in the evidence pack, so the integrations test uses the unchanged `fixtures/P-004-repairs-entries-response.json` probe response.
+- **Touched boundaries:** `src/features/diagnostics/`, shared command and transport code, and the generated CLI registry and packaged inventory.
+- **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, integration config entries, `text/plain` template render and history rows.
+  See the [as-built notes](#amendments-2026-11-30) for the hosted verification deferral.
 
 ### S3 - States, bare home summary, actions, and events (~450 LOC)
 

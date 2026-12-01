@@ -24,22 +24,26 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
   A configuration reported as `invalid` is a validation result with exit `0`.
 - `ha-axi logs list [--level <level>]`: list system log entries at or above `debug`, `info`, `warning`, `error` or `critical`, with stored entry severity, source file and line, occurrence count, last occurrence and last retained distinct message.
+  The filter is case-insensitive.
+  Output includes the matched `count` and the unfiltered `total`.
 - `ha-axi repairs list`: list repair issues with domain, issue ID, severity, `fixable` and `ignored`, plus the count of active (not ignored) issues.
 - `ha-axi integrations list`: list integration config entries with domain, title, state and entry ID, plus the count of `loaded` entries.
 - `ha-axi template render <template>`: render a Jinja2 template and print the text `result`; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
-  A template Home Assistant cannot render returns `INVALID_ARGUMENT` with its message.
+  HTTP `400` returns `INVALID_ARGUMENT` with the redacted Home Assistant message, using the response text if the JSON message is absent.
+  For `AUTH_FAILED` on HTTP `401`, check that the profile references a valid long-lived access token from a Home Assistant administrator account.
+  A successful response must be `text/plain` and fit within 16 MiB, or the command returns `INVALID_RESPONSE`.
   Use `--` before a template that begins with a dash, as in `ha-axi template render -- -5`.
 - `ha-axi history get <entity_id> --since <duration>`: show the entity's state timeline (`lastChanged`, `state`), including the state at the start of the window when available, followed by later changes.
 - `ha-axi logbook list [--entity <entity_id>] --since <duration>`: list logbook entries (`when`, `name`, `entityId`, `event`) from that long ago until now.
-  Durations are `<n>s`, `<n>m`, `<n>h` or `<n>d`, from 1 second to 365 days.
+  Both commands take `--since` as a positive integer without leading zeroes followed by `s`, `m`, `h` or `d`, from 1 second to 365 days.
 - Every diagnostics command accepts `--profile <name>` and `--config <path>`.
-  An empty list prints `count: 0` and `0 results` with what was searched, so the answer is definitive.
+  An empty list prints `count: 0` and replaces the rows with `0 results: <context>`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
 
-`doctor`, `status`, `config check` and the diagnostics commands return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
+Commands expecting JSON, including `doctor`, `status`, `config check` and the JSON diagnostics reads, return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
 ## Credentials

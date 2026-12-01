@@ -90,7 +90,9 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 ### Global conventions
 
 - **Content first:** Bare `ha-axi` renders a compact home summary (version, entity counts by domain, active repairs, recent warnings, next steps).
-- **Output:** TOON default (3 to 5 columns, pre-computed counts, explicit `0 results`, truncation with `--full`), `--json` for structured output, fail loud (`INVALID_ARGUMENT`) on unknown flags.
+- **Output:** TOON by default with 3 to 5 columns, pre-computed counts and explicit `0 results`.
+  Unknown flags return `INVALID_ARGUMENT`.
+  Truncation with `--full` and structured output with `--json` are planned.
 - **Auth & config commands:** Defined in [credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) (`auth status`, `profile list`, `profile set`, `profile remove`, `config path`, `doctor`).
 - **Write journal inspection:** See the [journal commands](#write-journal-inspection).
 
