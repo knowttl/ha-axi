@@ -78,6 +78,9 @@ async function seed(dependencies: string, variant: Variant): Promise<string> {
   const dir = mkdtempSync(join(dirname(SNAPSHOT), "repo-"));
   cpSync(SNAPSHOT, dir, { recursive: true });
   symlinkSync(dependencies, join(dir, "node_modules"), "dir");
+  mkdirSync(join(dir, "src/generated"), { recursive: true });
+  const baseline = await pnpm(["run", "--silent", "registry:generate"], dir);
+  if (baseline.code !== 0) throw new Error(`registry:generate failed in a rule-proof seed:\n${baseline.output}`);
   if (variant.dir !== undefined) cpSync(join(SNAPSHOT, "test/rule-proofs", variant.dir), dir, { recursive: true });
   for (const [file, content] of Object.entries(variant.files ?? {})) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });

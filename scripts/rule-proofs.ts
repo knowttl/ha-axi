@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 
 const RULE_INPUTS = ["scripts", "test/rule-proofs", "src/core/registry", "package.json", "pnpm-lock.yaml", "tsconfig.json", "eslint.config.ts"];
 
-function inputHash(snapshot: string): string {
-  const hash = createHash("sha256").update(`node ${process.version}\0`);
+function inputHash(snapshot: string, installed: Buffer): string {
+  const hash = createHash("sha256").update(`node ${process.version}\0`).update(installed).update("\0");
   for (const entry of readdirSync(snapshot, { recursive: true, encoding: "utf8" }).sort()) {
     const path = join(snapshot, entry);
     hash.update(`${entry}\0`);
@@ -31,7 +31,7 @@ try {
     cpSync(join(root, input), target, { recursive: true, dereference: true });
   }
   const dependencies = join(root, "node_modules");
-  const record = join(dependencies, ".cache/ha-axi-rule-proofs", inputHash(snapshot));
+  const record = join(dependencies, ".cache/ha-axi-rule-proofs", inputHash(snapshot, readFileSync(join(dependencies, ".pnpm/lock.yaml"))));
   const result = spawnSync(process.execPath, ["scripts/rule-proof-cases.ts", dependencies, record], {
     cwd: snapshot,
     stdio: "inherit",
