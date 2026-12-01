@@ -31,7 +31,12 @@ const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export type WriteOptions = { readonly execute?: boolean | undefined; readonly confirm?: string | undefined; readonly "request-id"?: string | undefined };
 export type Readback = { readonly outcome: Extract<Outcome, `executed_${string}`>; readonly details?: Readonly<Record<string, unknown>> };
-type Base = { readonly grantId: GrantId; readonly target: string; readonly before?: () => Promise<unknown> };
+type Before = { readonly snapshot: unknown; readonly changes: Output };
+type Base = {
+  readonly grantId: GrantId;
+  readonly target: string;
+  readonly before?: () => Promise<Before>;
+};
 export type WritePlan = Base & (
   | { readonly rest: RestRequest; readonly verify: (response: RestResponse) => Promise<Readback> }
   | { readonly ws: WsRequest; readonly verify: (response: WsResult) => Promise<Readback> }
@@ -91,8 +96,8 @@ function replay(entry: Entry): Output {
   return { outcome: outcome.outcome, entryId: intent.entryId, grantId: intent.grantId, target: intent.target, replayed: true, help: [statusHelp(intent.entryId)] };
 }
 
-async function baseStateHash(plan: WritePlan): Promise<string> {
-  return plan.before === undefined ? STATELESS : stateHash(await plan.before());
+function baseStateHash(before: Before | undefined): string {
+  return before === undefined ? STATELESS : stateHash(before.snapshot);
 }
 
 const confirmationMismatch = (): AxiError =>
@@ -116,7 +121,7 @@ async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash"
     throw new AxiError("CONFIRMATION_REQUIRED", `${plan.grantId} needs --confirm <digest> from a preview`, ["Run without --execute to preview the write and get a digest"]);
   }
   checkConfirmationAge(parsed.issuedAtEpoch);
-  const beforeHash = await baseStateHash(plan);
+  const beforeHash = baseStateHash(await plan.before?.());
   checkConfirmationAge(parsed.issuedAtEpoch);
   if (confirmationToken({ ...input, baseStateHash: beforeHash }, parsed.issuedAtEpoch) !== token) throw confirmationMismatch();
   return token;
@@ -216,13 +221,15 @@ async function coordinate(request: WritePlan, options: WriteOptions, context: Wr
   const input = { grantId: plan.grantId, origin: session.origin, normalizedRequest: normalized(plan) };
   if (options.execute !== true) {
     const issuedAtEpoch = nowEpoch();
-    const token = confirmationToken({ ...input, baseStateHash: await baseStateHash(plan) }, issuedAtEpoch);
+    const before = await plan.before?.();
+    const token = confirmationToken({ ...input, baseStateHash: baseStateHash(before) }, issuedAtEpoch);
     return {
       outcome: "preview",
       grantId: plan.grantId,
       target: plan.target,
       confirm: token,
       expiresAt: new Date((issuedAtEpoch + CONFIRMATION_TTL_SECONDS) * 1000).toISOString(),
+      ...(before === undefined ? {} : { changes: redactPayload(before.changes, redactor) }),
       help: [`Run the same command with --execute --confirm ${token} within ${String(CONFIRMATION_TTL_SECONDS / 60)} minutes to apply it`],
     };
   }

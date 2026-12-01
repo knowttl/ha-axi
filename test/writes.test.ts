@@ -83,8 +83,10 @@ describe.concurrent("AC-026 dedicated write gate matrix", () => {
 
   beforeAll(async () => {
     rows.forEach((_row, index) => {
-      routes[`GET /api/states/sensor.probe_${String(index)}`] = { json: ON };
-      routes[`POST /api/states/sensor.probe_${String(index)}`] = { json: ON };
+      const entity_id = `sensor.probe_${String(index)}`;
+      const reply = { json: { ...ON, entity_id } };
+      routes[`GET /api/states/${entity_id}`] = reply;
+      routes[`POST /api/states/${entity_id}`] = reply;
     });
     ha = await startFakeHa({ token: CANARY, routes });
   });
@@ -105,7 +107,7 @@ describe.concurrent("AC-026 dedicated write gate matrix", () => {
       const env = probeEnv(home, ha, row.readOnly);
       let confirm: string | undefined;
       if (row.digest === "valid" || row.digest === "stale") confirm = await previewToken(entity, env);
-      if (row.digest === "stale") routes[`GET /api/states/${entity}`] = { json: { ...ON, attributes: { brightness: 1 } } };
+      if (row.digest === "stale") routes[`GET /api/states/${entity}`] = { json: { ...ON, entity_id: entity, attributes: { brightness: 1 } } };
       if (row.digest === "expired") confirm = `${String(nowEpoch() - 301)}.${"0".repeat(64)}`;
       if (row.digest === "mismatched") confirm = `${String(nowEpoch())}.${"0".repeat(64)}`;
       const run = await setOn([entity, ...(row.execute ? ["--execute"] : []), ...(confirm === undefined ? [] : ["--confirm", confirm])], env);
@@ -289,7 +291,7 @@ describe("AC-026 crash recovery and outcomes", () => {
 
   it("replays a recorded outcome for a retried request ID and refuses the ID for another write", async () => {
     const { fake, routes } = await serve({ json: ON });
-    routes["GET /api/states/sensor.other"] = { json: ON };
+    routes["GET /api/states/sensor.other"] = { json: { ...ON, entity_id: "sensor.other" } };
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const first = await setOn(["sensor.probe", "--execute", "--confirm", confirm, "--request-id", "req-3"], env);

@@ -68,6 +68,16 @@ export const selector = (values: { readonly config?: string | undefined; readonl
 
 export const isEntityId = (value: string): boolean => ENTITY_ID.test(value);
 
+export const stateSchema = z.object({
+  entity_id: z.string().refine(isEntityId, "Expected an entity ID"),
+  state: z.string(),
+  attributes: z.record(z.string(), z.unknown()),
+  last_changed: z.iso.datetime({ offset: true }),
+});
+
+export const stateFor = (entity: string) =>
+  stateSchema.refine(({ entity_id }) => entity_id === entity, { path: ["entity_id"], message: "Does not match the requested entity" });
+
 export function entityId(value: string, flag: string): string {
   if (!isEntityId(value)) throw new AxiError("INVALID_ARGUMENT", `${flag} must be an entity ID such as sun.sun`);
   return value;
