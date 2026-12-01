@@ -146,9 +146,8 @@ const actionsCall: Handler = async (args, context) => {
   const returnResponse = values["return-response"] === true;
   const write = open(values, context);
   const effective = { ...data, ...target };
-  const requested = entityIds(effective["entity_id"]);
   const exclusion = Object.hasOwn(effective, "exclude");
-  const entities = exclusion ? [] : requested;
+  const entities = exclusion ? [] : entityIds(effective["entity_id"]);
   let baseline: EntityState[] = [];
   const before = async () => {
     baseline = await Promise.all(entities.map((entity) => readState(write.session, entity)));
@@ -166,7 +165,8 @@ const actionsCall: Handler = async (args, context) => {
     const observed = await observe(write.session, baseline);
     const states = baseline.map(({ entity_id, state }, index) => {
       const read = observed.after[index];
-      return { entity_id, before: state, after: read?.status === "fulfilled" ? (read.value?.state ?? "absent") : null };
+      const current = read?.status === "fulfilled" ? read.value : undefined;
+      return { entity_id, before: state, after: current?.state ?? null, ...(current === null ? { absent: true } : {}) };
     });
     const failure = observed.after.find((read) => read?.status === "rejected");
     const error: unknown = failure?.reason;
@@ -186,7 +186,7 @@ const actionsCall: Handler = async (args, context) => {
   return await runWrite(
     {
       grantId: "actions.call",
-      target: requested.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${requested.join(", ")}`,
+      target: entities.length === 0 ? `${domain}.${service}` : `${domain}.${service} on ${entities.join(", ")}`,
       ws: { type: "call_service", payload: payloadFields },
       ...(entities.length === 0 ? {} : { before }),
       verify,
