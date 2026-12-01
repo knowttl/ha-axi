@@ -93,6 +93,11 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   Dedicated WebSocket writes now use the [same error mapping as typed reads](design.md#5-error-codes-exit-codes-and-artium-hosted-contract).
   Actual size is 560 net hand-written source lines against the ~450 estimate, plus 703 net TypeScript test and support lines.
+- **`S4a` as built:** `src/features/automations/` ships the [automations commands](../../skills/ha-axi/SKILL.md#commands).
+  The `--if-exists` delete option is deferred.
+  The coordinator reports an HTTP `400` rejection (such as Home Assistant's config validation message) only by status; showing the redacted vendor message for dedicated writes is left for a follow-up.
+  The `artium-axi` inventory re-sync waits for a published release that includes `S4a`, because Artium pins the npm version.
+  Actual size is 234 net hand-written source lines against the ~450 estimate, plus 284 net TypeScript test lines.
 
 ## Compact unit overview
 
@@ -184,12 +189,12 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   See the `S3` as-built note for the hosted inventory deferral.
 - **Observable pass condition:** `pnpm run check` verifies the home summary with zero arguments and with an explicit profile, `INVALID_RESPONSE` on malformed state, `actions call` (entity readback, async unchanged state -> `executed_unverified`, non-entity target, `--return-response`, dangerous-service hard-deny), `states set` readback, and `events fire` (`executed_unverified`, no entity readback).
 
-### S4a - Automations and execution traces (~450 LOC)
+### S4a - Automations and execution traces (~450 LOC estimated)
 
 - **Stage:** Stage 3 | **Prerequisites:** `S1f`, `S3`
 - **Operations:** `OP-011`, `OP-012` | **Cases:** `AC-012`, `AC-013`
 - **Fixtures:** `fixtures/automation-config.json`, `fixtures/automation-write-ok.json`, `fixtures/trace-list-sample.json`, `fixtures/trace-get-sample.json`, `fixtures/rest-404-resource.json`
-- **Touched boundaries:** `src/features/automations/`, generated registry + `artium-axi` inventory sync.
+- **Touched boundaries:** `src/features/automations/`, shared REST resource reads, and the generated command registry and packaged inventory.
 - **Observable pass condition:** `pnpm run check` proves state-based listing (`attributes.id`), YAML-only `NOT_EDITABLE` on 404, `traces` + `trace-get <id> <run_id>`, `ALREADY_EXISTS` on create, stale-preview `CONFIRMATION_MISMATCH` on update, readback, and 404 delete confirmation.
 
 ### S4b - Scripts and scenes (~350 LOC)

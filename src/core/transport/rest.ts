@@ -55,7 +55,7 @@ export async function readJson<T>(session: Session, request: ReadRequest, schema
   return parseJsonResponse(response, schema, `${request.method} ${request.path}`);
 }
 
-function isEntityNotFound(response: RestResponse): boolean {
+function isNotFoundMessage(response: RestResponse, notFound: string): boolean {
   if (response.truncated) return false;
   let body: unknown;
   try {
@@ -63,16 +63,18 @@ function isEntityNotFound(response: RestResponse): boolean {
   } catch {
     return false;
   }
-  return typeof body === "object" && body !== null && "message" in body && body.message === "Entity not found.";
+  return typeof body === "object" && body !== null && "message" in body && body.message === notFound;
 }
 
-export async function readEntityState<T>(session: Session, entity: string, schema: z.ZodType<T>, timeoutMs?: number): Promise<T> {
-  const path = `/api/states/${entity}`;
+export async function readResource<T>(session: Session, path: string, notFound: string, schema: z.ZodType<T>, timeoutMs?: number): Promise<T> {
   const response = await readRest(session, { method: "GET", path, maxBytes: MAX_JSON_RESPONSE_BYTES, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
   const label = `GET ${path}`;
-  if (response.status === 404 && !isEntityNotFound(response)) throw new AxiError("UPSTREAM_ERROR", `${label} returned HTTP 404`);
+  if (response.status === 404 && !isNotFoundMessage(response, notFound)) throw new AxiError("UPSTREAM_ERROR", `${label} returned HTTP 404`);
   return parseJsonResponse(response, schema, label);
 }
+
+export const readEntityState = <T>(session: Session, entity: string, schema: z.ZodType<T>, timeoutMs?: number): Promise<T> =>
+  readResource(session, `/api/states/${entity}`, "Entity not found.", schema, timeoutMs);
 
 function parseJsonResponse<T>(response: RestResponse, schema: z.ZodType<T>, label: string): T {
   if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, label);

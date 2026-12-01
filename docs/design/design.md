@@ -83,7 +83,7 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
    See [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) for reply correlation.
 4. **Helper `update` drops omitted optional fields (`P-019`):** `input_boolean/update` with only `name` wiped `icon`. `ha-axi helpers update` performs read-modify-write and requires `--clear-<field>` to drop fields. Only `input_boolean` was non-empty and CRUD-probed live; the other 8 helper types (`P-019B`) remain pending live commissioning.
 5. **Lovelace `strategy` vs `views`, `url_path: null`, and ID normalization (`P-020`, `P-021`):** Default (`url_path: null`) and custom dashboards returned `{"strategy": ...}`. `dashboards save` refuses to overwrite a strategy dashboard without `--replace-strategy` (`STRATEGY_OVERWRITE_REFUSED`). `lovelace/dashboards/create` normalizes hyphens to underscores (`ha-axi-probe` -> `ha_axi_probe`), and `delete`/`update` take `dashboard_id` while `config`/`config/save` take `url_path`.
-6. **Non-JSON, YAML-only, and shape differences (`P-005`, `P-008`, `P-011`, `P-012`, `P-013`):** `POST /api/template` returns `200 text/plain`. REST `/api/services` returns a list while WS `get_services` returns a domain-keyed object. Automations use plural keys (`triggers`, `conditions`, `actions`). HA has no collection GET endpoint for automations/scripts/scenes; listing uses `GET /api/states` (`attributes.id` for UI automations/scenes; object_id for scripts). Missing storage config returns `404 {"message": "Resource not found"}` (observed in `P-012`); for an existing entity, `ha-axi` maps this to `NOT_EDITABLE` (YAML-only).
+6. **Non-JSON, YAML-only, and shape differences (`P-005`, `P-008`, `P-011`, `P-012`, `P-013`):** `POST /api/template` returns `200 text/plain`. REST `/api/services` returns a list while WS `get_services` returns a domain-keyed object. HA has no collection GET endpoint for automations/scripts/scenes. Scene listing uses `attributes.id` and script listing uses `object_id` in `GET /api/states`. See the [automation command reference](../../skills/ha-axi/SKILL.md#commands) for config keys, ID discovery, and handling of the missing-config response observed in `P-012`.
 7. **Pending live probes (12 unrun probes across 26 operations):** `P-010`, `P-026`, `P-024`, `P-014`, `P-025`, `P-017`, `P-017E`, `P-017D`, `P-019B`, `P-021B`, `P-022W`, `P-023W`. None of these have been run live yet; they will be exercised offline against the fake HA server once implemented (not claiming vendor verification from fakes), and exercised live only during opt-in Stage 5 (`S8`) commissioning.
 
 ## 4. Command contract and write-safety semantics
@@ -104,7 +104,8 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
   The S2 diagnostics commands apply the same free-text redaction as the [raw fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) before encoding.
   Home Assistant controls logbook access for the selected token, and `ha-axi` applies no additional access policy.
 - **States, actions & events:** See the [command reference](../../skills/ha-axi/SKILL.md#commands) for syntax, payloads and readback outcomes.
-- **Automations, scripts & scenes:** `automations {list,get,traces,trace-get,create,update,delete}`, `scripts {list,get,create,update,delete}`, `scenes {list,get,create,update,delete}` (all create/update accept `--payload-file <path> | --stdin`)
+- **Automations:** See the [automation command reference](../../skills/ha-axi/SKILL.md#commands).
+- **Scripts & scenes:** `scripts {list,get,create,update,delete}`, `scenes {list,get,create,update,delete}` (create/update accept `--payload-file <path> | --stdin`)
 - **Registries:** `registries {entities,devices,areas,floors,labels} list`, plus `create`/`update`/`delete` on labels, areas, floors and `update` on entities/devices
 - **Helpers:** `helpers list [--type <type>]`, `helpers {create,update,delete} <type> ...` (`--clear-<field>` on update)
 - **Dashboards:** `dashboards {list,get,resources,create,update,save,delete}` (`--url-path <path>` or default `null`; `--replace-strategy` on save; `save` accepts `--payload-file <path> | --stdin`)
@@ -152,7 +153,7 @@ This lifecycle applies to the dedicated write commands only; the raw fallbacks f
    - `unknown_outcome`: a transport error with the unknown-outcome hint or an unexpected dispatch error. Returns `UNKNOWN_OUTCOME` (exit `7`) with reconciliation guidance and never retries automatically. Process interruption or an outcome-append failure can leave only the intent, which has journal state `pending`. An outcome-append failure after dispatch also returns `UNKNOWN_OUTCOME`.
    - `failed`: a known dispatch error, such as a connection failure before sending or a clean upstream rejection.
    - (`preview` and `refused` complete the 7-member `TYPE-002` union for non-dispatched paths.)
-6. **Idempotency rules:** `create` refuses an existing ID with `ALREADY_EXISTS`; `delete` of a missing ID returns `NOT_FOUND` (or succeeds idempotently when `--if-exists` is passed). Residual external race window where HA lacks server-side CAS is documented.
+6. **Idempotency rules:** The planned defaults for resource writes are `ALREADY_EXISTS` on create when the ID exists and `NOT_FOUND` on delete when it is missing, with `--if-exists` to make a missing delete target succeed. See the [automation command reference](../../skills/ha-axi/SKILL.md#commands) for the implemented resource checks and the [S4a as-built note](implementation-plan.md#amendments-2026-11-30) for the deferred option. Residual external race window where HA lacks server-side CAS is documented.
 
 ### Write journal inspection
 
@@ -215,6 +216,7 @@ Connection failures before dispatch retain connection guidance.
     Binary messages, invalid UTF-8, non-JSON messages and malformed result frames return `INVALID_RESPONSE`.
     An invalid or oversized reply to a dispatched write also carries the unknown-outcome hint.
 - **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
+  The shared redactor treats `webhook_id` as a secret-named field, including in automation configs, previews and trace results.
   It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
   This includes signed URLs with query delimiters percent-encoded at the same depth, up to eight encoding levels deep, and the same redaction applies to `writes.log`.
   See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.

@@ -2,7 +2,7 @@
 
 Home Assistant OS core admin AXI CLI for agents (strict TypeScript, standalone and via artium-axi).
 
-`ha-axi` gives an AI agent UI-free command-line access to Home Assistant OS core commands, diagnostics, states, actions, events and raw REST and WebSocket fallbacks.
+`ha-axi` gives an AI agent UI-free command-line access to Home Assistant OS core commands, diagnostics, states, actions, events, automations and raw REST and WebSocket fallbacks.
 It follows the AXI Credential Standard v2 (with one approved standalone deviation for local LAN HTTP) and sends no telemetry.
 
 ## Status
@@ -15,6 +15,7 @@ Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-li
 Unit `S1f` (`ha-axi` side) names the npm package `@knowttl/ha-axi` and ships the [hosted integration artifacts](docs/design/design.md#artium-hosted-contract-s1f).
 Unit `S2` adds [diagnostics commands](skills/ha-axi/SKILL.md#commands) for logs, repairs, integrations, templates, history and logbook.
 Unit `S3` adds the bare `ha-axi` home summary, `states list`, `states get` and `actions list`, and the dedicated `states set`, `actions call` and `events fire` writes.
+Unit `S4a` adds the [automations commands](skills/ha-axi/SKILL.md#commands) for listing, configs and execution traces, and the dedicated `automations create`, `update` and `delete` writes.
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
@@ -76,7 +77,7 @@ node dist/cli.js profile set home --origin https://ha.example.com:8123 --token-e
 echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --execute --confirm '<digest>' --profile home
 ```
 
-See the [command reference](skills/ha-axi/SKILL.md#commands) for state, action and event payloads and readback outcomes.
+See the [command reference](skills/ha-axi/SKILL.md#commands) for payloads and readback outcomes, including automation config writes.
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
 The [raw fallback contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` and `ws` calls can write and how to enable read-only mode.
 

@@ -5,7 +5,7 @@ const MAX_URL_NESTING = 8;
 const ENCODED_SEPARATOR = /%((?:25){0,7})(?:3f|26(?:(?:amp|%(?:\1)23(?:0*38|x0*26))%(?:\1)3b)?)/gi;
 const ENCODED_NAME_END = /%(?:25){0,7}(?:3f|26|3d|23)|[&#?=\s"'<>\\]/gi;
 const ENCODED_VALUE_END = /%(?:25){0,7}(?:26|23)|[&#\s"'<>\\]/gi;
-const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie/i;
+const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie|webhook_?id/i;
 const SECRET_QUERY_KEY = /^(?:sig|key)$|signature|token|secret|passw|credential|api_?key|access_?key/i;
 
 const PATTERNS: readonly (readonly [RegExp, string])[] = [

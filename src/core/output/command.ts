@@ -85,10 +85,12 @@ function normalizeZero(value: unknown): unknown {
   return value;
 }
 
+export const recordSchema = z.record(z.string(), z.unknown().transform(normalizeZero));
+
 export const stateSchema = z.object({
   entity_id: z.string().refine(isEntityId, "Expected an entity ID"),
   state: z.string(),
-  attributes: z.record(z.string(), z.unknown().transform(normalizeZero)),
+  attributes: recordSchema,
   last_changed: z.iso.datetime({ offset: true }),
 });
 
