@@ -92,6 +92,13 @@ describe("AC-007 and AC-008 states", () => {
     ['{"password":123456,"secret":-2.5e+4,"token":true,"private_key":false,"credential":null,"count":10}',
       '{"password":"[REDACTED]","secret":"[REDACTED]","token":"[REDACTED]","private_key":"[REDACTED]","credential":"[REDACTED]","count":10}'],
     ['{\\"password\\":123456}', '{\\"password\\":\\"[REDACTED]\\"}'],
+    ['{"status":"ready",":password":"integration-secret"}', '{"status":"ready",":password":"[REDACTED]"}'],
+    ['{"tokens":["integration-secret"]}', '{"tokens":"[REDACTED]"}'],
+    ['{"tokens":["integration-secret"],"tokens":"[REDACTED]"}', '{"tokens":"[REDACTED]"}'],
+    ['[{"credentials":{"first":"integration-secret"},"status":"ready"}]', '[{"credentials":"[REDACTED]","status":"ready"}]'],
+    ['diagnostic {"status":"ready",":password":"integration-secret"}', 'diagnostic {"status":"ready",":password":"[REDACTED]"}'],
+    ['diagnostic {\\"status\\":\\"ready\\",\\":password\\":\\"integration-secret\\"}',
+      'diagnostic {\\"status\\":\\"ready\\",\\":password\\":\\"[REDACTED]\\"}'],
   ])("redacts JSON-text credentials from state rows and attributes (%s)", async (text, redacted) => {
     const state = { ...SUN, state: text, attributes: { friendly_name: text } };
     const ha = await serve({ "GET /api/states": { json: [state] }, "GET /api/states/sun.sun": { json: state } });

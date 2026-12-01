@@ -65,16 +65,21 @@ function redactEncodedQueryValues(text: string): string {
 }
 
 function redactTextFields(text: string): string {
-  const field = /(?<!\\)(\\?")([^"\r\n]*?)\1[ \t\r\n]*:[ \t\r\n]*/g;
+  const field = /(?<!\\)(?:"((?:[^"\\\r\n]|\\[^\r\n])*)"|\\"((?:[^\\\r\n]|\\\\(?:\\[^\r\n]|[^\\\r\n])|\\[^"\\\r\n])*)\\")[ \t\r\n]*:[ \t\r\n]*/g;
   const plainValue = /(?:[^"\\\r\n]|\\[^\r\n])*("?)/y;
   const escapedValue = /(?:[^\\\r\n]|\\\\(?:\\[^\r\n]|[^\\\r\n])|\\[^"\\\r\n])*(\\")?/y;
   const scalarValue = /(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(?=$|[ \t\r\n,}\]])/y;
   let result = "";
   let end = 0;
   for (let match = field.exec(text); match !== null; match = field.exec(text)) {
-    const [, quote = "", spelling = ""] = match;
+    const [, plain, escaped] = match;
+    const quote = plain === undefined ? '\\"' : '"';
+    const spelling = plain ?? escaped ?? "";
     const key = spelling.replace(/\\{1,2}u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-    if (!SECRET_KEY.test(key)) continue;
+    if (!SECRET_KEY.test(key)) {
+      field.lastIndex = match.index + quote.length + spelling.length;
+      continue;
+    }
     if (!text.startsWith(quote, field.lastIndex)) {
       scalarValue.lastIndex = field.lastIndex;
       if (!scalarValue.test(text)) continue;
@@ -94,6 +99,20 @@ function redactTextFields(text: string): string {
   return result + text.slice(end);
 }
 
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeJsonText(text: string): string {
+  return text.replace(/"(?:[^"\\]|\\[\s\S])*"|[ \t\r\n]+/g, (token) =>
+    token.startsWith('"') ? (JSON.stringify(parseJson(token)) ?? token) : "",
+  );
+}
+
 export class Redactor {
   readonly #secrets = new Set<string>();
 
@@ -105,7 +124,13 @@ export class Redactor {
   }
 
   text(value: string): string {
-    return this.#replace(redactTextFields(value));
+    const text = this.#replace(redactTextFields(value));
+    if (!/^[ \t\r\n]*[[{]/.test(value)) return text;
+    const json = parseJson(value);
+    if (json === undefined) return text;
+    const structured = JSON.stringify(redactPayload(json, this, true));
+    if (text === structured || normalizeJsonText(text) === structured) return text;
+    return this.#replace(structured);
   }
 
   output(value: string): string {
@@ -120,14 +145,14 @@ export class Redactor {
   }
 }
 
-export function redactPayload(value: unknown, redactor: Redactor): unknown {
+export function redactPayload(value: unknown, redactor: Redactor, maskNull = false): unknown {
   if (typeof value === "string") return redactor.text(value);
-  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor));
+  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor, maskNull));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       redactor.text(key),
-      SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor),
+      SECRET_KEY.test(key) && (maskNull || item !== null) ? REDACTED : redactPayload(item, redactor, maskNull),
     ]),
   );
 }
