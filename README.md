@@ -67,9 +67,11 @@ See the [write journal inspection contract](docs/design/design.md#write-journal-
 
 ## Release
 
-Releases are automated by [release-please](https://github.com/googleapis/release-please) in `.github/workflows/release-please.yml`.
+Releases are automated by [Release Please](https://github.com/googleapis/release-please) in [`.github/workflows/release-please.yml`](.github/workflows/release-please.yml).
+npm trusted publishing is configured for that workflow filename.
 The workflow runs on each push to `main` and opens or updates a release pull request when it finds releasable Conventional Commits since the last release.
-Merging that pull request tags the release, and the workflow's publish job then runs `pnpm install --frozen-lockfile` and `pnpm run check` before `npm publish --provenance` through npm trusted publishing, with no npm token secret.
+Merging that pull request tags the release.
+The publish job installs dependencies from the frozen lockfile and runs `pnpm run check` before publishing the public package with provenance through npm trusted publishing, which requires no npm token secret.
 If the publish job fails, use GitHub Actions' **Re-run failed jobs** to retry it with the release tag from the successful job.
 Versions stay on the `alpha` pre-release line (`0.1.0-alpha.1` follows `0.1.0-alpha.0`) and publish under the `next` dist-tag; a stable version publishes under `latest`.
 Do not edit `CHANGELOG.md` or the version in `package.json` by hand.
