@@ -49,6 +49,7 @@ node dist/cli.js api GET /api/calendars --profile home
 ```
 
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
+The [raw REST contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` calls can write and how to enable read-only mode.
 
 ## Documentation
 

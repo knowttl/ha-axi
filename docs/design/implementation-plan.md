@@ -29,22 +29,15 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Actual size: about 790 hand-written source lines plus about 490 credential test lines, above the ~450 estimate and within the ~800 ceiling.
 - **`S1c` as built:** The foundation's boundary rule (only `src/core/writes` may import `src/core/transport/mutate*`) still holds for raw writes.
   `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
-  Raw `api` writes go through `src/core/writes/passthrough.ts`, which is the only `HA_AXI_READ_ONLY` gate for raw writes and adds no grant, preview, confirmation or journal; `S1e` builds the dedicated write coordinator beside it.
-  A raw GET with a supplied body is classified as a write.
-  Raw `api` sends each request once and returns the first vendor status with exit `0`, except for `401`, protocol switches and redirect statuses `301`, `302`, `303`, `307` and `308`.
-  HTTP `300` is also refused when it includes a `Location` header.
-  Timeouts, unreachable upstreams and TLS verification failures are transport errors.
-  A raw write timeout reports an unknown outcome and tells the caller to check Home Assistant state before sending it again.
-  Every HTTPS request verifies the server certificate.
-  REST connects directly to the profile origin and attaches the bearer after constructing the request.
+  Raw `api` writes go through `src/core/writes/passthrough.ts`, which applies the single read-only gate after token resolution.
+  `S1e` builds the dedicated write coordinator beside it.
+  The [raw REST contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) describes the CLI behavior.
+  REST attaches the bearer after constructing the request.
   The sender requests identity encoding and derives HTTP framing from the actual body buffer.
-  Raw file and stdin bodies are sent byte for byte.
-  Raw responses over 64 MiB fail with `UPSTREAM_ERROR` without emitting the body, and typed JSON reads retain their 16 MiB bound.
+  Typed JSON reads have a 16 MiB bound and use Zod to validate the response.
   For raw responses, redaction runs before applying `--max-bytes` and before TOON encoding.
   Valid JSON is parsed before applying secret-field redaction and redacting decoded strings.
-  Malformed JSON is returned as redacted text with its vendor status.
-  The fake HTTPS Home Assistant server generates its test CA with `openssl` at test time, so no private key is committed.
-  Actual size: about 480 added and 50 removed hand-written source lines (about 45 of them moved from `src/features/core/` into `src/core/output/`), plus about 400 test lines, above the ~350 estimate and within the ~800 ceiling.
+  Actual size is about 500 net hand-written source lines and 700 added TypeScript test and support lines, above the ~350 source estimate and within the ~800 source ceiling.
 
 ## Compact unit overview
 
@@ -83,13 +76,13 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **Touched boundaries:** `src/core/credentials/` (`paths.ts`, `config.ts`, `private-file.ts`, `redact.ts`), `src/features/core/` (`auth status`, `profile list/set/remove`, `config path`).
 - **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-004` resolver behavior, `CRED-005` (see the `S1b` amendment for Windows coverage), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
 
-### S1c - REST transport, output boundary, core health, and raw `api` reads (~350 LOC)
+### S1c - REST transport, output boundary, core health, and raw `api` passthrough (~350 LOC)
 
 - **Stage:** Stage 1 | **Prerequisites:** `S1b`
 - **Operations:** `OP-001`, `OP-002`, `OP-022` | **Cases:** `TYPE-003` (config), `CRED-004` (REST), `CRED-007` (raw REST output), `AC-001`, `AC-002`, `AC-023`, `AC-024` (amended)
 - **Fixtures:** `fixtures/core-config.json`, `fixtures/check-config-valid.json`, `fixtures/raw-api-calendars.json`, `fixtures/synthetic-rest-401.json`, `fixtures/synthetic-cloudflare-1010.json`
-- **Touched boundaries:** `src/core/transport/rest.ts`, `src/core/output/`, `src/features/core/` (`doctor`, `status`, `config check`), `src/features/raw/` (`api` classifier and passthrough), fake HA HTTP server.
-- **Observable pass condition:** `pnpm run check` proves `doctor` (single `GET /api/config`), `config check`, explicit `User-Agent`, `AUTH_FAILED` on 401, raw `api` read allowlist, raw writes dispatched once with no preview or confirmation and refused with `WRITE_DISABLED` under `HA_AXI_READ_ONLY=true`, URL-normalized rejection of all deferred-family routes (`/api/hassio*`, `/api/hassio_ingress/*`, `/api/backup*`, `/api/hacs*`, `/api/config/config_entries/*flow*`, `/api/services/hassio/*`), forbidden headers, traversal, and redirects.
+- **Touched boundaries:** `src/core/transport/`, `src/core/output/`, `src/core/writes/passthrough.ts`, `src/features/core/` (`doctor`, `status`, `config check`), `src/features/raw/` (`api` classifier and passthrough), fake Home Assistant server.
+- **Observable pass condition:** `pnpm run check` proves `doctor` (single `GET /api/config`), `config check`, explicit `User-Agent`, `AUTH_FAILED` on 401, and the [raw REST acceptance cases](design.md#raw-api-fallbacks-passthrough-policy-single-classifier).
 
 ### S1d - WebSocket transport spike and raw `ws` passthrough (~350 LOC)
 

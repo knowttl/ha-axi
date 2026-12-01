@@ -41,7 +41,7 @@ Consequences for the typed contracts:
 
 - `TYPE-002` operation effect is `read`, `write` or `passthrough`; the raw `api` and `ws` commands are `passthrough` and carry no grant ID (implemented in `src/core/registry/types.ts`).
 - `TYPE-005` requires a grant ID for every `write` command only; `passthrough` commands are listed in the generated inventory without one.
-- `AC-024` (amended): given a full URL, percent-encoded or `..` traversal, a deferred-family route (`/api/hassio*`, `/api/hassio_ingress/*`, `/api/backup*`, `/api/hacs*`, `/api/config/config_entries/flow*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*`, `/api/services/hassio/*`), a forbidden header, a redirect response, an unknown REST route or a mutating route, `ha-axi api` normalizes the path and rejects invalid, deferred-family and forbidden-header requests before resolving credentials, rejects redirects, refuses non-allowlisted routes with `WRITE_DISABLED` and zero requests sent when `HA_AXI_READ_ONLY=true`, and otherwise dispatches the request once and returns the HTTP status and vendor body.
+- `AC-024` (amended) exercises pre-credential validation, deferred-route refusal, redirects, read-only enforcement and single-dispatch behavior as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - `AC-025` (amended): given interleaved event frames, a reserved `id`/`type` override, a deferred-family command (`hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, `call_service` on `hassio.*`), or a command outside the read-safe allowlist, `ha-axi ws` demultiplexes by `id` and `type: "result"`, rejects overrides and deferred-family commands, maps `unknown_command` and `auth_invalid` cleanly, refuses non-allowlisted commands with `WRITE_DISABLED` when `HA_AXI_READ_ONLY=true`, and otherwise sends the command once and returns the result frame.
 - The private pack's `manifest.json` still carries the pre-amendment `AC-024` and `AC-025` text and the `api.raw.write`/`ws.raw.write` wording; it is reconciled in the pack, not in this repository.
 
@@ -138,15 +138,36 @@ This lifecycle applies to the dedicated write commands only; the raw fallbacks f
 
 ### Raw API fallbacks (passthrough policy, single classifier)
 
-Both `ha-axi api` and `ha-axi ws` share one classifier over the final normalized request, exposed identically in the CLI and generated Artium inventory. **Precedence order: (1) Normalization & structural validation -> (2) Deferred-family scope refusal (reads and writes alike) -> (3) Closed read-safe allowlist -> (4) Everything else is a write, refused with `WRITE_DISABLED` only when `HA_AXI_READ_ONLY=true` and otherwise dispatched once like a read.**
+The raw fallbacks apply the same classification policy.
+They normalize and validate inputs, refuse deferred families for all methods, then match the closed read-safe allowlist.
+Every other request is classified as a write and dispatched once unless `HA_AXI_READ_ONLY` is `true` or `1`, which returns `WRITE_DISABLED` (exit `4`) without sending the request.
 Raw calls never enter the write coordinator: no grant check, preview, confirmation digest or `writes.log` intent.
 
-- **`ha-axi api <METHOD> <path> [--query k=v] [--header k:v] [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>]`**
-  - Normalizes path relative to `/api/` (percent-decoding traversal checks, collapsing `//`, lowercase prefix checks) BEFORE resolving credentials. Rejects full URLs, host/scheme overrides, `..` / `%2e%2e` traversal, credentials in path/query/args, and forbidden `--header` keys (`Authorization`, `Proxy-Authorization`, `Cookie`, `Host`).
-  - **Out of scope in v1 (refused for every method):** `/api/hassio`, `/api/hassio/*`, `/api/hassio_ingress/*`, `/api/backup`, `/api/backup/*`, `/api/hacs`, `/api/hacs/*`, `/api/config/config_entries/flow`, `/api/config/config_entries/flow/*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*`, and `/api/services/hassio/*`.
-  - Never follows HTTP redirects on raw calls (rejects any 3xx redirect response with `UPSTREAM_ERROR`).
-  - **Closed read-safe allowlist:** `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/*`, `/api/services`, `/api/history/period/*`, `/api/logbook/*`, `/api/calendars`, `/api/calendars/*`; `POST` on `/api/config/core/check_config`, `/api/template`. Every other allowed route is a write and passes through unless `HA_AXI_READ_ONLY=true`.
-  - Bounds response size (default 512 KiB with truncation notice), applies mandatory redaction ([credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md)), and returns HTTP status + vendor body without reshaping.
+- **`ha-axi api`**
+  - Before resolving credentials, the CLI uppercases the method, resolves paths relative to `/api/` and collapses repeated slashes.
+    It rejects `CONNECT`, full URLs, host or scheme overrides, dot segments (including repeated percent-encoding), and unsafe path characters such as `?`, `#` or literal whitespace.
+    Use `%20` for spaces in paths, including history timestamps.
+    Keep credentials out of paths and arguments.
+    The CLI rejects credential-like query keys, including `sig` and names containing `signature`, then URL-encodes the accepted parameters.
+    It refuses caller-supplied `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Accept-Encoding`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade` and `User-Agent` headers.
+    Header values accept printable ASCII and tabs.
+  - **Deferred route prefixes** are matched case-insensitively after percent-decoding and refused for every method.
+    These are `/api/hassio*` (including ingress), `/api/backup*`, `/api/hacs*`, `/api/config/config_entries/flow*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*` and `/api/services/hassio/*`.
+  - **Closed read-safe allowlist** matches the outbound path without percent-decoding it.
+    It covers bodyless `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/*`, `/api/services`, `/api/history/period/*`, `/api/logbook/*`, `/api/calendars` and `/api/calendars/*`, and `POST` on `/api/config/core/check_config` and `/api/template`.
+    Each wildcard matches one nonempty path segment.
+  - The CLI sends file and stdin bodies byte for byte.
+    REST connects directly to the profile origin and verifies HTTPS certificates.
+    `--timeout` accepts 1 to 600,000 milliseconds and defaults to 30,000.
+    If a raw write times out, check Home Assistant state before sending it again.
+  - Raw `api` returns the HTTP status and redacted vendor body with exit `0`, including for vendor errors such as `404` and `500`.
+    It maps `401` to `AUTH_FAILED` and rejects protocol switches (`101`) and redirects (`301`, `302`, `303`, `307`, `308`, or `300` with a `Location` header) with `UPSTREAM_ERROR`.
+    Timeouts, unreachable servers and TLS verification failures are transport errors.
+  - Valid `application/json` and `+json` responses are returned as redacted structured values.
+    Other content types and malformed JSON are returned as redacted text.
+    The default `--max-bytes` is 512 KiB, with a notice when the preview is truncated.
+    Responses over 64 MiB fail with `UPSTREAM_ERROR` before emitting a body.
+    See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.
 - **`ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>]`**
   - Transport owns and reserves envelope fields `id` and `type`; caller payloads containing `id` or `type` are rejected with `INVALID_ARGUMENT`.
   - **Out of scope in v1 (refused for reads and writes):** `hassio/*`, `supervisor/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*`, `backup/*`, `hacs/*`, `config_entries/flow/*`, and `call_service` targeting `hassio.*`.

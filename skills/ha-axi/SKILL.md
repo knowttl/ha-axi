@@ -20,13 +20,10 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi doctor [--profile <name>] [--config <path>]`: check the profile and token with one bounded `GET /api/config`; reports the Home Assistant version, state and component count.
 - `ha-axi status [--profile <name>] [--config <path>]`: show the version, state, location, time zone, config source and component count.
 - `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
+  A configuration reported as `invalid` is a validation result with exit `0`.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
-  The redacted body is cut at 512 KiB by default, with a truncation notice.
-  Upstream bodies over 64 MiB fail with `UPSTREAM_ERROR`.
-  Malformed JSON bodies are returned as redacted text.
-  Supplying a body with a GET classifies the request as a write.
-  Request bodies from a file or stdin are sent byte for byte.
 
+`doctor`, `status` and `config check` return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
 ## Credentials
@@ -42,21 +39,10 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - The profile is chosen by `--profile`, then `HA_AXI_PROFILE`, then a complete environment profile (`HA_AXI_ORIGIN` plus `HA_AXI_TOKEN`), then `defaultProfile`, then the only profile.
 - The token is a Home Assistant long-lived access token referenced by a SecretRef (`{"env": "NAME"}` or `{"file": "/absolute/path"}`, default `{"env": "HA_AXI_TOKEN"}`); secrets are never accepted as flags or inline values.
 - Use a bare `https://` origin without a trailing slash, path, credentials, query or fragment.
-  Every HTTPS request verifies the server certificate.
   `allowInsecureHttp: true` (or `HA_AXI_ALLOW_INSECURE_HTTP=true` for the environment profile) permits `http://` only for loopback, RFC 1918, link-local, IPv6 ULA, `.local` or single-label LAN hosts.
   `profile set` and `auth status` warn when the option is enabled for the profile.
 
 ## Safety model
 
 - Dedicated write commands preview by default and execute only with `--execute --confirm <digest>` and an exact write grant.
-- The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` (or `1`) refuses them, with `WRITE_DISABLED` and nothing sent.
-- Raw `api` reads on the read-safe allowlist always work: `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/<id>`, `/api/services`, `/api/history/period/<time>`, `/api/logbook/<time>`, `/api/calendars` and `/api/calendars/<id>`, and `POST` on `/api/config/core/check_config` and `/api/template`.
-  The allowlist matches the path sent to Home Assistant without percent-decoding it.
-  Use `%20` for spaces in paths, including history timestamps.
-  HTTP methods are normalized to uppercase before classification.
-- Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), and credential-like query keys before reading any credentials.
-  It also refuses `CONNECT` and caller-supplied `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Accept-Encoding`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, and `User-Agent` headers.
-  Query values are sent verbatim, and header values accept printable ASCII and tabs.
-  It sends each request once directly to the profile origin, refuses redirects and protocol switches, and always sends `User-Agent: ha-axi/<version>`.
-  If a raw write times out, check Home Assistant state before sending it again.
-- Supervisor, backups, HACS, integration config flows and YAML file edits are out of scope in v1.
+- Check the [raw fallback contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) before calling `api` for its write passthrough, read-only setting, supported routes, refused inputs and response limits.
