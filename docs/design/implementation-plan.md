@@ -64,17 +64,20 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
 - **`S2` as built:** `src/features/diagnostics/` ships `logs list`, `repairs list`, `integrations list`, `template render`, `history get` and `logbook list`, all with effect `read`.
   Typed WebSocket reads go through `readWsJson` in `src/core/transport/ws.ts`, which validates the result with Zod like `readJson` and shares its `INVALID_RESPONSE` message.
   A vendor `unauthorized` error maps to `FORBIDDEN` with the administrator-token hint, and other vendor errors map to `UPSTREAM_ERROR`.
-  `logs list --level <level>` keeps entries at or above that severity (`debug`, `info`, `warning`, `error`, `critical`, case-insensitive), shows the newest message of each entry, and reports `count` beside the unfiltered `total`.
+  `logs list --level <level>` filters by stored entry severity (`debug`, `info`, `warning`, `error`, `critical`, case-insensitive) and reports `count` beside the unfiltered `total`.
+  Each row shows the stored entry severity and the last retained distinct message.
   An empty list reports `count: 0` and replaces the rows with `0 results: <context>`, which proves `AC-004` and `AC-031`.
   `--since` is required for `history get` and `logbook list` and takes `<n>s`, `<n>m`, `<n>h` or `<n>d` from 1 second to 365 days.
   Both commands put the start time in the path and send `end_time` set to the current time, because Home Assistant otherwise ends the window one day after the start.
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
+  The timeline includes the state at the start of the window when available, followed by later changes.
+  A successful `template render` response must have the `text/plain` media type.
   `template render` maps an HTTP `400` to `INVALID_ARGUMENT` with the Home Assistant message, because a template that cannot render is a caller input error.
   The pack has no `config_entries/get` fixture, so the `integrations list` test uses the `P-004` evidence response copied unchanged into `test/fixtures/`.
   The fake Home Assistant server accepts a route key ending in `*` as a path prefix for the timestamped history and logbook paths.
   The `--full` truncation and `--json` output conventions are still unimplemented for every command and are not part of this unit.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding, so `pnpm run check:artium` skips without `ARTIUM_AXI_REPO`.
-  Actual size: about 195 net hand-written source lines and 190 added test lines, below the ~350 estimate.
+  Actual size is about 200 net hand-written source lines and 230 added test lines.
 
 ## Compact unit overview
 
@@ -147,7 +150,7 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
 - Hosted verification runs locally against fake HTTPS Home Assistant with a test CA via `NODE_EXTRA_CA_CERTS`.
   Artium's own `pnpm check` must prove `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api` and `ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`, `--payload-file` and `--stdin` (with outside-directory refusal), output bounds, `SIGTERM` mid-write leaving the intent journal intact after temp cleanup, and blocked flags and `http://` rejection.
 
-### S2 - Diagnostics feature (~350 LOC estimated, ~195 built)
+### S2 - Diagnostics feature (~350 source LOC estimated, ~200 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`
 - **Operations:** `OP-003`, `OP-004`, `OP-005`, `OP-006` | **Cases:** `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-031`

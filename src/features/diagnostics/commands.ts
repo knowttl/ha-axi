@@ -6,7 +6,7 @@ import { connect, readJson, readRest, type Session, statusError } from "../../co
 import { readWsJson } from "../../core/transport/ws.ts";
 
 const LEVELS = ["debug", "info", "warning", "error", "critical"] as const;
-const DURATION = /^([1-9]\d{0,5})([smhd])$/;
+const DURATION = /^([1-9]\d*)([smhd])$/;
 const DAY_MS = 86_400_000;
 const UNIT_MS: Readonly<Record<string, number>> = { s: 1_000, m: 60_000, h: 3_600_000, d: DAY_MS };
 const MAX_WINDOW_MS = 365 * DAY_MS;
@@ -14,7 +14,6 @@ const ENTITY_ID = /^[a-z0-9_]+\.[a-z0-9_]+$/;
 const MAX_TEMPLATE_BYTES = 16 * 1024 * 1024;
 
 const systemLogSchema = z.array(z.object({
-  name: z.string(),
   message: z.array(z.string()),
   level: z.string(),
   source: z.tuple([z.string(), z.number()]),
@@ -49,8 +48,6 @@ function open(values: Selector, { host, files, redactor, userAgent }: Context): 
 const listing = (name: string, rows: readonly Output[], empty: string): Output =>
   rows.length > 0 ? { count: rows.length, [name]: rows } : { count: 0, [name]: `0 results: ${empty}` };
 
-const isoSeconds = (ms: number): string => new Date(Math.floor(ms / 1_000) * 1_000).toISOString().replace(".000Z", "Z");
-
 function entityId(value: string, flag: string): string {
   if (!ENTITY_ID.test(value)) throw new AxiError("INVALID_ARGUMENT", `${flag} must be an entity ID such as sun.sun`);
   return value;
@@ -59,11 +56,11 @@ function entityId(value: string, flag: string): string {
 function window(since: string | undefined): { readonly start: string; readonly end: string } {
   const match = DURATION.exec(since ?? "");
   const ms = match === null ? 0 : Number(match[1]) * (UNIT_MS[match[2] ?? ""] ?? 0);
-  if (ms === 0 || ms > MAX_WINDOW_MS) {
+  if (!Number.isSafeInteger(ms) || ms < 1_000 || ms > MAX_WINDOW_MS) {
     throw new AxiError("INVALID_ARGUMENT", "--since must be a duration from 1s to 365d, such as 30m, 1h or 7d");
   }
   const now = Date.now();
-  return { start: isoSeconds(now - ms), end: isoSeconds(now) };
+  return { start: new Date(now - ms).toISOString(), end: new Date(now).toISOString() };
 }
 
 const logsList: Handler = async (args, context) => {
@@ -71,15 +68,15 @@ const logsList: Handler = async (args, context) => {
   const level = values.level?.toLowerCase();
   const minimum = LEVELS.findIndex((name) => name === level);
   if (level !== undefined && minimum < 0) throw new AxiError("INVALID_ARGUMENT", `--level must be one of ${LEVELS.join(", ")}`);
-  const entries = await readWsJson(open(values, context), { type: "system_log/list", payload: {} }, systemLogSchema);
+  const entries = await readWsJson(open(values, context), { type: "system_log/list", payload: {} }, systemLogSchema, context.redactor);
   const rows = entries
     .filter((entry) => level === undefined || LEVELS.findIndex((name) => name === entry.level.toLowerCase()) >= minimum)
     .map((entry) => ({
       level: entry.level,
-      source: `${entry.source[0]}:${String(entry.source[1])}`,
+      source: `${context.redactor.text(entry.source[0])}:${String(entry.source[1])}`,
       occurrences: entry.count,
       lastOccurred: new Date(Math.round(entry.timestamp * 1_000)).toISOString(),
-      message: entry.message.at(-1) ?? "",
+      message: context.redactor.text(entry.message.at(-1) ?? ""),
     }));
   const scope = level === undefined ? "in the system log" : `at level ${level} or above`;
   return { ...listing("entries", rows, `no log entries ${scope}`), total: entries.length };
@@ -87,7 +84,7 @@ const logsList: Handler = async (args, context) => {
 
 const repairsList: Handler = async (args, context) => {
   const { values } = parse(args, SELECT, 0);
-  const { issues } = await readWsJson(open(values, context), { type: "repairs/list_issues", payload: {} }, repairsSchema);
+  const { issues } = await readWsJson(open(values, context), { type: "repairs/list_issues", payload: {} }, repairsSchema, context.redactor);
   const rows = issues.map((issue) => ({
     domain: issue.domain,
     issueId: issue.issue_id,
@@ -100,8 +97,8 @@ const repairsList: Handler = async (args, context) => {
 
 const integrationsList: Handler = async (args, context) => {
   const { values } = parse(args, SELECT, 0);
-  const entries = await readWsJson(open(values, context), { type: "config_entries/get", payload: {} }, configEntriesSchema);
-  const rows = entries.map((entry) => ({ domain: entry.domain, title: entry.title, state: entry.state, entryId: entry.entry_id }));
+  const entries = await readWsJson(open(values, context), { type: "config_entries/get", payload: {} }, configEntriesSchema, context.redactor);
+  const rows = entries.map((entry) => ({ domain: entry.domain, title: context.redactor.text(entry.title), state: entry.state, entryId: entry.entry_id }));
   return { ...listing("integrations", rows, "no integration config entries"), loaded: entries.filter((entry) => entry.state === "loaded").length };
 };
 
@@ -111,11 +108,14 @@ const templateRender: Handler = async (args, context) => {
   const body = Buffer.from(JSON.stringify({ template }));
   const response = await readRest(open(values, context), { method: "POST", path: "/api/template", body, maxBytes: MAX_TEMPLATE_BYTES });
   if (response.status === 400) {
-    throw new AxiError("INVALID_ARGUMENT", `Home Assistant could not render the template: ${response.text}`);
+    throw new AxiError("INVALID_ARGUMENT", `Home Assistant could not render the template: ${context.redactor.text(response.text)}`);
   }
   if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, "POST /api/template");
   if (response.truncated) throw new AxiError("INVALID_RESPONSE", "POST /api/template exceeded the response size bound");
-  return { result: response.text };
+  if (response.contentType.split(";")[0]?.trim().toLowerCase() !== "text/plain") {
+    throw new AxiError("INVALID_RESPONSE", "POST /api/template did not return text/plain");
+  }
+  return { result: context.redactor.text(response.text) };
 };
 
 const historyGet: Handler = async (args, context) => {
@@ -124,11 +124,11 @@ const historyGet: Handler = async (args, context) => {
   const { start, end } = window(values.since);
   const query = [["filter_entity_id", entity], ["end_time", end], ["minimal_response", ""], ["no_attributes", ""]] as const;
   const series = await readJson(open(values, context), { method: "GET", path: `/api/history/period/${start}`, query }, historySchema);
-  const rows = series.flat().map((row) => ({ lastChanged: row.last_changed, state: row.state }));
+  const rows = series.flat().map((row) => ({ lastChanged: row.last_changed, state: context.redactor.text(row.state) }));
   return {
     entity,
     since: start,
-    ...listing("history", rows, `no state changes for ${entity} since ${start}`),
+    ...listing("history", rows, `no state history for ${entity} since ${start}`),
     ...(rows.length === 0 ? { help: ["Widen the window with a longer --since, or check the entity ID"] } : {}),
   };
 };
@@ -139,12 +139,15 @@ const logbookList: Handler = async (args, context) => {
   const { start, end } = window(values.since);
   const query = [...(entity === undefined ? [] : [["entity", entity] as const]), ["end_time", end] as const];
   const entries = await readJson(open(values, context), { method: "GET", path: `/api/logbook/${start}`, query }, logbookSchema);
-  const rows = entries.map((entry) => ({
-    when: entry.when,
-    name: entry.name ?? null,
-    entityId: entry.entity_id ?? null,
-    event: entry.state ?? entry.message ?? null,
-  }));
+  const rows = entries.map((entry) => {
+    const event = entry.state ?? entry.message;
+    return {
+      when: entry.when,
+      name: entry.name == null ? null : context.redactor.text(entry.name),
+      entityId: entry.entity_id ?? null,
+      event: event == null ? null : context.redactor.text(event),
+    };
+  });
   const scope = entity === undefined ? "" : ` for ${entity}`;
   return {
     ...(entity === undefined ? {} : { entity }),

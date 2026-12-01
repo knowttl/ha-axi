@@ -34,6 +34,7 @@ export function refusedFlag(arg: string): AxiError {
 export function parse<T extends ParseArgsOptionsConfig>(args: readonly string[], options: T, positionals: number) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index] ?? "";
+    if (arg === "--") break;
     if (!arg.startsWith("-")) continue;
     const name = arg.startsWith("--") ? (arg.slice(2).split("=")[0] ?? "") : "";
     const option = Object.hasOwn(options, name) ? options[name] : undefined;

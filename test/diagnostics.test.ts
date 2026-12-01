@@ -14,7 +14,6 @@ const [WARNING = {}] = SYSTEM_LOG;
 const REPAIRS = frame.parse(loadFixture("repairs-list.json"));
 const CONFIG_ENTRIES = z.object({ config_entries: frame }).parse(loadFixture("P-004-repairs-entries-response.json")).config_entries;
 const TEMPLATE = readFileSync(join(import.meta.dirname, "fixtures", "template-response.txt"), "utf8");
-const ISO_SECONDS = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z";
 let home = "";
 let fake: FakeHa | undefined;
 
@@ -39,10 +38,14 @@ const env = (ha: FakeHa, extra: Readonly<Record<string, string>> = {}) =>
 const reply = (recorded: Readonly<Record<string, unknown>>): WsReply => ({ frames: (id) => [{ ...recorded, id }] });
 const result = (value: unknown): WsReply => ({ frames: (id) => [{ id, type: "result", success: true, result: value }] });
 
-function window(url: string, path: string, query: string): { start: number; end: number } {
-  const match = new RegExp(`^${path}(${ISO_SECONDS})\\?${query}end_time=(${ISO_SECONDS.replaceAll(":", "%3A")})`).exec(url);
-  expect(match, url).not.toBeNull();
-  return { start: Date.parse(match?.[1] ?? ""), end: Date.parse(decodeURIComponent(match?.[2] ?? "")) };
+function expectWindow(url: URL, path: string, before: number, after: number, duration: number): string {
+  const end = Date.parse(url.searchParams.get("end_time") ?? "");
+  expect(end).toBeGreaterThanOrEqual(before);
+  expect(end).toBeLessThanOrEqual(after);
+  expect(url.searchParams.get("end_time")).toBe(new Date(end).toISOString());
+  const start = new Date(end - duration).toISOString();
+  expect(url.pathname).toBe(`${path}${start}`);
+  return start;
 }
 
 describe("AC-003 logs list", () => {
@@ -69,6 +72,20 @@ describe("AC-003 logs list", () => {
     const ha = await serve({}, { "system_log/list": reply(frame.parse(loadFixture("system-log-list.json"))) });
     const run = await runCli(["logs", "list", "--level", "error"], env(ha));
     expect(decode(run.stdout)).toEqual({ count: 0, entries: "0 results: no log entries at level error or above", total: 1 });
+  });
+
+  it("masks a password in a retained log message even without a logger name", async () => {
+    const entry = {
+      level: "WARNING",
+      message: ["Earlier message", '{"password":"synthetic-secret"}'],
+      source: ["components/example/sensor.py", 42],
+      timestamp: 1_000,
+      count: 2,
+    };
+    const ha = await serve({}, { "system_log/list": result([entry]) });
+    const run = await runCli(["logs", "list"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toMatchObject({ entries: [{ message: '{"password":"[REDACTED]"}' }] });
   });
 });
 
@@ -120,6 +137,22 @@ describe("AC-005 template render", () => {
     expect(run.stdout).toContain("code: INVALID_ARGUMENT");
     expect(run.stdout).toContain("TemplateSyntaxError");
   });
+
+  it("treats a dash-prefixed template after -- as literal text", async () => {
+    const ha = await serve({ "POST /api/template": { text: "-5" } });
+    const run = await runCli(["template", "render", "--", "-5"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({ result: "-5" });
+    expect(ha.requests[0]?.body.toString("utf8")).toBe('{"template":"-5"}');
+  });
+
+  it("rejects an HTML response even when the request succeeds", async () => {
+    const ha = await serve({ "POST /api/template": { contentType: "text/html", text: "<html>Sign in</html>" } });
+    const run = await runCli(["template", "render", "{{ 5 }}"], env(ha));
+    expect(run.code).toBe(6);
+    expect(run.stdout).toContain("code: INVALID_RESPONSE");
+    expect(run.stdout).toContain("POST /api/template did not return text/plain");
+  });
 });
 
 describe("AC-006 history get", () => {
@@ -127,45 +160,56 @@ describe("AC-006 history get", () => {
     const ha = await serve({ "GET /api/history/period/*": { json: loadFixture("history-minimal.json") } });
     const before = Date.now();
     const run = await runCli(["history", "get", "sun.sun", "--since", "1h"], env(ha));
+    const after = Date.now();
     expect(run.code).toBe(0);
-    const output = z.object({ since: z.string() }).loose().parse(decode(run.stdout));
-    expect(output).toEqual({
+    const url = new URL(ha.requests[0]?.url ?? "", ha.origin);
+    const start = expectWindow(url, "/api/history/period/", before, after, 3_600_000);
+    expect([...url.searchParams.keys()]).toEqual(["filter_entity_id", "end_time", "minimal_response", "no_attributes"]);
+    expect(url.searchParams.get("filter_entity_id")).toBe("sun.sun");
+    expect(decode(run.stdout)).toEqual({
       entity: "sun.sun",
-      since: output.since,
+      since: start,
       count: 1,
       history: [{ lastChanged: "2026-11-30T15:30:00+00:00", state: "above_horizon" }],
     });
-    const [request] = ha.requests;
-    const { start, end } = window(request?.url ?? "", "/api/history/period/", "filter_entity_id=sun\\.sun&");
-    expect(request?.url.endsWith("&minimal_response=&no_attributes=")).toBe(true);
-    expect(end - start).toBe(3_600_000);
-    expect(end).toBeGreaterThanOrEqual(before - 1_000);
-    expect(end).toBeLessThanOrEqual(Date.now());
-    expect(output.since).toBe(new Date(start).toISOString().replace(".000Z", "Z"));
   });
 });
 
 describe("AC-031 logbook list", () => {
   it("returns a definitive 0 results state for an empty window", async () => {
     const ha = await serve({ "GET /api/logbook/*": { json: loadFixture("logbook-empty.json") } });
+    const before = Date.now();
     const run = await runCli(["logbook", "list", "--entity", "sun.sun", "--since", "1h"], env(ha));
+    const after = Date.now();
     expect(run.code).toBe(0);
-    const output = z.object({ since: z.string() }).loose().parse(decode(run.stdout));
-    expect(output).toEqual({
+    const url = new URL(ha.requests[0]?.url ?? "", ha.origin);
+    const start = expectWindow(url, "/api/logbook/", before, after, 3_600_000);
+    expect(url.searchParams.get("entity")).toBe("sun.sun");
+    expect(decode(run.stdout)).toEqual({
       entity: "sun.sun",
-      since: output.since,
+      since: start,
       count: 0,
-      entries: `0 results: no logbook entries for sun.sun since ${output.since}`,
+      entries: `0 results: no logbook entries for sun.sun since ${start}`,
       help: ["Widen the window with a longer --since"],
     });
-    const { start, end } = window(ha.requests[0]?.url ?? "", "/api/logbook/", "entity=sun\\.sun&");
-    expect(end - start).toBe(3_600_000);
+  });
+
+  it("accepts a seven-digit seconds duration within 365 days", async () => {
+    const ha = await serve({ "GET /api/logbook/*": { json: loadFixture("logbook-empty.json") } });
+    const before = Date.now();
+    const run = await runCli(["logbook", "list", "--since", "1000000s"], env(ha));
+    const after = Date.now();
+    expect(run.code).toBe(0);
+    const url = new URL(ha.requests[0]?.url ?? "", ha.origin);
+    const start = expectWindow(url, "/api/logbook/", before, after, 1_000_000_000);
+    expect(decode(run.stdout)).toMatchObject({ count: 0, since: start });
   });
 });
 
 describe("diagnostics argument validation", () => {
   it.each([
     [["logs", "list", "--level", "verbose"], "--level must be one of"],
+    [["template", "render", "--unknown", "--", "-5"], "Unknown flag --unknown"],
     [["history", "get", "sun.sun"], "--since must be a duration"],
     [["history", "get", "sun.sun", "--since", "366d"], "--since must be a duration"],
     [["history", "get", "Sun Sun", "--since", "1h"], "must be an entity ID"],
