@@ -308,13 +308,20 @@ describe("AC-010 actions call", () => {
   it.each([
     { name: "an entity 404", reply: ENTITY_NOT_FOUND, outcome: "executed_verified", observation: { after: null, absent: true } },
     { name: "a route 404", reply: ROUTE_NOT_FOUND, outcome: "executed_unverified", observation: { after: null } },
+    { name: "a route 404 followed by a stalled read", reply: ROUTE_NOT_FOUND, outcome: "executed_unverified", observation: { after: null }, stallAfterReply: true },
     { name: "a literal absent state", reply: { json: { ...choiceState, state: "absent" } }, outcome: "executed_verified", observation: { after: "absent" } },
-  ])("classifies $name during action readback", async ({ reply, outcome, observation }) => {
+  ])("classifies $name during action readback", async ({ reply, outcome, observation, stallAfterReply }) => {
     const routes: Record<string, Reply> = { [choicePath]: { json: choiceState } };
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          routes[choicePath] = reply;
+          routes[choicePath] = stallAfterReply === true ? {
+            ...reply,
+            get text() {
+              routes[choicePath] = { ...reply, delayMs: 4_000 };
+              return ROUTE_NOT_FOUND.text;
+            },
+          } : reply;
           return [{ ...CALL_RESULT, id }];
         },
       },

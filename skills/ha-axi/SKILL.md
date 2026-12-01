@@ -73,6 +73,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Readback reports each `before` state and the latest `after` state read within the deadline.
   A confirmed disappearance has `after: null` and `absent: true`.
   An unavailable observation has only `after: null`.
+  If a read fails and there is no successful observation for that entity, `details.readback` can report the failure, including when a later poll times out.
   Home Assistant's entity-not-found response counts as a disappearance and verifies a change.
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
@@ -82,7 +83,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
   Event names must be 1 to 64 characters, excluding `.` and `..`, and are encoded as one REST path segment.
   Reserved names return `WRITE_DISABLED` before credentials are resolved, including on preview.
-  This covers the `*` wildcard, names starting with `homeassistant_`, and names ending in `_registry_updated`.
+  This covers the `*` wildcard, names starting with `homeassistant_`, names ending in `_registry_updated`, and specific core events such as `state_changed` and `call_service`.
+  Integration event names such as `timer.finished` are allowed when they pass these checks.
   An acknowledgement returns `executed_unverified` with `details.message` when the reply includes a message, or `details.messageMissing: true` otherwise.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
@@ -90,7 +92,9 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
 
 Read commands expecting JSON, including `doctor`, `status`, `config check` and the JSON diagnostics reads, return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
-State responses must contain valid entity IDs and `last_changed` timestamps with offsets, and a single-entity response must match the requested ID.
+State detail and readback responses must contain valid entity IDs, states, attribute objects and `last_changed` timestamps with offsets.
+A single-entity response must match the requested ID.
+`states list` validates the same fields, while the home summary uses only `entity_id` from each state response.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
 ## Credentials
