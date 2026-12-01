@@ -1,2 +1,4 @@
 commands:
   test: 'pnpm install --frozen-lockfile && pnpm run check'
+review:
+  max_fix_rounds: 2
