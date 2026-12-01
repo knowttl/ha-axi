@@ -1,0 +1,21 @@
+{
+  "version": "2026.11.3",
+  "state": "RUNNING",
+  "location_name": "Example Home",
+  "time_zone": "Etc/UTC",
+  "country": "US",
+  "currency": "USD",
+  "language": "en",
+  "config_dir": "/config",
+  "config_source": "storage",
+  "components": [
+    "api",
+    "automation",
+    "config",
+    "lovelace",
+    "system_log",
+    "websocket_api"
+  ],
+  "internal_url": null,
+  "external_url": null
+}

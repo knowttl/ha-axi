@@ -27,6 +27,13 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Native Windows tests exercise the system DACL and junction checks when run with Windows Node.
   `profile set` and `profile remove` register with effect `read` because they send no Home Assistant request; `S1f` blocks them for hosted Artium.
   Actual size: about 790 hand-written source lines plus about 490 credential test lines, above the ~450 estimate and within the ~800 ceiling.
+- **`S1c` as built:** The foundation's boundary rule (only `src/core/writes` may import `src/core/transport/mutate*`) still holds for raw writes.
+  `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
+  Raw `api` writes go through `src/core/writes/passthrough.ts`, which is the only `HA_AXI_READ_ONLY` gate for raw writes and adds no grant, preview, confirmation or journal; `S1e` builds the dedicated write coordinator beside it.
+  Raw `api` returns any non-redirect vendor status with exit `0`; only transport failures (`AUTH_FAILED` on `401`, refused redirects, timeouts and unreachable or untrusted upstreams) are errors.
+  Vendor bodies are redacted before TOON encoding, because encoding escapes a JSON-escaped token a second time and would hide it from the exact-value redactor.
+  The fake HTTPS Home Assistant server generates its test CA with `openssl` at test time, so no private key is committed.
+  Actual size: about 480 added and 50 removed hand-written source lines (about 45 of them moved from `src/features/core/` into `src/core/output/`), plus about 400 test lines, above the ~350 estimate and within the ~800 ceiling.
 
 ## Compact unit overview
 

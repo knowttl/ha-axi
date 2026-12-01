@@ -4,10 +4,13 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { runCli } from "./support/run.ts";
 
-const commands = ["help", "auth status", "profile list", "profile set", "profile remove", "config path"].map((name) => ({
-  name,
-  effect: "read",
-}));
+const commands = [
+  ...["help", "auth status", "profile list", "profile set", "profile remove", "config path", "doctor", "status", "config check"].map((name) => ({
+    name,
+    effect: "read",
+  })),
+  { name: "api", effect: "passthrough" },
+];
 const helpSchema = z.object({ commands: z.array(z.object({ name: z.string(), effect: z.string() })) });
 const packageVersion = z.object({ version: z.string() }).parse(JSON.parse(readFileSync("package.json", "utf8"))).version;
 

@@ -17,6 +17,10 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi profile set <name> [--config <path>] --origin <url> (--token-env <VAR> | --token-file <path>) [--allow-insecure-http] [--allow-writes] [--allow-op <grantId>]...`: create or replace a profile; it writes `config.json` atomically with private permissions and never accepts a token value.
 - `ha-axi profile remove <name> [--config <path>]`: remove a profile.
 - `ha-axi config path [--config <path>]`: print the `config.json` and `writes.log` paths.
+- `ha-axi doctor [--profile <name>] [--config <path>]`: check the profile and token with one bounded `GET /api/config`; reports the Home Assistant version, state and component count.
+- `ha-axi status [--profile <name>] [--config <path>]`: show the version, state, location, time zone, config source and component count.
+- `ha-axi config check [--profile <name>] [--config <path>]`: validate the Home Assistant configuration; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
+- `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and vendor body (cut at 512 KiB by default, with a truncation notice).
 
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
@@ -39,5 +43,8 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 ## Safety model
 
 - Dedicated write commands preview by default and execute only with `--execute --confirm <digest>` and an exact write grant.
-- The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` refuses them.
+- The raw `api` and `ws` fallbacks pass writes through like reads; only an operator-set `HA_AXI_READ_ONLY=true` (or `1`) refuses them, with `WRITE_DISABLED` and nothing sent.
+- Raw `api` reads on the read-safe allowlist always work: `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/<id>`, `/api/services`, `/api/history/period/<time>`, `/api/logbook/<time>`, `/api/calendars` and `/api/calendars/<id>`, and `POST` on `/api/config/core/check_config` and `/api/template`.
+- Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), the `Authorization`, `Proxy-Authorization`, `Cookie` and `Host` headers, and credential-like query keys before reading any credentials.
+  It never follows redirects and always sends `User-Agent: ha-axi/<version>`.
 - Supervisor, backups, HACS, integration config flows and YAML file edits are out of scope in v1.

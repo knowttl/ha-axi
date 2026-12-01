@@ -42,6 +42,8 @@ The test suite never reaches the network beyond loopback.
 Any non-loopback TCP or TLS connection is destroyed with `NETWORK_BLOCKED <host>:<port>` on stderr, and `test/network-guard.test.ts` proves both the refusal in a launched subprocess and that loopback still works.
 Never contact a live Home Assistant instance from tests.
 Units that need an upstream use the controlled fake HTTPS Home Assistant server on loopback with a test CA through `NODE_EXTRA_CA_CERTS`.
+`test/support/fake-ha.ts` provides it: it creates a throwaway CA and server certificate with `openssl` for each server, answers like Cloudflare Error 1010 when the `User-Agent` is not `ha-axi/<version>`, answers `401` when the bearer token is wrong, and records every request so tests can assert exactly what was sent.
+Its payloads come from `test/fixtures/`, which holds sanitized or synthetic fixtures copied unchanged from the evidence pack (the SHA-256 of each file matches the pack manifest).
 Live behaviour is observed only through opt-in `S8` commissioning, recorded separately from this gate.
 
 ## Writing tests

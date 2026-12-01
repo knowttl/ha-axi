@@ -9,5 +9,8 @@ export const feature = {
     { name: "profile set", effect: "read", summary: "Create or replace a local profile in config.json; sends no Home Assistant request" },
     { name: "profile remove", effect: "read", summary: "Remove a local profile from config.json; sends no Home Assistant request" },
     { name: "config path", effect: "read", summary: "Print the config.json and writes.log paths" },
+    { name: "doctor", effect: "read", summary: "Check the profile and credentials with one bounded GET /api/config" },
+    { name: "status", effect: "read", summary: "Show the Home Assistant version, state, location and component count" },
+    { name: "config check", effect: "read", summary: "Validate the Home Assistant configuration (read-only POST)" },
   ],
 } satisfies FeatureDefinition;

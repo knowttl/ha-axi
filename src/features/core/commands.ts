@@ -1,4 +1,4 @@
-import { parseArgs, type ParseArgsOptionsConfig } from "node:util";
+import { z } from "zod";
 import {
   DEFAULT_TOKEN,
   loadConfig,
@@ -10,54 +10,26 @@ import {
   setProfile,
 } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
-import { configPath, type Host, writeLogPath } from "../../core/credentials/paths.ts";
-import type { PrivateFiles } from "../../core/credentials/private-file.ts";
-import type { Redactor } from "../../core/credentials/redact.ts";
+import { configPath, writeLogPath } from "../../core/credentials/paths.ts";
+import { CONFIG, type Context, type Handler, parse, SELECT, selector } from "../../core/output/command.ts";
 import { grantIdSchema } from "../../core/registry/types.ts";
+import { connect, readJson } from "../../core/transport/rest.ts";
 
-export type Output = Record<string, unknown>;
-export type Context = { readonly host: Host; readonly files: PrivateFiles; readonly redactor: Redactor };
-export type Handler = (args: readonly string[], context: Context) => Output;
-
-const SECRET_FLAG = /token|secret|passw|key|credential|bearer|auth/i;
 const INSECURE_HTTP_WARNING = "allowInsecureHttp is on: the token travels unencrypted over the LAN; prefer an https:// origin";
-const CONFIG = { config: { type: "string" } } as const;
-const SELECT = { ...CONFIG, profile: { type: "string" } } as const;
+const NEXT_STEPS = ["Run `ha-axi status` for instance details", "Run `ha-axi config check` to validate the configuration"];
 
-export function refusedFlag(arg: string): AxiError {
-  const flag = arg.split("=")[0] ?? arg;
-  return SECRET_FLAG.test(flag)
-    ? new AxiError("INVALID_ARGUMENT", `${flag} is refused: secrets are never accepted as command-line arguments`, [
-        "Reference the token with `ha-axi profile set <name> --token-env <VAR>` or `--token-file <path>`",
-      ])
-    : new AxiError("INVALID_ARGUMENT", `Unknown flag ${flag}`, ["Run `ha-axi --help` to list commands"]);
-}
-
-function parse<T extends ParseArgsOptionsConfig>(args: readonly string[], options: T, positionals: number) {
-  for (let index = 0; index < args.length; index++) {
-    const arg = args[index] ?? "";
-    if (!arg.startsWith("-")) continue;
-    const name = arg.startsWith("--") ? (arg.slice(2).split("=")[0] ?? "") : "";
-    const option = Object.hasOwn(options, name) ? options[name] : undefined;
-    if (option === undefined) throw refusedFlag(arg);
-    const next = args[index + 1];
-    if (option.type === "string" && !arg.includes("=") && (next === "-" || !next?.startsWith("-"))) index++;
-  }
-  let parsed;
-  try {
-    parsed = parseArgs({ args: [...args], options, allowPositionals: true, strict: true });
-  } catch (error) {
-    throw new AxiError("INVALID_ARGUMENT", error instanceof Error ? error.message : "Invalid arguments");
-  }
-  if (parsed.positionals.length !== positionals) {
-    throw new AxiError("INVALID_ARGUMENT", `Expected ${String(positionals)} positional argument(s), got ${String(parsed.positionals.length)}`);
-  }
-  return parsed;
-}
-
-const selector = (values: { readonly config?: string | undefined; readonly profile?: string | undefined }) => ({
-  ...(values.config === undefined ? {} : { config: values.config }),
-  ...(values.profile === undefined ? {} : { profile: values.profile }),
+const coreConfigSchema = z.object({
+  version: z.string(),
+  state: z.string(),
+  location_name: z.string(),
+  time_zone: z.string(),
+  config_source: z.string(),
+  components: z.array(z.string()),
+});
+const checkConfigSchema = z.object({
+  result: z.enum(["valid", "invalid"]),
+  errors: z.string().nullable(),
+  warnings: z.string().nullable(),
 });
 
 const authStatus: Handler = (args, { host, files, redactor }) => {
@@ -152,7 +124,56 @@ const configPathCommand: Handler = (args, { host }) => {
   return { config: location.path, source: location.source, writeLog: writeLogPath(host) };
 };
 
+async function instance(args: readonly string[], { host, files, redactor, userAgent }: Context) {
+  const { values } = parse(args, SELECT, 0);
+  const selection = selectProfile(selector(values), host, files);
+  const session = connect(selection, host, files, redactor, userAgent);
+  return { selection, config: await readJson(session, { method: "GET", path: "/api/config" }, coreConfigSchema) };
+}
+
+const doctor: Handler = async (args, context) => {
+  const { selection, config } = await instance(args, context);
+  const warnings = [
+    ...(selection.allowInsecureHttp ? [INSECURE_HTTP_WARNING] : []),
+    ...(config.state === "RUNNING" ? [] : [`Home Assistant reports state ${config.state}, not RUNNING`]),
+  ];
+  return {
+    profile: selection.name,
+    origin: selection.origin,
+    token: secretSource(selection.token),
+    homeAssistant: { version: config.version, state: config.state, components: config.components.length },
+    ...(warnings.length > 0 ? { warnings } : {}),
+    help: NEXT_STEPS,
+  };
+};
+
+const status: Handler = async (args, context) => {
+  const { config } = await instance(args, context);
+  return {
+    version: config.version,
+    state: config.state,
+    location: config.location_name,
+    timeZone: config.time_zone,
+    configSource: config.config_source,
+    components: config.components.length,
+    help: ["Run `ha-axi config check` to validate the configuration"],
+  };
+};
+
+const configCheck: Handler = async (args, { host, files, redactor, userAgent }) => {
+  const { values } = parse(args, SELECT, 0);
+  const session = connect(selectProfile(selector(values), host, files), host, files, redactor, userAgent);
+  const check = await readJson(session, { method: "POST", path: "/api/config/core/check_config" }, checkConfigSchema);
+  return {
+    ...check,
+    ...(check.result === "invalid" ? { help: ["Fix the reported errors, then run `ha-axi config check` again"] } : {}),
+  };
+};
+
 export const handlers: Readonly<Record<string, Handler>> = {
+  doctor,
+  status,
+  "config check": configCheck,
   "auth status": authStatus,
   "profile list": profileList,
   "profile set": profileSet,
