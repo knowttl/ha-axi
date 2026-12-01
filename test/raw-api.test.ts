@@ -120,9 +120,10 @@ describe("CRED-007 raw REST output redaction", () => {
     });
   });
 
-  const boundedPrefix = '{"access_token":"camera-proxy-token-42","name":"porch","tail":"';
+  const boundedPrefix = String.raw`{"access_token":"camera-proxy-token-42","entity_picture":"/api/image?width=320\u0026token=opaque-token","signed":"/api/image\u003Fsig=opaque-sig","tail":"`;
+  const redactedPrefix = String.raw`{"access_token":"[REDACTED]","entity_picture":"/api/image?width=320\u0026token=[REDACTED]","signed":"/api/image\u003Fsig=[REDACTED]","tail":"`;
   it.each([
-    [`${boundedPrefix}more"}`, boundedPrefix.length, true, '{"access_token":"[REDACTED]","name":"porch","tail":"'],
+    [`${boundedPrefix}more"}`, boundedPrefix.length, true, redactedPrefix],
     ['{"name":"porch","access_\\u0074oken":"camera-proxy-token-42', 100, false, '{"name":"porch","access_\\u0074oken":"[REDACTED]"'],
   ])("redacts secret fields in incomplete JSON (%s)", async (text, limit, truncated, body) => {
     const ha = await serve({ "GET /api/states/camera.porch": { text, contentType: "application/json" } });
