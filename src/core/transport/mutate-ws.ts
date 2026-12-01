@@ -10,6 +10,7 @@ import type { WsRequest, WsResult } from "./ws.ts";
 const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
 const COMMAND_ID = 1;
 const MAX_HANDSHAKE_BODY_BYTES = 64 * 1024;
+const UPGRADE_HELP = "Allow WebSocket upgrades on /api/websocket in Home Assistant and any proxy";
 
 const frameSchema = z.object({ type: z.string(), id: z.unknown().optional() });
 const resultSchema = z.discriminatedUnion("success", [
@@ -34,13 +35,17 @@ async function handshakeBody(response: IncomingMessage): Promise<string> {
 }
 
 async function handshakeError(response: IncomingMessage, label: string, remainingMs: number): Promise<AxiError> {
-  const rejected = rejectedStatus(response, label);
-  if (rejected !== undefined) return rejected;
   const status = response.statusCode ?? 0;
+  const rejected = rejectedStatus(response, label);
+  if (rejected !== undefined) {
+    return rejected.code === "AUTH_FAILED"
+      ? new AxiError(rejected.code, `${label} upgrade was refused before authentication (HTTP ${String(status)})`, [UPGRADE_HELP])
+      : rejected;
+  }
   const body = status === 403 && remainingMs > 0
     ? await Promise.race([handshakeBody(response), delay(Math.min(1_000, remainingMs), "", { ref: false })])
     : "";
-  return statusError(status, body, label);
+  return statusError(status, body, label, UPGRADE_HELP);
 }
 
 const text = (data: WebSocket.RawData): string =>

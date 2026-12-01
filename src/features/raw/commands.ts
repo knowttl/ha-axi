@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { z } from "zod";
@@ -68,6 +69,7 @@ function readInput(path: string, flag: string): Buffer {
 
 function wsPayload(source: Buffer | undefined, flag: string): WsPayload {
   if (source === undefined) return {};
+  if (!isUtf8(source)) throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid UTF-8`);
   let json: unknown;
   try {
     json = JSON.parse(source.toString("utf8"));

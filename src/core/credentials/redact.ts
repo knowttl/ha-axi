@@ -13,16 +13,18 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
 
 function redactQueryValues(text: string): string {
   const parameter = /(?:\?|&(?:amp;|#0*38;|#x0*26;)?|\\u00(?:26|3f))((?:[\w.-]|%[\da-f]{2})+)=/gi;
-  const value = /[^&\s"'\\]+/y;
+  const valuePart = /[^&\s"'\\]+|\\+(?:\/|u(?!(?:000[9a-d]|002[0267]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4})/iy;
   let result = "";
   let end = 0;
   for (let match = parameter.exec(text); match !== null; match = parameter.exec(text)) {
     if (!SECRET_QUERY_KEY.test(decodePercentEscapes(match[1] ?? ""))) continue;
     const start = parameter.lastIndex;
-    value.lastIndex = start;
-    if (value.exec(text) === null) continue;
+    let valueEnd = start;
+    valuePart.lastIndex = start;
+    while (valuePart.test(text)) valueEnd = valuePart.lastIndex;
+    if (valueEnd === start) continue;
     result += text.slice(end, start) + REDACTED;
-    end = value.lastIndex;
+    end = valueEnd;
     parameter.lastIndex = end;
   }
   return result + text.slice(end);

@@ -30,7 +30,7 @@ afterEach(async () => {
 
 async function serve(
   ws: Readonly<Record<string, WsReply>>,
-  options: { tls?: boolean; cloudflareBlocksAll?: boolean; stallWebSocketHandshake?: boolean } = {},
+  options: { tls?: boolean; cloudflareBlocksAll?: boolean; refuseWebSocketHandshake?: "unauthorized" | "stalled" } = {},
 ): Promise<FakeHa> {
   fake = await startFakeHa({ token: CANARY, routes: {}, ws, ...options });
   return fake;
@@ -123,7 +123,7 @@ describe("AC-025 raw ws write passthrough", () => {
 
   it.each([
     ["the connection drops", { drop: true }, [], "code: UPSTREAM_UNREACHABLE"],
-    ["the reply is late", { frames: () => [], delayMs: 5000 }, ["--timeout", "300"], "code: UPSTREAM_TIMEOUT"],
+    ["the peer stays silent", {}, ["--timeout", "300"], "code: UPSTREAM_TIMEOUT"],
   ])("reports an unknown outcome when %s after dispatch", async (_case, reply, flags, code) => {
     const ha = await serve({ "config/label_registry/create": reply });
     const run = await runCli(["ws", "config/label_registry/create", ...flags], env(ha));
@@ -160,13 +160,21 @@ describe("AC-025 raw ws request validation", () => {
     expect(ha.requests).toEqual([]);
   });
 
+  const invalidUtf8 = Buffer.concat([Buffer.from('{"message":"'), Buffer.from([0xe9]), Buffer.from('"}')]);
+
   it.each([
-    ["{", "--stdin is not valid JSON"],
-    ["[]", "--stdin must contain a JSON object"],
-  ])("refuses the payload %s", async (input, message) => {
-    const run = await runCli(["ws", "get_states", "--stdin"], isolatedEnv(home), input);
+    ["--stdin", "{", "is not valid JSON"],
+    ["--stdin", "[]", "must contain a JSON object"],
+    ["--stdin", invalidUtf8, "is not valid UTF-8"],
+    ["--payload-file", invalidUtf8, "is not valid UTF-8"],
+  ])("refuses an invalid %s payload (%s)", async (flag, input, message) => {
+    const file = join(home, "payload.json");
+    if (flag === "--payload-file") writeFileSync(file, input);
+    const args = flag === "--payload-file" ? [flag, file] : [flag];
+    const run = await runCli(["ws", "get_states", ...args], isolatedEnv(home), flag === "--stdin" ? input : undefined);
     expect(run.code).toBe(2);
-    expect(run.stdout).toContain(message);
+    expect(run.stdout).toContain("code: INVALID_ARGUMENT");
+    expect(run.stdout).toContain(`${flag} ${message}`);
   });
 });
 
@@ -201,15 +209,42 @@ describe("CRED-007 raw WS output redaction", () => {
     expect(run.stdout).toContain("X%2DAmz%2DSignature=[REDACTED]&amp;v=2");
     for (const leak of leaks) expect(run.stdout).not.toContain(leak);
   });
+
+  it("masks escaped signed URL values in a serialized vendor error", async () => {
+    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible"}`;
+    const ha = await serve({
+      get_states: { frames: (id) => [{ id, type: "result", success: false, error: { code: "home_assistant_error", message } }] },
+    });
+    const run = await runCli(["ws", "get_states"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({
+      command: "get_states",
+      success: false,
+      error: {
+        code: "home_assistant_error",
+        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible"}`,
+      },
+    });
+  });
 });
 
 describe("raw ws transport", () => {
-  it("accepts the correlated pong for ping in a coalesced message", async () => {
-    const ha = await serve({ ping: { frames: (id) => [[{ id: id + 1, type: "pong" }, { id, type: "pong" }]] } });
+  it("accepts the correlated pong for ping", async () => {
+    const ha = await serve({ ping: { frames: (id) => [{ id, type: "pong" }] } });
     const run = await runCli(["ws", "ping", "--timeout", "1000"], env(ha));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toEqual({ command: "ping", success: true, result: null });
     expect(commands(ha)).toEqual([{ id: 1, type: "ping" }]);
+  });
+
+  it("ignores a pong for another id before a coalesced result", async () => {
+    const ha = await serve({ ping: { frames: (id) => [[
+      { id: id + 1, type: "pong" },
+      { id, type: "result", success: true, result: "matched" },
+    ]] } });
+    const run = await runCli(["ws", "ping", "--timeout", "1000"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({ command: "ping", success: true, result: "matched" });
   });
 
   it("refuses a message over the 16 MiB bound", async () => {
@@ -247,12 +282,17 @@ describe("raw ws transport", () => {
     expect(ha.messages).toEqual([]);
   });
 
-  it("reports FORBIDDEN when the handshake body stalls past the timeout", async () => {
-    const ha = await serve({}, { cloudflareBlocksAll: true, stallWebSocketHandshake: true });
+  it.each<["unauthorized" | "stalled", string, string]>([
+    ["unauthorized", "HTTP 401", "AUTH_FAILED"],
+    ["stalled", "HTTP 403", "FORBIDDEN"],
+  ])("reports a %s handshake refusal with upgrade guidance", async (refusal, status, code) => {
+    const ha = await serve({}, { refuseWebSocketHandshake: refusal });
     const run = await runCli(["ws", "get_config", "--timeout", "400"], env(ha));
     expect(run.code).toBe(3);
-    expect(run.stdout).toContain("code: FORBIDDEN");
-    expect(run.stdout).toContain("Use a token from a Home Assistant administrator account");
+    expect(run.stdout).toContain(`code: ${code}`);
+    expect(run.stdout).toContain(status);
+    expect(run.stdout).toContain("Allow WebSocket upgrades on /api/websocket");
+    expect(run.stdout).not.toContain(AUTH_HELP);
     expect(ha.messages).toEqual([]);
   });
 

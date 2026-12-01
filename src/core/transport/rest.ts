@@ -33,13 +33,18 @@ export function connect(selection: Selection, host: Host, files: PrivateFiles, r
 
 export const readRest = (session: Session, request: ReadRequest): Promise<RestResponse> => mutateRest(session, request, "read");
 
-export function statusError(status: number, text: string, label: string): AxiError {
+export function statusError(
+  status: number,
+  text: string,
+  label: string,
+  forbiddenHelp = "Use a token from a Home Assistant administrator account",
+): AxiError {
   const message = `${label} returned HTTP ${String(status)}`;
   if (status === 403) {
     return new AxiError("FORBIDDEN", message, [
       /\b1010\b/.test(text)
         ? "Cloudflare refused the request signature (Error 1010); allow the ha-axi User-Agent in front of Home Assistant"
-        : "Use a token from a Home Assistant administrator account",
+        : forbiddenHelp,
     ]);
   }
   return new AxiError(status === 404 ? "NOT_FOUND" : "UPSTREAM_ERROR", message);

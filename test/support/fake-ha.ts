@@ -18,7 +18,7 @@ export type Reply = {
   readonly delayMs?: number;
   readonly reset?: boolean;
 };
-export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean; readonly delayMs?: number };
+export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean };
 export type FakeHa = {
   readonly origin: string;
   readonly caFile: string;
@@ -32,7 +32,7 @@ type Options = {
   readonly ws?: Readonly<Record<string, WsReply>>;
   readonly tls?: boolean;
   readonly cloudflareBlocksAll?: boolean;
-  readonly stallWebSocketHandshake?: boolean;
+  readonly refuseWebSocketHandshake?: "unauthorized" | "stalled";
 };
 
 const fixture = (name: string): unknown => z.unknown().parse(JSON.parse(readFileSync(join(import.meta.dirname, "..", "fixtures", name), "utf8")));
@@ -85,11 +85,9 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
     }
     const id = frame.id ?? 0;
     const reply = options.ws?.[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
-    setTimeout(() => {
-      if (reply.drop === true) client.terminate();
-      else if (reply.raw !== undefined) client.send(reply.raw, { binary: reply.binary ?? false });
-      else for (const item of reply.frames?.(id) ?? []) send(item);
-    }, reply.delayMs ?? 0);
+    if (reply.drop === true) client.terminate();
+    else if (reply.raw !== undefined) client.send(reply.raw, { binary: reply.binary ?? false });
+    else for (const item of reply.frames?.(id) ?? []) send(item);
   });
 }
 
@@ -123,11 +121,18 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
   const server: Server = tls ? createHttpsServer({ key, cert }, handle) : createHttpServer(handle);
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     requests.push({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });
+    if (options.refuseWebSocketHandshake === "unauthorized") {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    if (options.refuseWebSocketHandshake === "stalled") {
+      socket.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 1\r\n\r\n");
+      return;
+    }
     if (options.cloudflareBlocksAll === true || !(request.headers["user-agent"] ?? "").startsWith("ha-axi/")) {
       const body = JSON.stringify(cloudflare);
       const headers = `HTTP/1.1 403 Forbidden\r\ncontent-type: application/json\r\ncontent-length: ${String(Buffer.byteLength(body))}\r\n\r\n`;
-      if (options.stallWebSocketHandshake === true) socket.write(headers);
-      else socket.end(headers + body);
+      socket.end(headers + body);
       return;
     }
     sockets.handleUpgrade(request, socket, head, (client) => {
