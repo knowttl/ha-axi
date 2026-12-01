@@ -64,6 +64,9 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The readback reports `executed_verified` when the state and every sent attribute match, or `READBACK_MISMATCH` when they differ or the entity is missing.
   Other readback failures report `executed_unverified`.
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
+  Preview and execute validate `target` before resolving credentials.
+  Its selectors are `entity_id`, `device_id`, `area_id`, `floor_id`, and `label_id`, and `exclude` accepts those same selector keys.
+  Selectors take strings or lists of strings, and the top-level `entity_id` also accepts comma-separated IDs or the special values `all` and `none`.
   Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
   The CLI trims and lowercases entity IDs for reads.

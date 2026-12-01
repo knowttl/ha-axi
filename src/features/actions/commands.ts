@@ -10,6 +10,7 @@ import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
+const TARGET_ENTITY_ID = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*\.[\p{Nd}a-z](?:[\p{Nd}a-z_]*[\p{Nd}a-z])?$/u;
 const DENIED_EVENTS = new Set([
   "*",
   "call_service",
@@ -41,8 +42,24 @@ const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
   fields: z.record(z.string(), z.unknown()).optional(),
   target: z.unknown().optional(),
 })));
+const targetId = z.union([z.string(), z.array(z.string())]).nullable().optional();
+const targetSelectors = { device_id: targetId, area_id: targetId, floor_id: targetId, label_id: targetId };
+const excludedEntityId = z.string().regex(TARGET_ENTITY_ID);
+const excludeSchema = z.strictObject({
+  ...targetSelectors,
+  entity_id: z.union([excludedEntityId, z.array(excludedEntityId)]).nullable().optional(),
+});
+const targetEntityId = z.string().refine((id) => TARGET_ENTITY_ID.test(id.toLowerCase()));
+const targetSchema = z.strictObject({
+  ...targetSelectors,
+  entity_id: z.union([
+    z.string().refine((ids) => /^(?:all|none)$/i.test(ids) || ids.split(",").every((id) => TARGET_ENTITY_ID.test(id.trim().toLowerCase()))),
+    z.array(targetEntityId),
+  ]).optional(),
+  exclude: excludeSchema.optional(),
+});
 const callPayloadSchema = z.strictObject({
-  target: z.record(z.string(), z.unknown()).optional(),
+  target: targetSchema.optional(),
   data: z.record(z.string(), z.unknown()).optional(),
 });
 const responseSchema = z.object({ response: z.unknown() });
@@ -143,7 +160,11 @@ const actionsCall: Handler = async (args, context) => {
   const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS, "return-response": { type: "boolean" } }, 1);
   const { domain, service } = action(positionals[0] ?? "");
   const parsed = callPayloadSchema.safeParse((await payload(values, context.stdin)) ?? {});
-  if (!parsed.success) throw new AxiError("INVALID_ARGUMENT", "The payload must be a JSON object with only optional target and data objects");
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    const field = issue?.path.join(".") || "payload";
+    throw new AxiError("INVALID_ARGUMENT", `Invalid action ${field}: ${issue?.message ?? "expected optional target and data objects"}`);
+  }
   const { target, data } = parsed.data;
   const returnResponse = values["return-response"] === true;
   const write = open(values, context);

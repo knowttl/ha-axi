@@ -173,6 +173,30 @@ describe("AC-010 actions call", () => {
   const toggle = ["actions", "call", "input_boolean.toggle", "--stdin"];
   const flagTarget = JSON.stringify({ target: { entity_id: FLAG } });
 
+  it.each([
+    { name: "a numeric entity ID", target: { entity_id: 123 } },
+    { name: "a malformed entity ID", target: { entity_id: `${FLAG}, other` } },
+    { name: "a mixed device list", target: { device_id: ["device", 123] } },
+    { name: "an object area", target: { area_id: { id: "area" } } },
+    { name: "a boolean floor", target: { floor_id: false } },
+    { name: "a mixed label list", target: { label_id: [true] } },
+    { name: "an unknown selector", target: { entity_ids: [FLAG] } },
+    { name: "a list exclusion", target: { exclude: [FLAG] } },
+    { name: "a malformed excluded entity ID", target: { exclude: { entity_id: `${FLAG}, other` } } },
+    { name: "a numeric excluded device", target: { exclude: { device_id: 123 } } },
+    { name: "an object excluded area", target: { exclude: { area_id: { id: "area" } } } },
+    { name: "a boolean excluded floor", target: { exclude: { floor_id: false } } },
+    { name: "a mixed excluded label list", target: { exclude: { label_id: [true] } } },
+    { name: "an unknown excluded selector", target: { exclude: { entity_ids: [FLAG] } } },
+  ])("rejects $name before credentials in preview and execute", async ({ target }) => {
+    const ha = await serve({});
+    for (const flags of [[], ["--execute"]]) {
+      const run = await runCli([...toggle, ...flags], env(ha, { HA_AXI_TOKEN: "" }), JSON.stringify({ target }));
+      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([2, "INVALID_ARGUMENT"]);
+    }
+    expect([ha.requests, ha.messages, journal()]).toEqual([[], [], []]);
+  });
+
   it("previews with no call under read-only mode, then sends call_service and reports the entity readback", async () => {
     const path = `GET /api/states/${FLAG}`;
     const routes: Record<string, Reply> = { [path]: { json: flagState("off") } };
@@ -367,6 +391,19 @@ describe("AC-010 actions call", () => {
     const ha = await serve({}, { call_service: { frames: (id) => [{ id, type: "result", success: false, error }] } });
     const { run, output } = await previewThenExecute(["actions", "call", "script.ha_axi_probe"], ha);
     expect([run.code, errorOutput.parse(output).error.code]).toEqual([3, "FORBIDDEN"]);
+    expect(journal()).toEqual(["intent", "failed"]);
+  });
+
+  it("reports a removed service as NOT_FOUND on dispatch and replay", async () => {
+    const error = { code: "not_found", message: "Service script.ha_axi_probe not found." };
+    const ha = await serve({}, { call_service: { frames: (id) => [{ id, type: "result", success: false, error }] } });
+    const args = ["actions", "call", "script.ha_axi_probe"];
+    const { confirm } = preview.parse(decode((await runCli(args, env(ha))).stdout));
+    const execute = [...args, "--execute", "--confirm", confirm, "--request-id", "removed-service"];
+    for (const run of [await runCli(execute, env(ha)), await runCli(execute, env(ha))]) {
+      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([5, "NOT_FOUND"]);
+    }
+    expect(calls(ha)).toHaveLength(1);
     expect(journal()).toEqual(["intent", "failed"]);
   });
 
