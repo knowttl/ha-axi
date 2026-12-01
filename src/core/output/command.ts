@@ -58,7 +58,7 @@ export const selector = (values: { readonly config?: string | undefined; readonl
   ...(values.profile === undefined ? {} : { profile: values.profile }),
 });
 
-export const render = (value: Output, redactor: Redactor): string => `${redactor.text(encode(value))}\n`;
+export const render = (value: Output, redactor: Redactor): string => `${redactor.output(encode(value))}\n`;
 
 export const errorOutput = (error: AxiError): Output => ({
   error: { code: error.code, message: error.message },

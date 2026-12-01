@@ -85,13 +85,12 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   if (!HTTP_TOKEN.test(verb)) throw new AxiError("INVALID_ARGUMENT", "Method must be a valid HTTP token");
   const method = verb.toUpperCase();
   if (method === "CONNECT") throw new AxiError("INVALID_ARGUMENT", "CONNECT is unavailable for raw REST requests");
-  const target = classifyRest(method, raw);
+  const file = values["body-file"];
+  const target = classifyRest(method, raw, file !== undefined || values.stdin === true);
   const query = pairs(values.query, "=", "--query");
   const headers = pairs(values.header, ":", "--header");
-  const file = values["body-file"];
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --body-file and --stdin");
   const body = file !== undefined ? readBody(file) : values.stdin === true ? await stdin() : undefined;
-  if (body !== undefined && method === "GET") throw new AxiError("INVALID_ARGUMENT", "GET requests take no body");
   const maxBytes = integer(values["max-bytes"], "--max-bytes", MAX_REST_RESPONSE_BYTES) ?? DEFAULT_MAX_BYTES;
   const timeoutMs = integer(values.timeout, "--timeout", 600_000);
   const selection = selectProfile(selector(values), host, files);

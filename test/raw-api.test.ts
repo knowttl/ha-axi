@@ -52,6 +52,19 @@ describe("AC-023 raw api reads", () => {
     expect(result.stdout).toContain("--max-bytes");
   });
 
+  it("keeps the truncation field when the preview ends in Bearer", async () => {
+    const ha = await serve({ "POST /api/template": { text: "Bearerish" } });
+    const result = await runCli(["api", "POST", "/api/template", "--max-bytes", "6"], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({
+      request: "POST /api/template",
+      status: 200,
+      body: "Bearer",
+      truncated: true,
+      help: ["The body was cut at 6 bytes (set by --max-bytes)"],
+    });
+  });
+
   it("withholds the body when the upstream exceeds the 64 MiB ceiling", async () => {
     const prefix = "upstream-body-marker ";
     const ha = await serve({ "GET /api/states": { text: prefix.padEnd(64 * 1024 * 1024 + 1, "x") } });
@@ -183,6 +196,16 @@ describe("CRED-007 raw REST output redaction", () => {
       status: 500,
       body: 'maintenance in progress {"diagnostic":"Bearer [REDACTED]',
     });
+  });
+
+  it.each([
+    [String.raw`{"name":"porch","access_\u0074oken" : "camera-proxy-token-42`, String.raw`{"name":"porch","access_\u0074oken" : "[REDACTED]`],
+    [String.raw`diagnostic {\"access_token\":\"camera-proxy-token-42\\\"extra\", \"name\":\"porch`, String.raw`diagnostic {\"access_token\":\"[REDACTED]\", \"name\":\"porch`],
+  ])("masks recognizable secret fields in malformed JSON (%s)", async (text, body) => {
+    const ha = await serve({ "GET /api/states": { status: 500, text, contentType: "application/json" } });
+    const result = await runCli(["api", "GET", "/api/states"], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({ request: "GET /api/states", status: 500, body });
   });
 });
 
@@ -324,6 +347,29 @@ describe("AC-024 raw api request validation", () => {
 });
 
 describe("AC-024 raw api write passthrough", () => {
+  it.each([["--body-file", Buffer.from([0xff, 0x00])], ["--stdin", Buffer.alloc(0)]])(
+    "gates an allowlisted GET with a body from %s as a write",
+    async (source, body) => {
+      const ha = await serve({ "GET /api/states": { json: [] } });
+      const file = join(home, "get-body");
+      if (source === "--body-file") writeFileSync(file, body);
+      const options = source === "--stdin" ? [source] : [source, file];
+      const args = ["api", "GET", "/api/states", ...options];
+      const input = source === "--stdin" ? body : undefined;
+      const refused = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "true" }), input);
+      expect(refused.code).toBe(4);
+      expect(refused.stdout).toContain("code: WRITE_DISABLED");
+      expect(ha.requests).toEqual([]);
+
+      const sent = await runCli(args, env(ha), input);
+      expect(sent.code).toBe(0);
+      expect(decode(sent.stdout)).toEqual({ request: "GET /api/states", status: 200, body: [] });
+      expect(ha.requests.map((request) => [request.method, request.url, request.body, request.headers["content-length"]])).toEqual([
+        ["GET", "/api/states", body, String(body.length)],
+      ]);
+    },
+  );
+
   it.each(["/api/services/hassio", "/api/percent%25"])("passes through the exact route %s", async (path) => {
     const ha = await serve({});
     const result = await runCli(["api", "GET", path], env(ha));

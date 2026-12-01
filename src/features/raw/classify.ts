@@ -37,7 +37,7 @@ function decodeFully(path: string): string {
   throw invalid("is percent-encoded too many times");
 }
 
-export function classifyRest(method: string, raw: string): RestTarget {
+export function classifyRest(method: string, raw: string, hasBody: boolean): RestTarget {
   if (/^[a-z][a-z\d+.-]*:/i.test(raw) || raw.startsWith("//") || raw.includes("://")) {
     throw invalid("is a full URL; pass a path under /api/ and keep the origin in the profile");
   }
@@ -54,7 +54,7 @@ export function classifyRest(method: string, raw: string): RestTarget {
   if (DEFERRED_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
     throw invalid("is in a family deferred to v2 (Supervisor, backups, HACS or integration config flows) and is refused for every method");
   }
-  if (method === "GET" && READ_GETS.test(path)) return { kind: "read-get", path };
+  if (method === "GET" && !hasBody && READ_GETS.test(path)) return { kind: "read-get", path };
   if (method === "POST" && isReadPost(path)) return { kind: "read-post", path };
   return { kind: "write", path };
 }

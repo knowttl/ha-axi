@@ -9,6 +9,27 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/((?:[?&]|\\u00(?:26|3f))(?:sig|access_token|token|api_password)=)[^&\s"'\\]+/gi, `$1${REDACTED}`],
 ];
 
+function redactTextFields(text: string): string {
+  const field = /(?<!\\)(\\?")([^"\r\n]*?)\1[ \t\r\n]*:[ \t\r\n]*(?=\1)/g;
+  const plainValue = /(?:[^"\\\r\n]|\\[^\r\n])*("?)/y;
+  const escapedValue = /(?:[^\\\r\n]|\\\\(?:\\[^\r\n]|[^\\\r\n])|\\[^"\\\r\n])*(\\")?/y;
+  let result = "";
+  let end = 0;
+  for (let match = field.exec(text); match !== null; match = field.exec(text)) {
+    const [, quote = "", spelling = ""] = match;
+    const key = spelling.replace(/\\{1,2}u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    if (!SECRET_KEY.test(key)) continue;
+    const start = field.lastIndex + quote.length;
+    const value = quote === '"' ? plainValue : escapedValue;
+    value.lastIndex = start;
+    const closing = value.exec(text)?.[1] ?? "";
+    result += text.slice(end, start) + REDACTED + closing;
+    end = value.lastIndex;
+    field.lastIndex = end;
+  }
+  return result + text.slice(end);
+}
+
 export class Redactor {
   readonly #secrets = new Set<string>();
 
@@ -20,6 +41,14 @@ export class Redactor {
   }
 
   text(value: string): string {
+    return this.#replace(redactTextFields(value));
+  }
+
+  output(value: string): string {
+    return value.replace(/[^\r\n\u2028\u2029]+/g, (line) => this.#replace(line));
+  }
+
+  #replace(value: string): string {
     let result = value;
     for (const secret of [...this.#secrets].sort((a, b) => b.length - a.length)) result = result.split(secret).join(REDACTED);
     for (const [pattern, replacement] of PATTERNS) result = result.replace(pattern, replacement);

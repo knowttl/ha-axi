@@ -30,6 +30,7 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **`S1c` as built:** The foundation's boundary rule (only `src/core/writes` may import `src/core/transport/mutate*`) still holds for raw writes.
   `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
   Raw `api` writes go through `src/core/writes/passthrough.ts`, which is the only `HA_AXI_READ_ONLY` gate for raw writes and adds no grant, preview, confirmation or journal; `S1e` builds the dedicated write coordinator beside it.
+  A raw GET with a supplied body is classified as a write.
   Raw `api` sends each request once and returns the first vendor status with exit `0`, except for `401`, protocol switches and redirect statuses `301`, `302`, `303`, `307` and `308`.
   HTTP `300` is also refused when it includes a `Location` header.
   Timeouts, unreachable upstreams and TLS verification failures are transport errors.
