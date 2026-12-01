@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.5](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.4...ha-axi-v0.1.0-alpha.5) (2026-12-01)
+
+
+### Features
+
+* **helpers:** manage Home Assistant helpers ([#22](https://github.com/knowttl/ha-axi/issues/22)) ([fd305ab](https://github.com/knowttl/ha-axi/commit/fd305aba94145eb171958e2ab10cfaa79730dbca))
+
 ## [0.1.0-alpha.4](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.3...ha-axi-v0.1.0-alpha.4) (2026-12-01)
 
 
