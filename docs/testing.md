@@ -64,6 +64,7 @@ Live behaviour is observed only through opt-in `S8` commissioning, recorded sepa
 ## Writing tests
 
 - Test through the public interface: the `ha-axi` CLI (spawned as `node src/cli.ts`), the generated inventory, or the local Artium CLI.
+  The [S1e as-built notes](design/implementation-plan.md#amendments-2026-11-30) record the coordinator probe used until dedicated write commands ship.
 - Assert the exact result a caller sees, taken from the design contract or a sanitized fixture, never from what the code returns today.
 - Mock only the Home Assistant REST and WebSocket boundary, with recorded or schema-valid payloads from the evidence pack.
 - Give every test a timeout; the suite default is 15 seconds.

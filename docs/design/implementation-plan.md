@@ -45,10 +45,11 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Raw `ws` adds the recorded `fixtures/call-service-result.json` to the three planned fixtures.
 - **`S1e` as built:** `src/core/writes/coordinator.ts` exposes `runWrite`, which takes a write plan (grant ID, target, one REST or WebSocket mutation, an optional before-state read and a readback) and runs the [write lifecycle](design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery); `digest.ts` holds the RFC 8785 canonical JSON and confirmation token, and `journal.ts` owns `writes.log` and its lock.
   The normalized request in the digest is `{transport: "rest", method, path, query, headers, body}` (body in base64, or `null`) or `{transport: "ws", type, payload}`.
-  `PrivateFiles` gains a private append with `fsync` that repairs a torn last line before writing, so `writes.log` gets the same owner-only checks as `config.json`.
+  `PrivateFiles` gains a private append with `fsync`, using an initial newline on nonempty files so a torn record stays separate from later appends.
+  The journal reader skips malformed records.
   No dedicated write command exists before `S3`, so the gate matrix and crash recovery are proved through `test/support/write-probe.ts`, a test-only process that drives `runWrite` the way a `states.set` command would; `S3` proves `AC-026` again through `actions call`.
   `writes status <entryId>` and `writes pending` ship in `src/features/core/writes-status.ts`, since the design lists both and no later unit owns them.
-  The shared redactor now also masks signed URL query values nested in another URL's percent-encoded query (up to eight encoding levels), the gap `S1d` left open, because `writes.log` stores caller-supplied targets.
+  The shared redactor adds [nested signed URL handling](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) because the journal stores caller-supplied targets.
   Actual size: about 570 net hand-written source lines and 330 added test lines, above the ~400 estimate and within the ~800 ceiling.
 
 ## Compact unit overview

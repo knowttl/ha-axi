@@ -11,7 +11,7 @@ Unit `S1a` is in place: the repository scaffold, the `pnpm run check` gate with 
 Unit `S1b` adds local credential and profile management.
 Unit `S1c` adds the REST transport, `doctor`, `status`, `config check` and the raw `api` fallback.
 Unit `S1d` adds the WebSocket transport and the raw `ws` fallback.
-Unit `S1e` adds the write coordinator for dedicated write commands (preview, confirmation digest, pre-dispatch intent journal and crash recovery) and the `writes status` and `writes pending` commands.
+Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) and local write journal inspection.
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup
@@ -54,6 +54,9 @@ node dist/cli.js ws get_config --profile home
 
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
 The [raw fallback contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` and `ws` calls can write and how to enable read-only mode.
+
+Use `node dist/cli.js writes pending` to find writes that need reconciliation, then run `node dist/cli.js writes status <entryId>` for the entry and its guidance.
+See the [write journal inspection contract](docs/design/design.md#write-journal-inspection).
 
 ## Documentation
 
