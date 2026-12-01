@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join } from "node:path";
 import { runStep, STEPS, summarize } from "./gate.ts";
@@ -74,13 +74,21 @@ const PROOFS: Proof[] = [
   },
 ];
 
-async function seed(dependencies: string, variant: Variant): Promise<string> {
-  const dir = mkdtempSync(join(dirname(SNAPSHOT), "repo-"));
+async function createBaseline(dependencies: string): Promise<string> {
+  const dir = join(dirname(SNAPSHOT), "baseline");
   cpSync(SNAPSHOT, dir, { recursive: true });
   symlinkSync(dependencies, join(dir, "node_modules"), "dir");
   mkdirSync(join(dir, "src/generated"), { recursive: true });
-  const baseline = await pnpm(["run", "--silent", "registry:generate"], dir);
-  if (baseline.code !== 0) throw new Error(`registry:generate failed in a rule-proof seed:\n${baseline.output}`);
+  cpSync(join(SNAPSHOT, "test/rule-proofs/baseline"), dir, { recursive: true });
+  const generation = await pnpm(["run", "--silent", "registry:generate"], dir);
+  if (generation.code !== 0) throw new Error(`registry:generate failed in the rule-proof baseline:\n${generation.output}`);
+  return dir;
+}
+
+async function seed(baseline: string, dependencies: string, variant: Variant): Promise<string> {
+  const dir = mkdtempSync(join(dirname(SNAPSHOT), "repo-"));
+  cpSync(baseline, dir, { recursive: true, filter: (source) => source !== join(baseline, "node_modules") });
+  symlinkSync(dependencies, join(dir, "node_modules"), "dir");
   if (variant.dir !== undefined) cpSync(join(SNAPSHOT, "test/rule-proofs", variant.dir), dir, { recursive: true });
   for (const [file, content] of Object.entries(variant.files ?? {})) {
     mkdirSync(dirname(join(dir, file)), { recursive: true });
@@ -92,15 +100,15 @@ async function seed(dependencies: string, variant: Variant): Promise<string> {
 
 const rejected = (result: RunResult, expect: string): boolean => result.code !== 0 && result.output.includes(expect);
 
-async function proveClean(dependencies: string, proof: Proof): Promise<string[]> {
-  const clean = await runStep(proof.script, await seed(dependencies, proof.clean));
+async function proveClean(baseline: string, dependencies: string, proof: Proof): Promise<string[]> {
+  const clean = await runStep(proof.script, await seed(baseline, dependencies, proof.clean));
   return clean.code === 0 ? [] : [`${proof.id} clean fixture failed ${proof.script}:\n${clean.output}`];
 }
 
-async function proveViolation(dependencies: string, proof: Proof, violation: Variant): Promise<string[]> {
+async function proveViolation(baseline: string, dependencies: string, proof: Proof, violation: Variant): Promise<string[]> {
   const expect = violation.expect ?? "";
-  const direct = await runStep(proof.script, await seed(dependencies, violation));
-  const gate = summarize([direct]);
+  const direct = await runStep(proof.script, await seed(baseline, dependencies, violation));
+  const gate = summarize(STEPS.map((step) => (step === direct.step ? direct : { step, code: 0, output: "" })));
   const label = `${proof.id} ${violation.dir ?? "generated violation"}`;
   const failures: string[] = [];
   if (!rejected(direct, expect)) failures.push(`${label}: ${proof.script} did not report ${expect}:\n${direct.output}`);
@@ -113,9 +121,10 @@ async function proveAll(dependencies: string): Promise<string[]> {
   const failures = PROOFS.filter((proof) => !STEPS.includes(proof.script)).map(
     (proof) => `${proof.id} ${proof.script} is not a pnpm run check step`,
   );
+  const baseline = await createBaseline(dependencies);
   const queue = PROOFS.filter((proof) => STEPS.includes(proof.script)).flatMap((proof) => [
-    () => proveClean(dependencies, proof),
-    ...proof.violations.map((violation) => () => proveViolation(dependencies, proof, violation)),
+    () => proveClean(baseline, dependencies, proof),
+    ...proof.violations.map((violation) => () => proveViolation(baseline, dependencies, proof, violation)),
   ]);
   const worker = async (): Promise<void> => {
     for (let task = queue.shift(); task !== undefined; task = queue.shift()) failures.push(...(await task()));
@@ -125,19 +134,15 @@ async function proveAll(dependencies: string): Promise<string[]> {
 }
 
 async function main(): Promise<number> {
-  const [dependencies, record] = process.argv.slice(2);
-  if (dependencies === undefined || record === undefined) throw new Error("Expected dependency and proof record paths");
-  if (existsSync(record)) {
+  const [dependencies, cached] = process.argv.slice(2);
+  if (dependencies === undefined) throw new Error("Expected the dependency path");
+  if (cached === "--cached") {
     process.stdout.write(`rule-proofs: ${String(PROOFS.length)}/${String(PROOFS.length)} rules proved; rule inputs unchanged since the last green proof run\n`);
     return 0;
   }
   const failures = await proveAll(dependencies);
   for (const failure of failures) process.stdout.write(`RULE_PROOF_FAILED ${failure}\n`);
   process.stdout.write(`rule-proofs: ${String(PROOFS.length - new Set(failures.map((f) => f.split(" ")[0])).size)}/${String(PROOFS.length)} rules proved\n`);
-  if (failures.length === 0) {
-    mkdirSync(dirname(record), { recursive: true });
-    writeFileSync(record, "");
-  }
   return failures.length === 0 ? 0 : 1;
 }
 

@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -31,13 +31,26 @@ try {
     cpSync(join(root, input), target, { recursive: true, dereference: true });
   }
   const dependencies = join(root, "node_modules");
-  const record = join(dependencies, ".cache/ha-axi-rule-proofs", inputHash(snapshot, readFileSync(join(dependencies, ".pnpm/lock.yaml"))));
-  const result = spawnSync(process.execPath, ["scripts/rule-proof-cases.ts", dependencies, record], {
+  const installedLock = join(dependencies, ".pnpm/lock.yaml");
+  const installed = readFileSync(installedLock);
+  const record = join(dependencies, ".cache/ha-axi-rule-proofs", inputHash(snapshot, installed));
+  const cached = existsSync(record);
+  const result = spawnSync(process.execPath, ["scripts/rule-proof-cases.ts", dependencies, ...(cached ? ["--cached"] : [])], {
     cwd: snapshot,
     stdio: "inherit",
   });
   if (result.error !== undefined) throw result.error;
-  process.exitCode = result.status ?? 1;
+  const currentInstall = readFileSync(installedLock);
+  if (!installed.equals(currentInstall)) {
+    process.stderr.write("rule-proofs: installed dependencies changed during the run; no proof record kept\n");
+    process.exitCode = 1;
+  } else {
+    process.exitCode = result.status ?? 1;
+    if (result.status === 0 && !cached) {
+      mkdirSync(dirname(record), { recursive: true });
+      writeFileSync(record, "");
+    }
+  }
 } finally {
   rmSync(tmpRoot, { recursive: true, force: true });
 }
