@@ -41,7 +41,8 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Actual size is about 500 net hand-written source lines and 700 added TypeScript test and support lines, above the ~350 source estimate and within the ~800 source ceiling.
 - **`S1d` as built:** The transport spike found that Node 24's built-in `WebSocket` accepts a custom `User-Agent` through undici's `headers` option, but offers no message size bound, and without importing `undici` it cannot force certificate verification or bypass `NODE_USE_ENV_PROXY`.
   `S1d` therefore adopts the approved fallback, the `ws` package (runtime dependency, with `@types/ws` for strict types and no `as` casts).
-  `src/core/transport/ws.ts` exposes only the typed read entry point for the closed read-safe allowlist; the general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
+  `src/core/transport/ws.ts` exposes reads for the closed read-safe allowlist.
+  The general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
   The [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) records the shared redaction, connection failure guidance and timeout behavior.
   Raw `ws` adds the recorded `fixtures/call-service-result.json` to the three planned fixtures.
 - **`S1e` as built:** `src/core/writes/coordinator.ts` exposes `runWrite`, which takes a write plan (grant ID, target, one REST or WebSocket mutation, an optional before-state read and a readback) and runs the [write lifecycle](design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery); `digest.ts` holds the RFC 8785 canonical JSON and confirmation token, and `journal.ts` owns `writes.log` and its lock.
