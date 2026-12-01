@@ -165,7 +165,9 @@ describe("AC-026 crash recovery and outcomes", () => {
     const child = spawn(process.execPath, [PROBE, "sensor.probe", "--execute", "--confirm", confirm, "--request-id", "req-1"], { env, stdio: "ignore" });
     const exited = new Promise<string>((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (code, signal) => resolve(String(code ?? signal)));
+      child.once("exit", (code, signal) => {
+        resolve(String(code ?? signal));
+      });
     });
     const polling = new AbortController();
     const observed = async (): Promise<void> => {
