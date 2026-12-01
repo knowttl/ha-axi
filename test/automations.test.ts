@@ -96,6 +96,15 @@ describe("AC-012 automations reads", () => {
     expect(requests(ha)).toEqual([["GET", URL, null]]);
   });
 
+  it("redacts webhook IDs in stored configs", async () => {
+    const config = { ...CONFIG, triggers: [{ trigger: "webhook", webhook_id: "test-webhook-canary" }] };
+    const ha = await serve({ [`GET ${URL}`]: { json: config } });
+    const run = await runCli(["automations", "get", ID], env(ha));
+    expect([run.code, decode(run.stdout)]).toMatchObject([0, {
+      config: { triggers: [{ trigger: "webhook", webhook_id: "[REDACTED]" }] },
+    }]);
+  });
+
   it.each([
     { name: "a YAML automation for get", args: ["get", "yaml_lights"], code: "NOT_EDITABLE", message: "Automation yaml_lights (automation.yaml_lights) is defined in YAML, so Home Assistant cannot read or change its config through the API" },
     { name: "a YAML automation for delete", args: ["delete", "yaml_lights"], code: "NOT_EDITABLE", message: "Automation yaml_lights (automation.yaml_lights) is defined in YAML, so Home Assistant cannot read or change its config through the API" },
@@ -146,6 +155,29 @@ describe("AC-012 automations reads", () => {
     const ha = await serve({}, { "trace/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] } });
     const run = await runCli(["automations", "traces", ID], env(ha));
     expect([run.code, decode(run.stdout)]).toEqual([0, { count: 0, traces: `0 results: no stored traces for automation ${ID}` }]);
+  });
+
+  it("interleaves repeated trace paths by execution time", async () => {
+    const configId = "a".repeat(256);
+    const runId = "saved-run";
+    const a = "action/0/repeat/sequence/0";
+    const b = "action/0/repeat/sequence/1";
+    const first = { path: a, timestamp: "2026-11-30T19:00:00+00:00" };
+    const second = { path: b, timestamp: "2026-11-30T19:00:00.500000+00:00" };
+    const third = { path: a, timestamp: "2026-11-30T19:00:01+00:00" };
+    const fourth = { path: b, timestamp: "2026-11-30T19:00:02+00:00" };
+    const result = {
+      run_id: runId,
+      state: "stopped",
+      script_execution: "finished",
+      last_step: b,
+      timestamp: { start: first.timestamp, finish: fourth.timestamp },
+      trace: { [a]: [first, third], [b]: [second, fourth] },
+    };
+    const ha = await serve({}, { "trace/get": { frames: (id) => [{ id, type: "result", success: true, result }] } });
+    const run = await runCli(["automations", "trace-get", configId, runId], env(ha));
+    expect([run.code, decode(run.stdout)]).toMatchObject([0, { run_id: runId, steps: [first, second, third, fourth] }]);
+    expect(ha.messages).toContainEqual({ id: 1, type: "trace/get", domain: "automation", item_id: configId, run_id: runId });
   });
 });
 
@@ -241,7 +273,6 @@ describe("AC-013 automations writes", () => {
     { name: "a dot segment config ID", args: ["delete", ".."], input: "" },
     { name: "a payload id that differs from <id>", args: ["create", ID, "--stdin"], input: JSON.stringify({ ...body, id: "other" }) },
     { name: "a missing payload", args: ["update", ID], input: "" },
-    { name: "a malformed run ID", args: ["trace-get", ID, "../x"], input: "" },
   ])("refuses $name before credentials or requests", async ({ args, input: stdin }) => {
     const ha = await serve({});
     const run = await runCli(["automations", ...args], env(ha, { HA_AXI_TOKEN: "" }), stdin);

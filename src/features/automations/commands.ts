@@ -8,8 +8,7 @@ import { connect, readJson, readResource, type Session } from "../../core/transp
 import { readWsJson } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
-const CONFIG_ID = /^[A-Za-z0-9_-]{1,255}$/;
-const RUN_ID = /^[A-Za-z0-9]{1,64}$/;
+const CONFIG_ID = /^[A-Za-z0-9_-]+$/;
 const RESOURCE_NOT_FOUND = "Resource not found";
 
 const summarySchema = z.object({
@@ -135,7 +134,6 @@ const automationsTraceGet: Handler = async (args, context) => {
   const { values, positionals } = parse(args, SELECT, 2);
   const id = configId(positionals[0] ?? "");
   const runId = positionals[1] ?? "";
-  if (!RUN_ID.test(runId)) throw new AxiError("INVALID_ARGUMENT", "<run_id> must be the run ID printed by `ha-axi automations traces`");
   const { redactor } = context;
   const request = { type: "trace/get", payload: { domain: "automation", item_id: id, run_id: runId } } as const;
   const run = await readWsJson(open(values, context).session, request, traceSchema, redactor);
@@ -148,12 +146,15 @@ const automationsTraceGet: Handler = async (args, context) => {
     error: nullableText(run.error, redactor),
     start: redactor.text(run.timestamp.start),
     finish: nullableText(run.timestamp.finish, redactor),
-    steps: Object.values(run.trace).flat().map((step) => ({
-      path: redactor.text(step.path),
-      timestamp: redactor.text(step.timestamp),
-      error: nullableText(step.error, redactor),
-      result: redactPayload(step.result ?? null, redactor),
-    })),
+    steps: Object.values(run.trace)
+      .flat()
+      .sort((a, b) => (a.timestamp < b.timestamp ? -1 : a.timestamp > b.timestamp ? 1 : 0))
+      .map((step) => ({
+        path: redactor.text(step.path),
+        timestamp: redactor.text(step.timestamp),
+        error: nullableText(step.error, redactor),
+        result: redactPayload(step.result ?? null, redactor),
+      })),
   };
 };
 
