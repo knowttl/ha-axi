@@ -84,7 +84,9 @@ async function observe(session: Session, before: readonly EntityState[]) {
         if (reason instanceof AxiError && reason.code === "NOT_FOUND" && performance.now() < deadline) {
           latest = { status: "fulfilled", value: null };
           changed = true;
-        } else if (latest?.status !== "fulfilled") latest = { status: "rejected", reason };
+        } else if (latest === undefined || (latest.status === "rejected" && !(reason instanceof AxiError && reason.code === "UPSTREAM_TIMEOUT"))) {
+          latest = { status: "rejected", reason };
+        }
       }
       const wait = Math.min(READBACK_POLL_MS, deadline - performance.now());
       if (changed || wait <= 0) break;
