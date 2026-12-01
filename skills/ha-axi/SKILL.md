@@ -67,9 +67,11 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
   The CLI trims and lowercases entity IDs for reads.
   An `exclude` key in the effective target skips both the preview snapshot and readback, even if its value is empty.
-  In that case, an acknowledged call returns `executed_unverified` with a readback note.
+  In that case, the write target label shows only the service, and an acknowledged call returns `executed_unverified` with a readback note.
   When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently under a shared 2-second deadline after the call.
-  Readback reports each `before` state and the latest `after` state read within the deadline, with `after: absent` when the entity no longer exists and `after: null` when no read succeeded within that window.
+  Readback reports each `before` state and the latest `after` state read within the deadline.
+  A confirmed disappearance has `after: null` and `absent: true`.
+  An unavailable observation has only `after: null`.
   Home Assistant's entity-not-found response counts as a disappearance and verifies a change.
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.

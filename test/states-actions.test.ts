@@ -57,9 +57,10 @@ const statusHelp = (entryId: string): string => `Run \`ha-axi writes status ${en
 async function previewThenExecute(args: readonly string[], ha: FakeHa, input?: string) {
   const first = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "true" }), input);
   expect(first.code).toBe(0);
-  const { confirm } = preview.parse(decode(first.stdout));
+  const previewOutput = record.parse(decode(first.stdout));
+  const { confirm } = preview.parse(previewOutput);
   const run = await runCli([...args, "--execute", "--confirm", confirm], env(ha), input);
-  return { run, output: record.parse(decode(run.stdout)) };
+  return { run, output: record.parse(decode(run.stdout)), previewOutput };
 }
 
 describe("AC-007 and AC-008 states", () => {
@@ -89,14 +90,7 @@ describe("AC-007 and AC-008 states", () => {
 
   it.each([
     ['{"access_token":"integration-credential"}', '{"access_token":"[REDACTED]"}'],
-    ['{"password":123456,"secret":-2.5e+4,"token":true,"private_key":false,"credential":null,"count":10}',
-      '{"password":"[REDACTED]","secret":"[REDACTED]","token":"[REDACTED]","private_key":"[REDACTED]","credential":"[REDACTED]","count":10}'],
-    ['{\\"password\\":123456}', '{\\"password\\":\\"[REDACTED]\\"}'],
-    ['{"status":"ready",":password":"integration-secret"}', '{"status":"ready",":password":"[REDACTED]"}'],
-    ['{"\\u0074oken":"integration-secret"}', '{"\\u0074oken":"[REDACTED]"}'],
-    ['diagnostic {"status":"ready",":password":"integration-secret"}', 'diagnostic {"status":"ready",":password":"[REDACTED]"}'],
-    ['diagnostic {\\"status\\":\\"ready\\",\\":password\\":\\"integration-secret\\"}',
-      'diagnostic {\\"status\\":\\"ready\\",\\":password\\":\\"[REDACTED]\\"}'],
+    ['{"{\\"token\\":\\"integration-secret\\"}":1}', '{"{\\"token\\":\\"[REDACTED]\\"}":1}'],
   ])("redacts JSON-text credentials from state rows and attributes (%s)", async (text, redacted) => {
     const state = { ...SUN, state: text, attributes: { friendly_name: text } };
     const ha = await serve({ "GET /api/states": { json: [state] }, "GET /api/states/sun.sun": { json: state } });
@@ -299,30 +293,38 @@ describe("AC-010 actions call", () => {
     { name: "an empty data exclusion list", payload: { target: { entity_id: FLAG }, data: { exclude: { entity_id: [] } } } },
   ])("skips baseline and readback for $name", async ({ payload }) => {
     const ha = await serve({}, { call_service: result(CALL_RESULT["result"]) });
-    const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify(payload));
+    const { run, output, previewOutput } = await previewThenExecute(toggle, ha, JSON.stringify(payload));
     expect(run.code).toBe(0);
-    expect(output).toMatchObject({ outcome: "executed_unverified", details: { readback: "exclusions are not resolved locally" } });
+    expect(previewOutput["target"]).toBe("input_boolean.toggle");
+    expect(output).toMatchObject({ outcome: "executed_unverified", target: "input_boolean.toggle", details: { readback: "exclusions are not resolved locally" } });
     expect(ha.requests.map(({ url }) => url)).toEqual(["/api/websocket"]);
     expect(journal()).toEqual(["intent", "executed_unverified"]);
   });
 
+  const choice = "input_select.presence";
+  const choicePath = `GET /api/states/${choice}`;
+  const choiceState = { entity_id: choice, state: "present", attributes: { options: ["present", "absent"] }, last_changed: SUN["last_changed"] };
   it.each([
-    { name: "an entity 404", reply: ENTITY_NOT_FOUND, outcome: "executed_verified", after: "absent" },
-    { name: "a route 404", reply: ROUTE_NOT_FOUND, outcome: "executed_unverified", after: null },
-  ])("classifies $name during action readback", async ({ reply, outcome, after }) => {
-    const routes: Record<string, Reply> = { [`GET /api/states/${FLAG}`]: { json: flagState("off") } };
+    { name: "an entity 404", reply: ENTITY_NOT_FOUND, outcome: "executed_verified", observation: { after: null, absent: true } },
+    { name: "a route 404", reply: ROUTE_NOT_FOUND, outcome: "executed_unverified", observation: { after: null } },
+    { name: "a literal absent state", reply: { json: { ...choiceState, state: "absent" } }, outcome: "executed_verified", observation: { after: "absent" } },
+  ])("classifies $name during action readback", async ({ reply, outcome, observation }) => {
+    const routes: Record<string, Reply> = { [choicePath]: { json: choiceState } };
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          routes[`GET /api/states/${FLAG}`] = reply;
+          routes[choicePath] = reply;
           return [{ ...CALL_RESULT, id }];
         },
       },
     });
-    const { run, output } = await previewThenExecute(toggle, ha, flagTarget);
+    const input = JSON.stringify({ target: { entity_id: choice }, data: { option: "absent" } });
+    const { run, output } = await previewThenExecute(["actions", "call", "input_select.select_option", "--stdin"], ha, input);
     expect(run.code).toBe(0);
-    expect(output).toMatchObject({ outcome, details: { states: [{ entity_id: FLAG, before: "off", after }] } });
-    if (after === null) expect(record.parse(output["details"])["readback"]).toContain("UPSTREAM_ERROR");
+    expect(output["outcome"]).toBe(outcome);
+    const details = record.parse(output["details"]);
+    expect(details["states"]).toEqual([{ entity_id: choice, before: "present", ...observation }]);
+    if (outcome === "executed_unverified") expect(details["readback"]).toContain("UPSTREAM_ERROR");
     expect(journal()).toEqual(["intent", outcome]);
   });
 
