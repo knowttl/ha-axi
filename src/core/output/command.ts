@@ -97,6 +97,7 @@ export function readInput(path: string, flag: string): Buffer {
 export async function payload(
   values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined },
   stdin: () => Promise<Buffer>,
+  mode: "write" | "raw" = "write",
 ): Promise<JsonObject | undefined> {
   const file = values["payload-file"];
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --payload-file and --stdin");
@@ -106,8 +107,14 @@ export async function payload(
   if (!isUtf8(source)) throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid UTF-8`);
   let json: unknown;
   try {
-    json = JSON.parse(source.toString("utf8"));
-  } catch {
+    json = JSON.parse(source.toString("utf8"), mode === "raw" ? undefined : (_key, value: unknown): unknown => {
+      if (typeof value === "number" && !Number.isFinite(value)) {
+        throw new AxiError("INVALID_ARGUMENT", `${flag} must contain only finite numbers`);
+      }
+      return value === 0 ? 0 : value;
+    });
+  } catch (error) {
+    if (error instanceof AxiError) throw error;
     throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid JSON`);
   }
   const parsed = jsonObjectSchema.safeParse(json);

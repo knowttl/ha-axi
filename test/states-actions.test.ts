@@ -118,6 +118,17 @@ describe("AC-009 actions list", () => {
     });
     expect(ha.messages.slice(1)).toEqual([{ id: 1, type: "get_services" }]);
   });
+
+  it("lists callable fields both at the top level and inside a section", async () => {
+    const fields = {
+      transition: { selector: { number: { min: 0, max: 300 } } },
+      additional_fields: { collapsed: true, fields: { flash: { selector: { select: { options: ["long", "short"] } } } } },
+    };
+    const ha = await serve({}, { get_services: result({ light: { turn_off: { fields } } }) });
+    const run = await runCli(["actions", "list"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toMatchObject({ actions: [{ action: "light.turn_off", fields: ["transition", "flash"] }] });
+  });
 });
 
 describe("AC-010 actions call", () => {
@@ -127,7 +138,7 @@ describe("AC-010 actions call", () => {
   it("previews with no call under read-only mode, then sends call_service and reports the entity readback", async () => {
     const path = `GET /api/states/${FLAG}`;
     const routes: Record<string, Reply> = { [path]: { json: flagState("off") } };
-    const target = { entity_id: [` ${FLAG.toUpperCase()} `] };
+    const target = { entity_id: [FLAG.toUpperCase()] };
     const data = { entity_id: "input_boolean.other" };
     const input = JSON.stringify({ target, data });
     const ha = await serve(routes, {
@@ -181,7 +192,35 @@ describe("AC-010 actions call", () => {
     });
     const { run, output } = await previewThenExecute(toggle, ha, flagTarget);
     expect(run.code).toBe(0);
-    expect(output).toMatchObject({ outcome: "executed_unverified", details: { readback: expect.stringContaining("UPSTREAM_TIMEOUT") } });
+    expect(output).toMatchObject({
+      outcome: "executed_unverified",
+      details: { readback: expect.stringContaining("UPSTREAM_TIMEOUT"), states: [{ entity_id: FLAG, before: "off", after: null }] },
+    });
+  });
+
+  it("verifies a changed entity when another target cannot be read after dispatch", async () => {
+    const other = "input_boolean.other";
+    const routes: Record<string, Reply> = {
+      [`GET /api/states/${FLAG}`]: { json: flagState("off") },
+      [`GET /api/states/${other}`]: { json: { ...flagState("off"), entity_id: other } },
+    };
+    const ha = await serve(routes, {
+      call_service: {
+        frames: (id) => {
+          routes[`GET /api/states/${FLAG}`] = { json: flagState("on") };
+          routes[`GET /api/states/${other}`] = { status: 404 };
+          return [{ ...CALL_RESULT, id }];
+        },
+      },
+    });
+    const input = JSON.stringify({ target: { entity_id: ` ${FLAG}, ${other} ` } });
+    const { run, output } = await previewThenExecute(toggle, ha, input);
+    expect(run.code).toBe(0);
+    expect(output).toMatchObject({
+      outcome: "executed_verified",
+      details: { states: [{ entity_id: FLAG, before: "off", after: "on" }, { entity_id: other, before: "off", after: null }] },
+    });
+    expect(journal()).toEqual(["intent", "executed_verified"]);
   });
 
   it("returns response data for a non-entity target with --return-response and skips entity readback", async () => {
@@ -195,6 +234,17 @@ describe("AC-010 actions call", () => {
       id: 1, type: "call_service", domain: "weather", service: "get_forecasts", service_data: { type: "daily" }, target: { area_id: "garden" }, return_response: true,
     }]);
     expect(ha.requests.filter((request) => request.method !== "GET" || request.url !== "/api/websocket")).toEqual([]);
+  });
+
+  it.each([
+    { name: "an omitted response", reply: {}, expected: { responseMissing: true } },
+    { name: "an explicit null response", reply: { response: null }, expected: { response: null } },
+  ])("distinguishes $name in an acknowledged action", async ({ reply, expected }) => {
+    const ha = await serve({}, { call_service: result(reply) });
+    const { run, output } = await previewThenExecute(["actions", "call", "weather.get_forecasts", "--return-response"], ha);
+    expect(run.code, run.stdout).toBe(0);
+    expect(output["outcome"]).toBe("executed_unverified");
+    expect(output["details"]).toEqual({ ...expected, readback: "no entity target" });
   });
 
   it.each(["homeassistant.restart", "HomeAssistant.Stop", "hassio.addon_stop"])("hard-denies %s before any request", async (name) => {
@@ -280,6 +330,14 @@ describe("AC-011 states set", () => {
     });
   });
 
+  it("verifies a submitted negative zero against the zero sent on the wire", async () => {
+    const ha = await serveState({ json: { ...written, attributes: { offset: 0 } } });
+    const { run, output } = await previewThenExecute(args, ha, '{"offset":-0}');
+    expect(run.code).toBe(0);
+    expect(output["outcome"]).toBe("executed_verified");
+    expect(ha.requests.find(({ method }) => method === "POST")?.body.toString("utf8")).toBe('{"state":"ok","attributes":{"offset":0}}');
+  });
+
   it.each([
     ["a different attribute value", { json: { ...written, attributes: { friendly_name: "Different name" } } }],
     ["a missing entity", { status: 404 }],
@@ -313,7 +371,7 @@ describe("AC-028 events fire", () => {
     expect(ha.requests).toEqual([]);
   });
 
-  it.each(["homeassistant_close", "state_changed"])("refuses reserved event %s before credentials or requests", async (eventType) => {
+  it.each(["homeassistant_close", "state_changed", "state_reported", "logging_changed"])("refuses reserved event %s before credentials or requests", async (eventType) => {
     const ha = await serve({});
     const args = ["events", "fire", eventType];
     for (const flags of [[], ["--execute"]]) {
@@ -322,6 +380,28 @@ describe("AC-028 events fire", () => {
     }
     expect(ha.requests).toEqual([]);
   });
+
+  it("reports a missing message on an acknowledged event", async () => {
+    const ha = await serve({ "POST /api/events/garden_watered": { status: 204 } });
+    const { run, output } = await previewThenExecute(["events", "fire", "garden_watered"], ha);
+    expect(run.code).toBe(0);
+    expect(output["outcome"]).toBe("executed_unverified");
+    expect(output["details"]).toEqual({ messageMissing: true });
+    expect(journal()).toEqual(["intent", "executed_unverified"]);
+  });
+});
+
+it.each([
+  { args: ["states", "set", TEMP, "ok"], input: '{"nested":[1e400]}' },
+  { args: ["actions", "call", "script.probe"], input: '{"data":{"nested":[-1e400]}}' },
+  { args: ["events", "fire", "garden_watered"], input: '{"nested":[1e400]}' },
+])("refuses non-finite numbers before a dedicated write preview ($args)", async ({ args, input }) => {
+  const ha = await serve({});
+  const run = await runCli([...args, "--stdin"], env(ha), input);
+  expect([run.code, errorOutput.parse(decode(run.stdout)).error]).toEqual([
+    2, { code: "INVALID_ARGUMENT", message: "--stdin must contain only finite numbers" },
+  ]);
+  expect([ha.requests, journal()]).toEqual([[], []]);
 });
 
 describe("AC-027 bare home summary", () => {

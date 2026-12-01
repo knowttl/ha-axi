@@ -9,13 +9,31 @@ import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
-const DENIED_EVENTS = new Set(["state_changed", "call_service", "service_registered", "service_removed", "component_loaded", "core_config_updated"]);
+const DENIED_EVENTS = new Set([
+  "call_service",
+  "component_loaded",
+  "core_config_updated",
+  "labs_updated",
+  "logbook_entry",
+  "logging_changed",
+  "lovelace_updated",
+  "panels_updated",
+  "recorder_5min_statistics_generated",
+  "recorder_hourly_statistics_generated",
+  "service_registered",
+  "service_removed",
+  "shopping_list_updated",
+  "state_changed",
+  "state_reported",
+  "themes_updated",
+]);
 const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
 const DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
 const FINAL_READ_BUDGET_MS = 50;
 
+const fieldSectionSchema = z.object({ fields: z.record(z.string(), z.unknown()) });
 const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
   name: z.string().optional(),
   description: z.string().optional(),
@@ -43,22 +61,24 @@ function entityIds(value: unknown): string[] {
   return [...new Set(ids)].sort();
 }
 
-const readStates = (session: Session, entities: readonly string[], timeoutMs?: number): Promise<EntityState[]> =>
-  Promise.all(entities.map(async (entity) => {
-    const { entity_id, state, attributes } = await readJson(
-      session,
-      { method: "GET", path: `/api/states/${entity}`, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
-      stateFor(entity),
-    );
-    return { entity_id, state, attributes };
-  }));
+async function readState(session: Session, entity: string, timeoutMs?: number): Promise<EntityState> {
+  const { entity_id, state, attributes } = await readJson(
+    session,
+    { method: "GET", path: `/api/states/${entity}`, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
+    stateFor(entity),
+  );
+  return { entity_id, state, attributes };
+}
 
-async function observe(session: Session, entities: readonly string[], before: readonly EntityState[]): Promise<{ readonly changed: boolean; readonly after: EntityState[] }> {
+async function observe(session: Session, before: readonly EntityState[]) {
   const deadline = performance.now() + READBACK_WAIT_MS;
-  let after: EntityState[];
+  let after: PromiseSettledResult<EntityState>[];
   do {
-    after = await readStates(session, entities, Math.max(1, Math.floor(deadline - performance.now())));
-    if (!isDeepStrictEqual(after, before)) return { changed: true, after };
+    const remaining = Math.max(1, Math.floor(deadline - performance.now()));
+    after = await Promise.allSettled(before.map(({ entity_id }) => readState(session, entity_id, remaining)));
+    if (after.some((read, index) => read.status === "fulfilled" && !isDeepStrictEqual(read.value, before[index]))) {
+      return { changed: true, after };
+    }
     const wait = Math.min(READBACK_POLL_MS, deadline - performance.now() - FINAL_READ_BUDGET_MS);
     if (wait <= 0) break;
     await delay(Math.ceil(wait));
@@ -78,7 +98,10 @@ const actionsList: Handler = async (args, context) => {
       action: `${name}.${service}`,
       name: action.name ?? null,
       description: action.description ?? null,
-      fields: Object.keys(action.fields ?? {}),
+      fields: Object.entries(action.fields ?? {}).flatMap(([field, metadata]) => {
+        const section = fieldSectionSchema.safeParse(metadata);
+        return section.success ? Object.keys(section.data.fields) : [field];
+      }),
       target: action.target ?? null,
     })))
     .sort((a, b) => (a.action < b.action ? -1 : a.action > b.action ? 1 : 0));
@@ -114,22 +137,27 @@ const actionsCall: Handler = async (args, context) => {
   const entities = entityIds(target !== undefined && Object.hasOwn(target, "entity_id") ? target["entity_id"] : data?.["entity_id"]);
   let baseline: EntityState[] = [];
   const before = async () => {
-    baseline = await readStates(write.session, entities);
+    baseline = await Promise.all(entities.map((entity) => readState(write.session, entity)));
     return { snapshot: baseline, changes: { before: baseline.map(({ entity_id, state }) => ({ entity_id, state })) } };
   };
   const verify = async (result: WsResult): Promise<Readback> => {
     const reply = responseSchema.safeParse(result.success ? result.result : undefined);
-    const response = returnResponse ? { response: reply.success ? reply.data.response : null } : {};
+    const response = returnResponse
+      ? (reply.success && reply.data.response !== undefined ? { response: reply.data.response } : { responseMissing: true })
+      : {};
     if (entities.length === 0) return { outcome: "executed_unverified", details: { ...response, readback: "no entity target" } };
-    let observed;
-    try {
-      observed = await observe(write.session, entities, baseline);
-    } catch (error) {
-      const reason = error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error";
-      return { outcome: "executed_unverified", details: { ...response, readback: `failed (${reason})` } };
-    }
-    const states = observed.after.map((after, index) => ({ entity_id: after.entity_id, before: baseline[index]?.state ?? null, after: after.state }));
-    return { outcome: observed.changed ? "executed_verified" : "executed_unverified", details: { ...response, states } };
+    const observed = await observe(write.session, baseline);
+    const states = baseline.map(({ entity_id, state }, index) => {
+      const read = observed.after[index];
+      return { entity_id, before: state, after: read?.status === "fulfilled" ? read.value.state : null };
+    });
+    const failure = observed.after.find((read) => read.status === "rejected");
+    const error: unknown = failure?.reason;
+    const reason = error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error";
+    return {
+      outcome: observed.changed ? "executed_verified" : "executed_unverified",
+      details: { ...response, states, ...(failure === undefined ? {} : { readback: `failed (${reason})` }) },
+    };
   };
   const payloadFields: JsonObject = {
     domain,
@@ -172,7 +200,7 @@ const eventsFire: Handler = async (args, context) => {
     const reply = eventReplySchema.safeParse(json);
     return Promise.resolve({
       outcome: "executed_unverified",
-      details: { message: reply.success ? write.redactor.text(reply.data.message) : null },
+      details: reply.success ? { message: reply.data.message } : { messageMissing: true },
     });
   };
   return await runWrite(
