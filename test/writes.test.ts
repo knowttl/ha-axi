@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,10 +162,26 @@ describe("AC-026 crash recovery and outcomes", () => {
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const child = spawn(process.execPath, [PROBE, "sensor.probe", "--execute", "--confirm", confirm, "--request-id", "req-1"], { env, stdio: "ignore" });
-    const exited = new Promise((resolve) => child.once("exit", resolve));
-    while (posts(fake, "sensor.probe") === 0) await delay(20);
-    child.kill("SIGKILL");
-    await exited;
+    const exited = new Promise<string>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code, signal) => resolve(String(code ?? signal)));
+    });
+    const polling = new AbortController();
+    const observed = async (): Promise<void> => {
+      const deadline = performance.now() + 5_000;
+      while (posts(fake, "sensor.probe") === 0) {
+        if (performance.now() >= deadline) throw new Error("Write probe did not send POST within 5 seconds");
+        await delay(20, undefined, { signal: polling.signal });
+      }
+    };
+    try {
+      await Promise.race([observed(), exited.then((status) => { throw new Error(`Write probe exited before POST (${status})`); })]);
+    } finally {
+      polling.abort();
+      child.kill("SIGKILL");
+      await exited.catch(() => undefined);
+    }
+    expect(await exited).toBe("SIGKILL");
     const [intent] = journal(home);
     expect(journal(home).map((line) => line.kind)).toEqual(["intent"]);
 
@@ -182,8 +199,11 @@ describe("AC-026 crash recovery and outcomes", () => {
     expect(decode(pending.stdout)).toMatchObject({ count: 1, pending: [{ entryId: intent?.entryId, state: "pending" }] });
   });
 
-  it("journals unknown_outcome when the connection drops after dispatch and refuses the retry", async () => {
-    const { fake } = await serve({ reset: true });
+  it.each([
+    ["the connection drops after dispatch", (): Reply => ({ reset: true })],
+    ["an HTTP 200 reply exceeds 64 MiB", (): Reply => ({ text: "x".repeat(64 * 1024 * 1024 + 1) })],
+  ])("journals unknown_outcome when %s and refuses the retry", async (_case, reply) => {
+    const { fake } = await serve(reply());
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const args = ["sensor.probe", "--execute", "--confirm", confirm, "--request-id", "req-2"];
@@ -193,6 +213,56 @@ describe("AC-026 crash recovery and outcomes", () => {
     expect(posts(fake, "sensor.probe")).toBe(1);
     const status = await runCli(["writes", "status", entryId], env);
     expect(decode(status.stdout)).toMatchObject({ entryId, state: "unknown_outcome" });
+  });
+
+  it("binds the preview token to the RFC 8785 digest of the state, request, and origin", async () => {
+    const { fake } = await serve({ json: ON });
+    const token = await previewToken("sensor.probe", probeEnv(home, fake));
+    const issuedAtEpoch = Number(TOKEN.exec(token)?.[1]);
+    const baseStateHash = createHash("sha256").update('{"attributes":{},"entity_id":"sensor.probe","state":"on"}').digest("hex");
+    const canonicalRequest = JSON.stringify({
+      baseStateHash,
+      grantId: "states.set",
+      issuedAtEpoch,
+      normalizedRequest: {
+        body: Buffer.from('{"state":"on"}').toString("base64"),
+        headers: [],
+        method: "POST",
+        path: "/api/states/sensor.probe",
+        query: [],
+        transport: "rest",
+      },
+      origin: fake.origin,
+    });
+    expect(token).toBe(`${String(issuedAtEpoch)}.${createHash("sha256").update(canonicalRequest).digest("hex")}`);
+    expect(posts(fake, "sensor.probe")).toBe(0);
+  });
+
+  it("redacts a WebSocket write rejection in output, the journal, and replay", async () => {
+    const secret = "wsWriteCredential42";
+    ha = await startFakeHa({
+      token: CANARY,
+      routes: { "GET /api/states/sensor.probe": { json: ON } },
+      ws: { "test/write_probe": { frames: (id) => [{
+        id, type: "result", success: false, error: { code: "rejected", message: JSON.stringify({ access_token: secret }) },
+      }] } },
+    });
+    writeProfile(home, ha.origin, { allowWrites: true, operations: ["states.set"] });
+    const env = probeEnv(home, ha);
+    const args = ["sensor.probe", "--ws"];
+    const confirm = preview.parse(decode((await probe(args, env)).stdout)).confirm;
+    const execute = [...args, "--execute", "--confirm", confirm, "--request-id", "ws-rejected"];
+    for (const run of [await probe(execute, env), await probe(execute, env)]) {
+      expect(run.code).toBe(6);
+      expect(errorOutput.parse(decode(run.stdout)).error).toMatchObject({
+        code: "UPSTREAM_ERROR",
+        message: expect.stringContaining('{"access_token":"[REDACTED]"}'),
+      });
+      expect(run.stdout).not.toContain(secret);
+    }
+    expect(journal(home).map((line) => line.outcome ?? line.kind)).toEqual(["intent", "failed"]);
+    expect(readFileSync(writeLog(home), "utf8")).not.toContain(secret);
+    expect(ha.messages.filter((message) => z.object({ type: z.literal("test/write_probe") }).safeParse(message).success)).toHaveLength(1);
   });
 
   it("replays a recorded outcome for a retried request ID and refuses the ID for another write", async () => {

@@ -72,7 +72,7 @@ export class Journal {
     this.#files.append(this.path, this.#defaultDirectory, `${JSON.stringify(redactPayload(record, this.#redactor))}\n`);
   }
 
-  async locked<T>(action: () => Promise<T>): Promise<T> {
+  async locked<T>(action: () => T | Promise<T>): Promise<T> {
     const lock = `${this.path}.lock`;
     this.#files.ensureDirectory(dirname(this.path), this.#defaultDirectory);
     const deadline = Date.now() + LOCK_WAIT_MS;

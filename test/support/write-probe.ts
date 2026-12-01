@@ -16,19 +16,22 @@ const files = new PrivateFiles();
 const redactor = new Redactor();
 
 try {
-  const { values, positionals } = parse(process.argv.slice(2), { ...SELECT, ...WRITE_OPTIONS, label: { type: "string" } }, 1);
+  const { values, positionals } = parse(process.argv.slice(2), { ...SELECT, ...WRITE_OPTIONS, label: { type: "string" }, ws: { type: "boolean" } }, 1);
   const [entity = ""] = positionals;
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, `ha-axi/${version}`);
   const path = `/api/states/${entity}`;
   const read = () => readJson(session, { method: "GET", path }, STATE);
+  const verify = async (): Promise<Readback> => ({ outcome: (await read()).state === "on" ? "executed_verified" : "executed_mismatch" });
   const output = await runWrite(
     {
       grantId: "states.set",
       target: values.label ?? entity,
-      rest: { method: "POST", path, body: Buffer.from(JSON.stringify({ state: "on" })) },
+      ...(values.ws === true
+        ? { ws: { type: "test/write_probe", payload: { entity_id: entity, state: "on" } } }
+        : { rest: { method: "POST", path, body: Buffer.from(JSON.stringify({ state: "on" })) } }),
       before: read,
-      verify: async (): Promise<Readback> => ({ outcome: (await read()).state === "on" ? "executed_verified" : "executed_mismatch" }),
+      verify,
     },
     values,
     { host, files, redactor, selection, session },

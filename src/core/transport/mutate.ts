@@ -93,7 +93,9 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     const body: AsyncIterable<Buffer> = response;
     for await (const chunk of body) {
       if (size + chunk.byteLength > MAX_REST_RESPONSE_BYTES) {
-        throw new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_REST_RESPONSE_BYTES)}-byte response limit`);
+        throw new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_REST_RESPONSE_BYTES)}-byte response limit`,
+          effect === "write" ? [UNKNOWN_OUTCOME] : [],
+        );
       }
       chunks.push(chunk.subarray(0, maxBytes - size));
       size += chunk.byteLength;

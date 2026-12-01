@@ -190,7 +190,8 @@ export class PrivateFiles {
       }
       const last = Buffer.alloc(1);
       const torn = opened.size > 0 && readSync(fd, last, 0, 1, opened.size - 1) === 1 && last[0] !== 0x0a;
-      writeSync(fd, torn ? `\n${line}` : line);
+      const record = Buffer.from(torn ? `\n${line}` : line, "utf8");
+      if (writeSync(fd, record) !== record.byteLength) throw this.#insecure(path, "secret", "could not be appended privately (short write)");
       fsyncSync(fd);
       if (before === undefined && !windows) this.#syncDirectory(dirname(path));
     } catch (error) {

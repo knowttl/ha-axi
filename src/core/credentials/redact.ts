@@ -51,7 +51,7 @@ function redactEncodedQueryValues(text: string): string {
     const nameEnd = nextMatch(ENCODED_NAME_END, text, nameStart);
     if (nameEnd.index === nameStart || nameEnd.match.toLowerCase() !== `%${match[1] ?? ""}3d`) continue;
     let name = text.slice(nameStart, nameEnd.index);
-    for (let depth = 0; depth < MAX_URL_NESTING && name.includes("%"); depth++) name = decodePercentEscapes(name);
+    for (let depth = 0; depth <= MAX_URL_NESTING && name.includes("%"); depth++) name = decodePercentEscapes(name);
     if (!SECRET_QUERY_KEY.test(name)) continue;
     const start = nameEnd.index + nameEnd.match.length;
     const valueEnd = nextMatch(ENCODED_VALUE_END, text, start).index;

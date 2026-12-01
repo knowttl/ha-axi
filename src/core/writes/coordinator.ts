@@ -139,15 +139,14 @@ function unknown(intent: Intent, cause: string): AxiError {
 }
 
 async function execute(plan: WritePlan, journal: Journal, intent: Intent, { session, redactor }: WriteContext): Promise<Output> {
-  const record = (outcome: Outcome, error?: AxiError): void => {
-    journal.append({
+  const record = (outcome: Outcome, error?: AxiError): Promise<void> =>
+    journal.locked(() => journal.append({
       kind: "outcome",
       entryId: intent.entryId,
       outcome,
       ...(error === undefined ? {} : { code: error.code, message: error.message }),
       timestamp: new Date().toISOString(),
-    });
-  };
+    }));
   let result: Readback;
   try {
     result = await dispatch(plan, session);
@@ -155,14 +154,14 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     if (!(error instanceof AxiError) || outcomeUnknown(error)) {
       const failure = unknown(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
       try {
-        record("unknown_outcome");
+        await record("unknown_outcome");
       } catch {
         throw failure;
       }
       throw failure;
     }
     try {
-      record("failed", error);
+      await record("failed", error);
     } catch {
       throw unknown(intent, "the outcome could not be journaled");
     }
@@ -172,7 +171,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     ? new AxiError("READBACK_MISMATCH", `Write ${intent.entryId} was acknowledged but the readback of ${intent.target} does not match`, [statusHelp(intent.entryId)])
     : undefined;
   try {
-    record(result.outcome, mismatch);
+    await record(result.outcome, mismatch);
   } catch {
     throw unknown(intent, "the outcome could not be journaled");
   }
@@ -192,6 +191,16 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
 }
 
 export async function runWrite(request: WritePlan, options: WriteOptions, context: WriteContext): Promise<Output> {
+  try {
+    return await coordinate(request, options, context);
+  } catch (error) {
+    if (!(error instanceof AxiError)) throw error;
+    const { redactor } = context;
+    throw new AxiError(error.code, redactor.text(error.message), error.help.map((line) => redactor.text(line)));
+  }
+}
+
+async function coordinate(request: WritePlan, options: WriteOptions, context: WriteContext): Promise<Output> {
   const { selection, session, redactor } = context;
   validate(options, redactor);
   const plan = { ...request, target: redactor.text(request.target) };
