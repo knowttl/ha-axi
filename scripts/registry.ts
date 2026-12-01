@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { featureSchema, type FeatureDefinition } from "../src/core/registry/types.ts";
@@ -60,8 +60,10 @@ const { features, diagnostics } = await loadFeatures(root);
 if (diagnostics.length === 0) {
   for (const [file, content] of render(features)) {
     const path = join(root, file);
-    if (process.argv.includes("--write")) writeFileSync(path, content);
-    else if (!existsSync(path) || readFileSync(path, "utf8") !== content) {
+    if (process.argv.includes("--write")) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, content);
+    } else if (!existsSync(path) || readFileSync(path, "utf8") !== content) {
       diagnostics.push(`REGISTRY_DRIFT ${file} is stale; run pnpm run registry:generate`);
     }
   }
