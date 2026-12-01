@@ -11,7 +11,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 
 ## Commands
 
-- `ha-axi [--profile <name>] [--config <path>]` with no command: print a home summary with the Home Assistant version, state and location, entity counts by domain, the active repair count, the warning and error count with the three most recent entries, and next steps.
+- `ha-axi [--profile <name>] [--config <path>]` prints a home summary with the Home Assistant version, state and location, entity counts by domain, the active repair count, and next steps.
+  It counts warning, error and critical log entries together and shows up to three of the most recent entries.
 - `ha-axi help` (or `ha-axi --help`): list every command with its effect (`read`, `write` or `passthrough`).
 - `ha-axi --version`: print the installed version.
 - `ha-axi auth status [--profile <name>] [--config <path>]`: show the selected profile, how it was selected, the origin, the token source (`env:<VAR>` or `file:<path>`), file protection, read-only state and write grants. It resolves the token but never prints it.
@@ -44,16 +45,18 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - Every diagnostics command accepts `--profile <name>` and `--config <path>`.
   An empty list prints `count: 0` and replaces the rows with `0 results: <context>`.
 - `ha-axi states list [--domain <domain>]`: list entities sorted by ID with `entity_id`, `state`, `friendly_name` and `last_changed`.
-- `ha-axi states get <entity_id>`: show one entity's state, `last_changed` and redacted attributes.
+- `ha-axi states get <entity_id>` shows the same fields as `states list` and includes redacted attributes.
   An unknown entity returns `NOT_FOUND`.
 - `ha-axi actions list [--domain <domain>]`: list actions as `<domain>.<action>` with name, description, field names and target schema.
   Fields grouped in a service section are listed by their callable names.
-- Every states and actions command accepts `--profile <name>` and `--config <path>`, and an empty list prints `0 results`.
-- The dedicated write commands below preview by default and apply only with `--execute --confirm <digest>` (see the safety model); each also accepts `--request-id <id>`.
-  Their JSON input comes from `--payload-file <path>` or `--stdin` and must be one JSON object.
+- Every `states`, `actions` and `events` command accepts `--profile <name>` and `--config <path>`.
+  Empty lists use the same `0 results` format as diagnostics.
+- The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
+  Their JSON input comes from either `--payload-file <path>` or `--stdin` and must be one JSON object.
   A number outside the finite range returns `INVALID_ARGUMENT` before preview.
+  See the [safety model](#safety-model) for preview and replay.
 - `ha-axi states set <entity_id> <state> [--payload-file <path> | --stdin]` (grant `states.set`): post the state to Home Assistant's state machine, with the optional JSON object as the entity's attributes.
-  The preview shows the current and requested state and attributes under `changes`, and warns when the write will clear existing attributes.
+  The preview shows the redacted current and requested state and attributes under `changes`, and warns when an empty or omitted payload will clear existing attributes.
   Home Assistant replaces the entity's attributes with the ones sent, so include every attribute to keep.
   The readback reports `executed_verified` when the state and every sent attribute match, or `READBACK_MISMATCH` when they differ or the entity is missing.
   Other readback failures report `executed_unverified`.
@@ -61,22 +64,22 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   It uses `target.entity_id` when present and otherwise uses `data.entity_id`, with IDs trimmed and lowercased for reads.
   The preview shows those entities' current states under `changes`, and the command polls them for up to 2 seconds after the call.
   Readback reports each `before` and `after` state, with `after: null` for an unread entity.
-  An observed change to any entity returns `executed_verified`.
+  An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.
   If Home Assistant omits the response, the output includes `details.responseMissing: true`.
-  `hassio` actions, `homeassistant.restart` and `homeassistant.stop` are refused in any letter case with `WRITE_DISABLED` before anything is sent, even as a preview.
+  `hassio` actions, `homeassistant.restart` and `homeassistant.stop` return `WRITE_DISABLED` in any letter case before credentials are resolved, including on preview.
 - `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
   Event names must be 1 to 64 characters, excluding `.` and `..`, and are encoded as one REST path segment.
-  Home Assistant core bus events and names starting with `homeassistant_` return `WRITE_DISABLED` before credentials are resolved, including on preview.
+  Reserved Home Assistant event names and names starting with `homeassistant_` return `WRITE_DISABLED` before credentials are resolved, including on preview.
   An acknowledgement returns `executed_unverified` with `details.message` when the reply includes a message, or `details.messageMissing: true` otherwise.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
 
-Commands expecting JSON, including `doctor`, `status`, `config check` and the JSON diagnostics reads, return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
-State reads validate entity IDs and `last_changed` timestamps with offsets, and a single-entity read requires the requested ID in the response.
+Read commands expecting JSON, including `doctor`, `status`, `config check` and the JSON diagnostics reads, return `INVALID_RESPONSE` when a successful upstream response has invalid JSON or an unexpected shape.
+State responses must contain valid entity IDs and `last_changed` timestamps with offsets, and a single-entity response must match the requested ID.
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.
 
 ## Credentials

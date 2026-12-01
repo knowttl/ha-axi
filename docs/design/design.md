@@ -33,7 +33,8 @@ Where this section and older text in the approved pack disagree, this section an
    The dedicated commands keep the approved preview, `--execute --confirm <digest>` and pre-dispatch intent-journal design unchanged.
    The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, integration config flows, user and auth management, and YAML file edits) stay out of scope: the raw fallbacks still refuse them for reads and writes alike, as a scope boundary rather than a write gate.
    The former raw grants `api.raw.write` and `ws.raw.write` are removed from the grant vocabulary.
-   Raw dangerous-service blocks that are not part of a deferred family (`homeassistant.restart`, `homeassistant.stop`, `execute_script`) no longer apply to the raw fallbacks; `ha-axi actions call` keeps its own hard-deny of `homeassistant.restart` and `homeassistant.stop`.
+   Raw dangerous-service blocks that are outside deferred families (`homeassistant.restart`, `homeassistant.stop`, `execute_script`) no longer apply to the raw fallbacks.
+   See the [`actions.call` grant](#authoritative-write-grant-vocabulary-single-owner) for the dedicated command's separate policy.
 3. **Development runs on WSL:** Day-to-day development and the `pnpm run check` gate run on Linux under WSL 2.
    Native Windows behaviour (for example the `CRED-005` DACL check) is verified by running the Windows build of Node against the same checkout when that unit needs it, and is reported as unverified when Windows Node is unavailable.
 
@@ -89,8 +90,7 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 
 ### Global conventions
 
-- **Content first:** Bare `ha-axi` (optionally with `--profile` or `--config`) prints the compact home summary: version, entity counts by domain, active repairs, recent warnings and next steps.
-  `ha-axi --help` lists commands and their effects.
+- **Content first:** Bare `ha-axi` prints the [compact home summary](../../skills/ha-axi/SKILL.md#commands).
 - **Output:** TOON by default with 3 to 5 columns, pre-computed counts and explicit `0 results`.
   Unknown flags return `INVALID_ARGUMENT`.
   Truncation with `--full` and structured output with `--json` are planned.
@@ -103,10 +103,7 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 - **Diagnostics:** See the [diagnostics command usage](../../skills/ha-axi/SKILL.md#commands).
   The S2 diagnostics commands apply the same free-text redaction as the [raw fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier) before encoding.
   Home Assistant controls logbook access for the selected token, and `ha-axi` applies no additional access policy.
-- **States, actions & events:** `states {list,get,set}`, `actions {list,call [--payload-file <path> | --stdin]}`, `events fire <event_type> [--payload-file <path> | --stdin]`.
-  See the [command usage](../../skills/ha-axi/SKILL.md#commands) for payloads and readback outcomes.
-  The `actions call` hard-deny matches the domain and action case-insensitively and returns `WRITE_DISABLED` before credentials are resolved, for previews too.
-  It sends only `call_service`, so it can never send `execute_script`.
+- **States, actions & events:** See the [command reference](../../skills/ha-axi/SKILL.md#commands) for syntax, payloads and readback outcomes.
 - **Automations, scripts & scenes:** `automations {list,get,traces,trace-get,create,update,delete}`, `scripts {list,get,create,update,delete}`, `scenes {list,get,create,update,delete}` (all create/update accept `--payload-file <path> | --stdin`)
 - **Registries:** `registries {entities,devices,areas,floors,labels} list`, plus `create`/`update`/`delete` on labels, areas, floors and `update` on entities/devices
 - **Helpers:** `helpers list [--type <type>]`, `helpers {create,update,delete} <type> ...` (`--clear-<field>` on update)
@@ -118,7 +115,7 @@ Every dedicated write command maps to exactly one grant ID checked by `TYPE-005`
 
 | Grant ID | Scope | Notes |
 |---|---|---|
-| `actions.call` | `ha-axi actions call` | Hard-denies `hassio.*`, `homeassistant.restart`, and `homeassistant.stop` in v1 (dedicated command only; the raw fallbacks follow the passthrough policy) |
+| `actions.call` | `ha-axi actions call` | Sends only `call_service` and applies the [dedicated command's hard-deny](../../skills/ha-axi/SKILL.md#commands) |
 | `states.set` | `ha-axi states set` | Synthetic state write |
 | `events.fire` | `ha-axi events fire` | Custom event fire |
 | `automations.write` / `automations.delete` | `automations {create,update}` / `delete` | `create` fails with `ALREADY_EXISTS` if ID exists |
@@ -149,9 +146,9 @@ This lifecycle applies to the dedicated write commands only; the raw fallbacks f
    The journal uses the platform's private-file permission checks.
    A journal that cannot be appended privately causes `CONFIG_INSECURE` before dispatch.
 5. **Dispatch & outcome recording:** Append a redacted `outcome` record after the dispatch attempt without reacquiring the check-and-append lock:
-   - `executed_verified`: readback confirmed expected state/object or `404` absence after delete.
+   - `executed_verified`: readback met the command's verification rule, such as a match to the expected state, an observed change after an action, or `404` absence after delete.
    - `executed_unverified`: write acknowledged (HTTP 2xx or WS `success: true`) when readback throws or cannot verify the result, such as for `events fire`, a non-entity `actions call`, or an async entity transition still in progress after a bounded wait. Prints a check hint.
-   - `executed_mismatch`: write acknowledged but readback observed a conflicting state (exits `6` with `READBACK_MISMATCH`).
+   - `executed_mismatch`: write acknowledged but readback contradicted an expected result (exits `6` with `READBACK_MISMATCH`).
    - `unknown_outcome`: a transport error with the unknown-outcome hint or an unexpected dispatch error. Returns `UNKNOWN_OUTCOME` (exit `7`) with reconciliation guidance and never retries automatically. Process interruption or an outcome-append failure can leave only the intent, which has journal state `pending`. An outcome-append failure after dispatch also returns `UNKNOWN_OUTCOME`.
    - `failed`: a known dispatch error, such as a connection failure before sending or a clean upstream rejection.
    - (`preview` and `refused` complete the 7-member `TYPE-002` union for non-dispatched paths.)
