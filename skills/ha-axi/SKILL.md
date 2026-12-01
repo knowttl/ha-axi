@@ -13,6 +13,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 
 - `ha-axi [--profile <name>] [--config <path>]` prints a home summary with the Home Assistant version, state and location, entity counts by domain, the active repair count, and next steps.
   It counts warning, error and critical log entries together and shows up to three of the most recent entries.
+  The suggested commands that contact Home Assistant retain any explicit profile and config selections.
 - `ha-axi help` (or `ha-axi --help`): list every command with its effect (`read`, `write` or `passthrough`).
 - `ha-axi --version`: print the installed version.
 - `ha-axi auth status [--profile <name>] [--config <path>]`: show the selected profile, how it was selected, the origin, the token source (`env:<VAR>` or `file:<path>`), file protection, read-only state and write grants. It resolves the token but never prints it.
@@ -51,7 +52,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Fields grouped in a service section are listed by their callable names.
 - Every `states`, `actions` and `events` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
-  Next-step hints repeat any `--profile` or `--config` you passed.
+  The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
   Their JSON input comes from either `--payload-file <path>` or `--stdin` and must be one JSON object.
   A number that cannot be sent without changing its value returns `INVALID_ARGUMENT` before preview.
@@ -62,11 +63,13 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The readback reports `executed_verified` when the state and every sent attribute match, or `READBACK_MISMATCH` when they differ or the entity is missing.
   Other readback failures report `executed_unverified`.
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
+  Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
   The CLI trims and lowercases entity IDs for reads and leaves out IDs listed in the effective `exclude.entity_id`.
-  If the effective exclusion names an area, device, floor, label or `group.*` entity, the command skips state reads and returns `executed_unverified` with a readback note.
-  The preview shows those entities' current states under `changes`, and the command polls each of them independently for up to 2 seconds after the call.
-  Readback reports each `before` state and the latest `after` state read, with `after: null` for an entity that could not be read.
+  A string or nonempty list in `exclude.area_id`, `exclude.device_id`, `exclude.floor_id` or `exclude.label_id`, or a `group.*` ID in `exclude.entity_id`, skips both the preview snapshot and readback.
+  In that case, an acknowledged call returns `executed_unverified` with a readback note.
+  When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently under a shared 2-second deadline after the call.
+  Readback reports each `before` state and the latest `after` state read within the deadline, with `after: null` when no read succeeded within that window.
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.
