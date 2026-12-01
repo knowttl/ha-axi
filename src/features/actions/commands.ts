@@ -10,7 +10,7 @@ import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
-const SELECTOR_EDGE_SPACE = /^[\p{White_Space}\u001c-\u001f]+|[\p{White_Space}\u001c-\u001f]+$/gu;
+const SELECTOR_UNICODE_SPACE = /\p{White_Space}/u;
 const DENIED_EVENTS = new Set([
   "*",
   "call_service",
@@ -50,7 +50,21 @@ const excludeSchema = z.strictObject({
   entity_id: z.union([excludedEntityId, z.array(excludedEntityId)]).nullable().optional(),
 });
 const targetEntityId = z.string().refine((id) => isEntityId(id.toLowerCase()));
-const scalarEntityIds = (value: string): string[] => value.split(",").map((id) => id.replace(SELECTOR_EDGE_SPACE, "").toLowerCase());
+
+function isSelectorSpace(character: string): boolean {
+  const code = character.charCodeAt(0);
+  return (code >= 0x1c && code <= 0x1f) || SELECTOR_UNICODE_SPACE.test(character);
+}
+
+function trimSelector(id: string): string {
+  let start = 0;
+  let end = id.length;
+  while (start < end && isSelectorSpace(id.charAt(start))) start++;
+  while (end > start && isSelectorSpace(id.charAt(end - 1))) end--;
+  return id.slice(start, end);
+}
+
+const scalarEntityIds = (value: string): string[] => value.split(",").map((id) => trimSelector(id).toLowerCase());
 const targetSchema = z.strictObject({
   ...targetSelectors,
   entity_id: z.union([
