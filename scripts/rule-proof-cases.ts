@@ -39,6 +39,8 @@ const PROOFS: Proof[] = [
     violations: [
       { dir: "type-005/violation-missing-grant", expect: "MISSING_GRANT_ID" },
       { dir: "type-005/violation-drift", expect: "REGISTRY_DRIFT" },
+      { dir: "type-005/violation-inventory-drift", expect: "REGISTRY_DRIFT artium-inventory.json" },
+      { dir: "type-005/violation-schema-drift", expect: "REGISTRY_DRIFT axi-credential.schema.json" },
     ],
   },
   {

@@ -1,5 +1,5 @@
 {
-  "name": "ha-axi",
+  "name": "@knowttl/ha-axi",
   "version": "0.0.0",
   "description": "Home Assistant OS core admin AXI CLI for agents (strict TypeScript, standalone and via artium-axi)",
   "license": "MIT",
@@ -15,6 +15,7 @@
     "dist",
     "skills/ha-axi",
     "artium-inventory.json",
+    "axi-credential.schema.json",
     "README.md",
     "LICENSE"
   ],
@@ -39,6 +40,7 @@
     "registry:generate": "node scripts/registry.ts --write",
     "registry:check": "node scripts/registry.ts",
     "rule-proofs": "node scripts/rule-proofs.ts",
+    "check:artium": "node scripts/artium.ts",
     "test": "vitest run",
     "prepack": "pnpm run build"
   },

@@ -12,6 +12,8 @@ Unit `S1b` adds local credential and profile management.
 Unit `S1c` adds the REST transport, `doctor`, `status`, `config check` and the raw `api` fallback.
 Unit `S1d` adds the WebSocket transport and the raw `ws` fallback.
 Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) and local write journal inspection.
+Unit `S1f` (`ha-axi` side) names the npm package `@knowttl/ha-axi` and ships the [hosted integration artifacts](docs/design/design.md#artium-hosted-contract-s1f).
+The package is awaiting its first npm release.
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup
@@ -32,7 +34,9 @@ pnpm run check
 
 This one command runs the no-comments, file-length, layout, boundary and registry checks, `tsc`, ESLint, the package build and the offline Vitest suite.
 After those checks pass, it runs the rule-proofs when the current [rule inputs](docs/testing.md#rule-proofs) have no cached success.
-It must pass before a change is complete; [docs/testing.md](docs/testing.md) describes each step and the testing rules.
+Last, it runs the [opt-in Artium check](docs/testing.md#opt-in-artium-check).
+The aggregate check must pass before a change is complete.
+See the [testing policy](docs/testing.md) for each step and the testing rules.
 
 ## Usage
 

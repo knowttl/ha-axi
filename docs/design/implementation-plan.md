@@ -11,7 +11,8 @@ Evidence index: [manifest.json](https://github.com/knowttl/brytton/blob/14ca0f54
 
 **Counts:** 5 build stages, 14 outcome units (`S1a` to `S1f`, `S2`, `S3`, `S4a`, `S4b`, `S5`, `S6`, `S7`, `S8`), 26 operations (`OP-001` to `OP-026`), 48 named acceptance cases (31 functional `AC-001` to `AC-031`, 9 static/bstack `TYPE-001` to `TYPE-009`, 8 credential `CRED-001` to `CRED-008`).
 Every build unit stays within bstack's ~500 target / ~800 hand-written LOC ceiling (`bstack/skills/plan/references/plan.md`).
-All units exit on the single paved aggregate command `pnpm run check` (provisional until `S1a` creates and verifies it), with no filtered-only exits. Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout (`ARTIUM_AXI_REPO` env var, failing closed if absent during hosted checks). `S1a` created the gate; it is no longer provisional.
+All units exit on the single paved aggregate command `pnpm run check` created in `S1a`, with no filtered-only exits.
+Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout and run the [opt-in Artium check](../testing.md#opt-in-artium-check) for hosted verification.
 
 ## Amendments (2026-11-30)
 
@@ -51,6 +52,15 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   `writes status <entryId>` and `writes pending` ship in `src/features/core/writes-status.ts`, since the design lists both and no later unit owns them.
   The shared redactor adds [nested signed URL handling](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) because the journal stores caller-supplied targets.
   Actual size: about 570 net hand-written source lines and 330 added test lines, above the ~400 estimate and within the ~800 ceiling.
+- **`S1f` split (2026-12-01):** `S1f` is split into an `ha-axi` side, built here, and an Artium side that is held for the owner.
+  Artium pins each tool by exact npm version and integrity hash, `@knowttl/ha-axi` has never been published, and the unscoped npm name `ha-axi` belongs to an unrelated publisher, so the package is renamed to `@knowttl/ha-axi` (the `ha-axi` bin, tool name and `User-Agent` are unchanged).
+  Held for the owner: the npm pre-release publish of `@knowttl/ha-axi` (which also needs `publishConfig.access` set to `public` for a scoped package) and the `artium-axi` onboarding pull request (the touched boundaries listed under `S1f` below, about 50 files, like the Technitium onboarding), which pins that published version and proves `CRED-008`.
+  Rejected: pinning the unscoped name (installs an unrelated package), a local tarball from an unmerged branch (not reproducible and bypasses integrity pinning), and a mandatory Artium step in `pnpm run check` (fails on every machine without an `artium-axi` checkout).
+- The `ha-axi` side of `S1f` ships the [hosted integration artifacts](design.md#artium-hosted-contract-s1f).
+  [The offline tests](../../test/artium.test.ts) cover package contents, representative profile compatibility with the CLI and the opt-in check's execution and skip paths.
+- For the `S1f` hand-off, set `ARTIUM_AXI_REPO` to the onboarding checkout with both regular files required by [`pnpm run check:artium`](../testing.md#opt-in-artium-check), `package.json` and `tools/inventories/ha-axi.json`.
+  Run the check on the onboarding branch before merging it.
+  Artium's check must run successfully to prove `CRED-008` before `S2` relies on hosted dispatch.
 
 ## Compact unit overview
 
@@ -61,7 +71,7 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 | **S1c** | Stage 1 | ~350 | `src/core/transport/rest.ts`, `src/core/output/`, `doctor`, `status`, `config check`, Zod runtime validation (`TYPE-003`), REST SecretRef (`CRED-004`), raw REST redaction (`CRED-007`), and raw `api` passthrough reads and writes (`OP-001`, `OP-002`, `OP-022`) | `S1b` | `pnpm run check` |
 | **S1d** | Stage 1 | ~350 | `src/core/transport/ws.ts` (spike on custom `User-Agent` + 16 MiB bound + `ws` fallback), WS SecretRef (`CRED-004`), raw WS redaction (`CRED-007`), `id`/`type` demux ignoring interleaved events, reserved envelope fields, and raw `ws` passthrough reads and writes (`OP-023`) | `S1b` | `pnpm run check` |
 | **S1e** | Stage 1 | ~400 | `src/core/writes/` for dedicated commands (preview under `HA_AXI_READ_ONLY=true`, 5-min TTL RFC 8785 digest, pre-dispatch intent journal, `writes status <entryId>`, orphaned-intent `--request-id` crash recovery, `writes.log` redaction `CRED-007`, exhaustive gate-matrix table test, `AC-026`) | `S1c`, `S1d` | `pnpm run check` |
-| **S1f** | Stage 1 | ~400 | Cross-repo `artium-axi` local-branch admission (`src/shared/api.ts`, `tools/package.json`, `tools/pnpm-lock.yaml`, `tools/integrity.json`, `tools/inventories/ha-axi.json`, `tools/offered-review.json`, `credential-profile.ts`, `docs/tool-credentials.md`, `docs/safety.md`) + fake HTTPS HA with test CA proving `CRED-008` and Artium's `pnpm check` | `S1e` | `pnpm run check` (incl. Artium `pnpm check`) |
+| **S1f** | Stage 1 | ~400 | Scoped ha-axi package and hosted artifacts, followed by [held Artium onboarding and hosted verification](#s1f---cross-repo-artium-admission-and-hosted-verification-400-loc) | `S1e` | `pnpm run check` for ha-axi and `CRED-008` for onboarding |
 | **S2** | Stage 2 | ~350 | Diagnostics feature: `logs list` (`system_log/list`), `repairs list`, `integrations list`, `template render` (`text/plain`), `history get`, and `logbook list` (`OP-003` to `OP-006`) | `S1f` | `pnpm run check` |
 | **S3** | Stage 2 | ~450 | States, bare `ha-axi` home summary, `actions list/call` (entity, async, non-entity, `--return-response`), `states set`, and `events fire` (`OP-007` to `OP-010`, `OP-026`) | `S1f`, `S2` | `pnpm run check` |
 | **S4a** | Stage 3 | ~450 | Automations feature: `GET /api/states` ID mapping, YAML-only `NOT_EDITABLE`, `traces` + `trace-get`, and CRUD with `ALREADY_EXISTS`, stale-preview check, readback, and 404 delete (`OP-011`, `OP-012`) | `S1f`, `S3` | `pnpm run check` |
@@ -117,9 +127,11 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 ### S1f - Cross-repo Artium admission and hosted verification (~400 LOC)
 
 - **Stage:** Stage 1 | **Prerequisites:** `S1e`
+- **Split:** See the [`S1f` split amendment](#amendments-2026-11-30); the `ha-axi` side is built and the Artium side below is held for the owner.
 - **Cases:** `CRED-008`
-- **Touched boundaries (local `artium-axi` branch referenced via `ARTIUM_AXI_REPO`, failing closed if unset, no hosted CI):** `src/shared/api.ts` (closed `toolSchema` + per-invocation write-policy mapping), `tools/package.json`, `tools/pnpm-lock.yaml`, `tools/integrity.json`, `tools/inventories/ha-axi.json` (`confirmedWrites` + `blockedCommands`), `tools/offered-review.json`, `src/server/adapters/credential-profile.ts` (reject `http://`/`allowInsecureHttp`, block `--config`/`--profile`/`--header`/`profile set`/`profile remove`, strip caller `writes` and re-inject host-authorized `writes`), `docs/tool-credentials.md`, `docs/safety.md`, plus `ha-axi` `test:artium` driving fake **HTTPS** HA (test CA via `NODE_EXTRA_CA_CERTS`).
-- **Observable pass condition:** `pnpm run check` (including Artium's own `pnpm check`) proves `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api`/`ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`/`--payload-file`/`--stdin` (and outside-directory refusal), output bounds, `SIGTERM` mid-write leaving intent journal intact after temp cleanup, and blocked flags/`http://` rejection.
+- The held onboarding implements the [hosted contract](design.md#artium-hosted-contract-s1f) through `src/shared/api.ts` (closed `toolSchema` and per-invocation write-policy mapping), `tools/package.json`, `tools/pnpm-lock.yaml`, `tools/integrity.json`, `tools/inventories/ha-axi.json`, `tools/offered-review.json`, `src/server/adapters/credential-profile.ts`, `docs/tool-credentials.md` and `docs/safety.md`.
+- Hosted verification runs locally against fake HTTPS Home Assistant with a test CA via `NODE_EXTRA_CA_CERTS`.
+  Artium's own `pnpm check` must prove `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api` and `ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`, `--payload-file` and `--stdin` (with outside-directory refusal), output bounds, `SIGTERM` mid-write leaving the intent journal intact after temp cleanup, and blocked flags and `http://` rejection.
 
 ### S2 - Diagnostics feature (~350 LOC)
 

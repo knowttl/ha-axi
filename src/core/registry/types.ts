@@ -21,11 +21,12 @@ export const grantIdSchema = z.enum([
 
 const commandName = z.string().regex(/^[a-z][a-z-]*( [a-z][a-z-]*)*$/);
 const summary = z.string().min(1);
+const hosted = z.literal("blocked").optional();
 
 export const commandSchema = z.discriminatedUnion("effect", [
-  z.strictObject({ name: commandName, effect: z.literal("read"), summary }),
-  z.strictObject({ name: commandName, effect: z.literal("write"), grantId: grantIdSchema, summary }),
-  z.strictObject({ name: commandName, effect: z.literal("passthrough"), summary }),
+  z.strictObject({ name: commandName, effect: z.literal("read"), hosted, summary }),
+  z.strictObject({ name: commandName, effect: z.literal("write"), grantId: grantIdSchema, hosted, summary }),
+  z.strictObject({ name: commandName, effect: z.literal("passthrough"), hosted, summary }),
 ]);
 
 export const featureSchema = z.strictObject({
