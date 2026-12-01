@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { z } from "zod";
 import { runStep, STEPS, summarize } from "./gate.ts";
 import { pnpm, type RunResult } from "./run.ts";
 
@@ -12,6 +13,7 @@ const ROOT = process.cwd();
 const SKIP = new Set(["node_modules", ".git", "dist", "coverage"]);
 const RULE_INPUTS = ["scripts", "test/rule-proofs", "src/core/registry", "package.json", "pnpm-lock.yaml", "tsconfig.json", "eslint.config.ts"];
 const RECORDS = join(ROOT, "node_modules/.cache/ha-axi-rule-proofs");
+const inventorySchema = z.object({ commands: z.array(z.object({ name: z.string() })) });
 
 const lengthFixture = (codeLines: number, withTrivia: boolean): string =>
   Array.from({ length: codeLines }, (_, i) => `export const line${String(i)} = ${String(i)};`)
@@ -78,6 +80,15 @@ const PROOFS: Proof[] = [
   },
 ];
 
+function fixtureCollision(): string | undefined {
+  const featureDir = "src/features/proof";
+  if (existsSync(join(ROOT, featureDir))) return `${featureDir}/`;
+  const inventoryFile = "artium-inventory.json";
+  const inventory = inventorySchema.parse(JSON.parse(readFileSync(join(ROOT, inventoryFile), "utf8")));
+  const command = inventory.commands.find(({ name }) => name === "proof" || name.startsWith("proof "));
+  return command === undefined ? undefined : `${inventoryFile} lists command "${command.name}"`;
+}
+
 function inputHash(): string {
   const hash = createHash("sha256").update(`node ${process.version}\0`);
   const files = RULE_INPUTS.flatMap((input) =>
@@ -143,16 +154,28 @@ async function proveAll(): Promise<string[]> {
   return failures;
 }
 
-const record = join(RECORDS, inputHash());
-if (existsSync(record)) {
-  process.stdout.write(`rule-proofs: ${String(PROOFS.length)}/${String(PROOFS.length)} rules proved; rule inputs unchanged since ${readFileSync(record, "utf8")}`);
-} else {
+async function main(): Promise<number> {
+  const collision = fixtureCollision();
+  if (collision !== undefined) {
+    process.stdout.write(`RULE_PROOF_FAILED the feature name "proof" and "proof" commands are reserved for rule-proof fixtures: ${collision}\n`);
+    return 1;
+  }
+  const hash = inputHash();
+  const record = join(RECORDS, hash);
+  if (existsSync(record)) {
+    process.stdout.write(`rule-proofs: ${String(PROOFS.length)}/${String(PROOFS.length)} rules proved; rule inputs unchanged since the last green proof run\n`);
+    return 0;
+  }
   const failures = await proveAll();
   for (const failure of failures) process.stdout.write(`RULE_PROOF_FAILED ${failure}\n`);
   process.stdout.write(`rule-proofs: ${String(PROOFS.length - new Set(failures.map((f) => f.split(" ")[0])).size)}/${String(PROOFS.length)} rules proved\n`);
-  if (failures.length === 0) {
+  if (inputHash() !== hash) {
+    process.stdout.write("rule-proofs: rule inputs changed during the run; no record was written\n");
+  } else if (failures.length === 0) {
     mkdirSync(RECORDS, { recursive: true });
-    writeFileSync(record, `the proof recorded at ${new Date().toISOString()}\n`);
+    writeFileSync(record, "");
   }
-  process.exitCode = failures.length === 0 ? 0 : 1;
+  return failures.length === 0 ? 0 : 1;
 }
+
+process.exitCode = await main();
