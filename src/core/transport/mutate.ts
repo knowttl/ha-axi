@@ -12,6 +12,8 @@ const HTTPS_AGENT = new HttpsAgent();
 
 export const UNKNOWN_OUTCOME = "The write outcome is unknown. Check Home Assistant state before sending it again.";
 
+export const outcomeUnknown = (error: AxiError): boolean => error.help.includes(UNKNOWN_OUTCOME);
+
 export function rejectedStatus(response: IncomingMessage, label: string): AxiError | undefined {
   const status = response.statusCode ?? 0;
   if (REDIRECT_STATUSES.has(status) || (status === 300 && response.headers.location !== undefined)) {
@@ -91,7 +93,9 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     const body: AsyncIterable<Buffer> = response;
     for await (const chunk of body) {
       if (size + chunk.byteLength > MAX_REST_RESPONSE_BYTES) {
-        throw new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_REST_RESPONSE_BYTES)}-byte response limit`);
+        throw new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_REST_RESPONSE_BYTES)}-byte response limit`,
+          effect === "write" ? [UNKNOWN_OUTCOME] : [],
+        );
       }
       chunks.push(chunk.subarray(0, maxBytes - size));
       size += chunk.byteLength;

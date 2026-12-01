@@ -14,6 +14,7 @@ import { configPath, writeLogPath } from "../../core/credentials/paths.ts";
 import { CONFIG, type Context, type Handler, parse, SELECT, selector } from "../../core/output/command.ts";
 import { grantIdSchema } from "../../core/registry/types.ts";
 import { connect, readJson } from "../../core/transport/rest.ts";
+import { handlers as writesHandlers } from "./writes-status.ts";
 
 const INSECURE_HTTP_WARNING = "allowInsecureHttp is on: the token travels unencrypted over the LAN; prefer an https:// origin";
 const NEXT_STEPS = ["Run `ha-axi status` for instance details", "Run `ha-axi config check` to validate the configuration"];
@@ -179,4 +180,5 @@ export const handlers: Readonly<Record<string, Handler>> = {
   "profile set": profileSet,
   "profile remove": profileRemove,
   "config path": configPathCommand,
+  ...writesHandlers,
 };

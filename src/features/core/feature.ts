@@ -12,5 +12,7 @@ export const feature = {
     { name: "doctor", effect: "read", summary: "Check the profile and credentials with one bounded GET /api/config" },
     { name: "status", effect: "read", summary: "Show the Home Assistant version, state, location and component count" },
     { name: "config check", effect: "read", summary: "Validate the Home Assistant configuration (read-only POST)" },
+    { name: "writes status", effect: "read", summary: "Show one writes.log entry and its outcome, with reconciliation guidance when the outcome is unknown" },
+    { name: "writes pending", effect: "read", summary: "List journaled writes whose outcome is pending or unknown" },
   ],
 } satisfies FeatureDefinition;

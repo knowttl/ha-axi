@@ -1,6 +1,10 @@
 import { unescape as decodePercentEscapes } from "node:querystring";
 
 const REDACTED = "[REDACTED]";
+const MAX_URL_NESTING = 8;
+const ENCODED_SEPARATOR = /%((?:25){0,7})(?:3f|26(?:(?:amp|%(?:\1)23(?:0*38|x0*26))%(?:\1)3b)?)/gi;
+const ENCODED_NAME_END = /%(?:25){0,7}(?:3f|26|3d|23)|[&#?=\s"'<>\\]/gi;
+const ENCODED_VALUE_END = /%(?:25){0,7}(?:26|23)|[&#\s"'<>\\]/gi;
 const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie/i;
 const SECRET_QUERY_KEY = /^(?:sig|key)$|signature|token|secret|passw|credential|api_?key|access_?key/i;
 
@@ -25,6 +29,34 @@ function redactQueryValues(text: string): string {
     while (valuePart.test(text)) valueEnd = valuePart.lastIndex;
     if (valueEnd === start) continue;
     parameter.lastIndex = valueEnd;
+    if (REDACTED.startsWith(text.slice(start, valueEnd))) continue;
+    result += text.slice(end, start) + REDACTED;
+    end = valueEnd;
+  }
+  return result + text.slice(end);
+}
+
+function nextMatch(pattern: RegExp, text: string, from: number): { readonly index: number; readonly match: string } {
+  pattern.lastIndex = from;
+  const found = pattern.exec(text);
+  return found === null ? { index: text.length, match: "" } : { index: found.index, match: found[0] };
+}
+
+function redactEncodedQueryValues(text: string): string {
+  const separator = new RegExp(ENCODED_SEPARATOR);
+  let result = "";
+  let end = 0;
+  for (let match = separator.exec(text); match !== null; match = separator.exec(text)) {
+    const nameStart = separator.lastIndex;
+    const nameEnd = nextMatch(ENCODED_NAME_END, text, nameStart);
+    if (nameEnd.index === nameStart || nameEnd.match.toLowerCase() !== `%${match[1] ?? ""}3d`) continue;
+    let name = text.slice(nameStart, nameEnd.index);
+    for (let depth = 0; depth <= MAX_URL_NESTING && name.includes("%"); depth++) name = decodePercentEscapes(name);
+    if (!SECRET_QUERY_KEY.test(name)) continue;
+    const start = nameEnd.index + nameEnd.match.length;
+    const valueEnd = nextMatch(ENCODED_VALUE_END, text, start).index;
+    if (valueEnd === start) continue;
+    separator.lastIndex = valueEnd;
     if (REDACTED.startsWith(text.slice(start, valueEnd))) continue;
     result += text.slice(end, start) + REDACTED;
     end = valueEnd;
@@ -75,7 +107,7 @@ export class Redactor {
     let result = value;
     for (const secret of [...this.#secrets].sort((a, b) => b.length - a.length)) result = result.split(secret).join(REDACTED);
     for (const [pattern, replacement] of PATTERNS) result = result.replace(pattern, replacement);
-    return redactQueryValues(result);
+    return redactEncodedQueryValues(redactQueryValues(result));
   }
 }
 

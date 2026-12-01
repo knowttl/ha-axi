@@ -92,7 +92,7 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 - **Content first:** Bare `ha-axi` renders a compact home summary (version, entity counts by domain, active repairs, recent warnings, next steps).
 - **Output:** TOON default (3 to 5 columns, pre-computed counts, explicit `0 results`, truncation with `--full`), `--json` for structured output, fail loud (`INVALID_ARGUMENT`) on unknown flags.
 - **Auth & config commands:** Defined in [credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) (`auth status`, `profile list`, `profile set`, `profile remove`, `config path`, `doctor`).
-- **Write journal inspection:** `ha-axi writes status <entryId>` reads `writes.log` for one record, and `ha-axi writes pending` lists unresolved intents (both read-only).
+- **Write journal inspection:** See the [journal commands](#write-journal-inspection).
 
 ### Native command groups
 
@@ -125,19 +125,35 @@ This lifecycle applies to the dedicated write commands only; the raw fallbacks f
 
 
 1. **Preview (allowed under `HA_AXI_READ_ONLY=true`):** Any mutating command without `--execute` validates arguments, performs only the read calls needed to capture before-state (showing diffs for updates), computes a self-describing confirmation token `<issuedAtEpoch>.<sha256>` where `<sha256>` is the canonical RFC 8785 JSON hash over `(grantId, origin, normalizedRequest, baseStateHash, issuedAtEpoch)` with a **5-minute TTL** (stateless writes like `events fire` use `baseStateHash: "none"`), prints the preview, token, and `expiresAt`, and exits `0` with **zero mutating requests sent**. (Write grants are the security control; the token is a confirmation and drift guardrail.)
-2. **Authorization & `--request-id` lookup order (before new-dispatch TTL/state checks):** Running with `--execute` first checks `HA_AXI_READ_ONLY !== true`, `writes.allowWrites === true`, and exact `grantId` in `writes.operations`. Next, under a short check-and-append journal lock (with stale-PID cleanup for dead holders), if `--request-id <id>` is present:
-   - If `requestId` matches an existing terminal outcome (`executed_verified`, `executed_unverified`, `executed_mismatch`, `failed`) for the same normalized request, return that recorded outcome without re-dispatching (even if the original confirmation token has expired or state has since changed).
+   Preview does not require `writes.allowWrites` or an operation grant.
+2. **Execute argument validation, authorization and replay:** `--confirm` and `--request-id` require `--execute`. A malformed confirmation or invalid request ID returns `INVALID_ARGUMENT` during argument validation.
+   Request IDs must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` and pass redaction unchanged.
+   After argument validation, execution checks `HA_AXI_READ_ONLY !== true`, `writes.allowWrites === true`, and exact `grantId` in `writes.operations`. Next, under the check-and-append journal lock, if `--request-id <id>` is present:
+   - If the ID is already bound to a different grant, origin or normalized request, return `INVALID_ARGUMENT`.
+   - If `requestId` matches a terminal outcome for the same write, replay it without re-dispatching even after confirmation expiry or state drift. Replay returns the recorded outcome for `executed_verified` and `executed_unverified`, and the recorded error code for `executed_mismatch` and `failed`.
    - If `requestId` matches an orphaned `intent` (no outcome) **or** a recorded `unknown_outcome`, **refuse duplicate dispatch**, exit with `UNKNOWN_OUTCOME` (exit `7`), and print the existing `entryId` plus `ha-axi writes status <entryId>` and the reconciliation hint.
-3. **Confirmation validation (new dispatches only):** Require `--confirm <issuedAtEpoch>.<sha256>` (missing -> `CONFIRMATION_REQUIRED`; `now - issuedAtEpoch > 300s` -> `CONFIRMATION_EXPIRED`; recomputed hash mismatch or changed before-state on re-read -> `CONFIRMATION_MISMATCH`).
-4. **Pre-dispatch durable intent:** Append and `fsync` a redacted `intent` JSONL record (`entryId`, `requestId`, `grantId`, `target`, `digest`, `timestamp`) to `writes.log` **before** sending any mutating request, then release the check-and-append lock. If appending fails, abort immediately before dispatch.
-5. **Dispatch & outcome recording:** After dispatch, append a redacted `outcome` record with one of the exact states in `TYPE-002`:
+3. **Confirmation validation (new dispatches only):** Require `--confirm <issuedAtEpoch>.<sha256>` (missing -> `CONFIRMATION_REQUIRED`).
+   Check expiration both before and after the before-state re-read while holding the journal lock.
+   An age over 300 seconds returns `CONFIRMATION_EXPIRED`. A future issue time or a recomputed hash mismatch returns `CONFIRMATION_MISMATCH`.
+4. **Pre-dispatch durable intent:** Append and `fsync` a redacted `intent` JSONL record (`entryId`, optional `requestId`, `grantId`, `target`, `origin`, `requestHash`, `digest`, `timestamp`) to `writes.log` **before** sending any mutating request, then release the check-and-append lock.
+   The lock is cleared when its holder PID is dead. A live or unidentified holder that blocks acquisition for 10 seconds causes `WRITE_DISABLED`.
+   The journal uses the platform's private-file permission checks.
+   A journal that cannot be appended privately causes `CONFIG_INSECURE` before dispatch.
+5. **Dispatch & outcome recording:** Append a redacted `outcome` record after the dispatch attempt without reacquiring the check-and-append lock:
    - `executed_verified`: readback confirmed expected state/object or `404` absence after delete.
-   - `executed_unverified`: write acknowledged (`200` / WS `success: true`) where deterministic readback does not apply (`events fire`, non-entity `actions call`, or async entity transition still in progress after bounded wait); prints a check hint.
+   - `executed_unverified`: write acknowledged (HTTP 2xx or WS `success: true`) when readback throws or cannot verify the result, such as for `events fire`, a non-entity `actions call`, or an async entity transition still in progress after a bounded wait. Prints a check hint.
    - `executed_mismatch`: write acknowledged but readback observed a conflicting state (exits `6` with `READBACK_MISMATCH`).
-   - `unknown_outcome`: timeout, disconnect, or process interruption after intent append (or outcome-append failure after dispatch); exits `7` with `UNKNOWN_OUTCOME`, prints `entryId` + `ha-axi writes status <entryId>` + reconciliation hint, and never auto-retries.
-   - `failed`: upstream rejected the write cleanly (`UPSTREAM_ERROR`, `FORBIDDEN`, etc.).
+   - `unknown_outcome`: a transport error with the unknown-outcome hint or an unexpected dispatch error. Returns `UNKNOWN_OUTCOME` (exit `7`) with reconciliation guidance and never retries automatically. Process interruption or an outcome-append failure can leave only the intent, which has journal state `pending`. An outcome-append failure after dispatch also returns `UNKNOWN_OUTCOME`.
+   - `failed`: a known dispatch error, such as a connection failure before sending or a clean upstream rejection.
    - (`preview` and `refused` complete the 7-member `TYPE-002` union for non-dispatched paths.)
 6. **Idempotency rules:** `create` refuses an existing ID with `ALREADY_EXISTS`; `delete` of a missing ID returns `NOT_FOUND` (or succeeds idempotently when `--if-exists` is passed). Residual external race window where HA lacks server-side CAS is documented.
+
+### Write journal inspection
+
+- `ha-axi writes pending` lists entries in state `pending` or `unknown_outcome`.
+- `ha-axi writes status <entryId>` reports the recorded outcome or `pending` when only the intent is journaled, with reconciliation guidance for unresolved writes. An unknown entry ID returns `NOT_FOUND`.
+
+Both commands read the local journal without connecting to Home Assistant.
 
 ### Raw API fallbacks (passthrough policy, single classifier)
 
@@ -194,6 +210,7 @@ Connection failures before dispatch retain connection guidance.
     An invalid or oversized reply to a dispatched write also carries the unknown-outcome hint.
 - **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
   It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
+  This includes signed URLs with query delimiters percent-encoded at the same depth, up to eight encoding levels deep, and the same redaction applies to `writes.log`.
   See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.
 
 ## 5. Error codes, exit codes, and Artium hosted contract

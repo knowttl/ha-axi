@@ -49,6 +49,16 @@ export const registry: Registry = {
           "name": "config check",
           "effect": "read",
           "summary": "Validate the Home Assistant configuration (read-only POST)"
+        },
+        {
+          "name": "writes status",
+          "effect": "read",
+          "summary": "Show one writes.log entry and its outcome, with reconciliation guidance when the outcome is unknown"
+        },
+        {
+          "name": "writes pending",
+          "effect": "read",
+          "summary": "List journaled writes whose outcome is pending or unknown"
         }
       ]
     },

@@ -9,14 +9,21 @@ const EXIT_CODES = {
   AUTH_FAILED: 3,
   FORBIDDEN: 3,
   WRITE_DISABLED: 4,
+  CONFIRMATION_REQUIRED: 4,
+  CONFIRMATION_MISMATCH: 4,
+  CONFIRMATION_EXPIRED: 4,
   NOT_FOUND: 5,
   INVALID_RESPONSE: 6,
+  READBACK_MISMATCH: 6,
   UPSTREAM_ERROR: 6,
   UPSTREAM_UNREACHABLE: 6,
   UPSTREAM_TIMEOUT: 6,
+  UNKNOWN_OUTCOME: 7,
 } as const;
 
 export type ErrorCode = keyof typeof EXIT_CODES;
+
+export const isErrorCode = (value: string): value is ErrorCode => Object.hasOwn(EXIT_CODES, value);
 
 export class AxiError extends Error {
   readonly code: ErrorCode;

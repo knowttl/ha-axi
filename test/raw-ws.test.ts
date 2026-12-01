@@ -209,9 +209,13 @@ describe("AC-025 raw ws request validation", () => {
 
 describe("CRED-007 raw WS output redaction", () => {
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ3cyJ9.c2lnbmF0dXJlLXdz";
+  const deepSecrets = ["deepSignature42", "deepKey42", "deepNamed42", "deepDecimal42", "deepHex42"];
+  let depthLimit = "https://bucket.example.org/o?%73%69%67=deepSignature42&%6b%65%79=deepKey42&amp;sig=deepNamed42&#038;key=deepDecimal42&#x026;sig=deepHex42&v=1";
+  for (let layer = 0; layer < 8; layer++) depthLimit = `https://login.example.org/cb?next=${encodeURIComponent(depthLimit)}`;
   const leaks = [CANARY, JSON.stringify(CANARY).slice(1, -1), encodeURIComponent(CANARY), "ws/tok+7", jwt, "proxy-token-42", "sasSignature42", "accountKey42",
     "amzSignature42", "amzSession42", "googSignature42", "htmlSignature42", "numericSignature42", "encodedSignature42",
-    "bracketToken42", "streamToken42", "fragmentSignature42", "encodedHash42"];
+    "bracketToken42", "streamToken42", "fragmentSignature42", "encodedHash42", "percentNestedSignature42", "doubleNestedCredential42",
+    ...deepSecrets];
   const state = {
     entity_id: "camera.porch",
     attributes: {
@@ -227,6 +231,9 @@ describe("CRED-007 raw WS output redaction", () => {
       bracketed: "https://example.org/?access_token[]=bracketToken42",
       stream: "https://example.org/?access_token:stream=streamToken42",
       fragment: "https://example.org/?X-Amz-Signature=fragmentSignature42%23encodedHash42#page=3",
+      percentNested: `https://login.example.org/cb?next=${encodeURIComponent("https://bucket.example.org/o?X-Amz-Signature=percentNestedSignature42&v=1")}`,
+      doubleNested: `https://a.example.org/?u=${encodeURIComponent(`https://b.example.org/?next=${encodeURIComponent("https://c.example.org/?X-Amz-Credential=doubleNestedCredential42")}`)}`,
+      depthLimit,
     },
   };
 
@@ -243,6 +250,9 @@ describe("CRED-007 raw WS output redaction", () => {
     expect(run.stdout).toContain("access_token[]=[REDACTED]");
     expect(run.stdout).toContain("access_token:stream=[REDACTED]");
     expect(run.stdout).toContain("X-Amz-Signature=[REDACTED]#page=3");
+    expect(run.stdout).toContain("X-Amz-Signature%3D[REDACTED]%26v%3D1");
+    expect(run.stdout).toContain("X-Amz-Credential%253D[REDACTED]");
+    expect(run.stdout).toContain(deepSecrets.reduce((url, secret) => url.replace(secret, "[REDACTED]"), depthLimit));
     for (const leak of leaks) expect(run.stdout).not.toContain(leak);
   });
 
