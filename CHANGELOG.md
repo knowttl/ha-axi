@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.3](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.2...ha-axi-v0.1.0-alpha.3) (2026-12-01)
+
+
+### Features
+
+* **scripts,scenes:** manage Home Assistant scripts and scenes ([#18](https://github.com/knowttl/ha-axi/issues/18)) ([b6a4c33](https://github.com/knowttl/ha-axi/commit/b6a4c33ff8f7370eda8c062688c55c5a2ba79b56))
+
 ## [0.1.0-alpha.2](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.1...ha-axi-v0.1.0-alpha.2) (2026-12-01)
 
 
