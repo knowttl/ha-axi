@@ -14,7 +14,7 @@ const ENTITY_ID = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*\.[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+
 const MAX_TEMPLATE_BYTES = 16 * 1024 * 1024;
 
 const systemLogSchema = z.array(z.object({
-  message: z.array(z.string()),
+  message: z.tuple([z.string()], z.string()),
   level: z.string(),
   source: z.tuple([z.string(), z.number()]),
   timestamp: z.number(),
@@ -77,7 +77,7 @@ const logsList: Handler = async (args, context) => {
       source: `${context.redactor.text(entry.source[0])}:${String(entry.source[1])}`,
       occurrences: entry.count,
       lastOccurred: new Date(Math.round(entry.timestamp * 1_000)).toISOString(),
-      message: context.redactor.text(entry.message.at(-1) ?? ""),
+      message: context.redactor.text(entry.message.reduce((_, message) => message)),
     }));
   const scope = level === undefined ? "in the system log" : `at level ${level} or above`;
   return { ...listing("entries", rows, `no log entries ${scope}`), total: entries.length };
@@ -124,7 +124,9 @@ const templateRender: Handler = async (args, context) => {
       ]);
     });
   if (response.status === 400) {
-    const message = context.redactor.text(templateErrorMessage(response.text));
+    const message = response.truncated
+      ? "the response exceeded the size bound"
+      : context.redactor.text(templateErrorMessage(response.text));
     throw new AxiError("INVALID_ARGUMENT", `Home Assistant could not render the template: ${message}`);
   }
   if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, "POST /api/template");

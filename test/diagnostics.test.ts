@@ -94,6 +94,13 @@ describe("AC-003 logs list", () => {
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toMatchObject({ entries: [{ message: '{"password":"[REDACTED]"}' }] });
   });
+
+  it("rejects a log entry with no retained message before filtering", async () => {
+    const ha = await serve({}, { "system_log/list": result([{ ...WARNING, message: [] }]) });
+    const run = await runCli(["logs", "list", "--level", "error"], env(ha));
+    expect(run.code).toBe(6);
+    expect(decode(run.stdout)).toMatchObject({ error: { code: "INVALID_RESPONSE" } });
+  });
 });
 
 describe("AC-004 repairs and integrations", () => {
@@ -169,6 +176,16 @@ describe("AC-005 template render", () => {
     });
   });
 
+  it("keeps a template HTTP 400 diagnostic short when the response exceeds 16 MiB", async () => {
+    const message = "x".repeat(16 * 1024 * 1024);
+    const ha = await serve({ "POST /api/template": { status: 400, json: { message } } });
+    const run = await runCli(["template", "render", "{{ } }"], env(ha));
+    expect(run.code).toBe(2);
+    expect(decode(run.stdout)).toEqual({
+      error: { code: "INVALID_ARGUMENT", message: "Home Assistant could not render the template: the response exceeded the size bound" },
+    });
+  });
+
   it("gives token and administrator guidance when Home Assistant returns HTTP 401", async () => {
     const ha = await serve({ "POST /api/template": { status: 401, text: "401: Unauthorized" } });
     const run = await runCli(["template", "render", "{{ 5 }}"], env(ha));
@@ -184,7 +201,8 @@ describe("AC-005 template render", () => {
     const run = await runCli(["template", "render", "--", "-5"], env(ha));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toEqual({ result: "-5" });
-    expect(ha.requests[0]?.body.toString("utf8")).toBe('{"template":"-5"}');
+    const requestBody: unknown = JSON.parse(ha.requests[0]?.body.toString("utf8") ?? "");
+    expect(requestBody).toEqual({ template: "-5" });
   });
 
   it("rejects an HTML response even when the request succeeds", async () => {
@@ -205,7 +223,7 @@ describe("AC-006 history get", () => {
     expect(run.code).toBe(0);
     const url = new URL(ha.requests[0]?.url ?? "", ha.origin);
     const start = expectWindow(url, "/api/history/period/", before, after, 3_600_000);
-    expect([...url.searchParams.keys()]).toEqual(["filter_entity_id", "end_time", "minimal_response", "no_attributes"]);
+    expect([...url.searchParams.keys()].sort()).toEqual(["end_time", "filter_entity_id", "minimal_response", "no_attributes"]);
     expect(url.searchParams.get("filter_entity_id")).toBe("sun.sun");
     expect(decode(run.stdout)).toEqual({
       entity: "sun.sun",

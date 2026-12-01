@@ -68,7 +68,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
   The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding, so `pnpm run check:artium` skips without `ARTIUM_AXI_REPO`.
-  Actual size is 216 net hand-written source lines against the ~350 estimate, plus 283 added TypeScript test and support lines.
+  Actual size is 218 net hand-written source lines against the ~350 estimate, plus 301 net TypeScript test and support lines.
 
 ## Compact unit overview
 

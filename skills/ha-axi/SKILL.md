@@ -30,6 +30,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi integrations list`: list integration config entries with domain, title, state and entry ID, plus the count of `loaded` entries.
 - `ha-axi template render <template>`: render a Jinja2 template and print the text `result`; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
   HTTP `400` returns `INVALID_ARGUMENT` with the redacted Home Assistant message, using the response text if the JSON message is absent.
+  If the HTTP `400` response exceeds 16 MiB, the diagnostic reports the size limit.
   For `AUTH_FAILED` on HTTP `401`, check that the profile references a valid long-lived access token from a Home Assistant administrator account.
   A successful response must be `text/plain` and fit within 16 MiB, or the command returns `INVALID_RESPONSE`.
   Use `--` before a template that begins with a dash, as in `ha-axi template render -- -5`.
