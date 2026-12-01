@@ -227,8 +227,12 @@ Connection failures before dispatch retain connection guidance.
 
 ### Artium hosted contract (`S1f`)
 
-- **Package artifacts:** The npm package `@knowttl/ha-axi` ships generated `axi-credential.schema.json`, generated `artium-inventory.json` (with `confirmedWrites` mapped from grant IDs and `blockedCommands`), and packaged skill guidance.
-- **Host-side `artium-axi` adapter updates (`S1f`):** Adds `ha-axi` to closed `toolSchema` and per-invocation write-policy mapping in `src/shared/api.ts`, pins package in `tools/package.json` + `tools/pnpm-lock.yaml` + `tools/integrity.json`, imports `tools/inventories/ha-axi.json` + `tools/offered-review.json`, registers hosted restrictions in `src/server/adapters/credential-profile.ts` (blocking `--config`, `--profile`, `--header`, `profile set`, `profile remove`, and rejecting `http://` / `allowInsecureHttp`), configures `ha-axi doctor` as the fixed credential test, documents setup in `docs/tool-credentials.md` and `docs/safety.md`, and passes Artium's own `pnpm check`.
+- The npm package `@knowttl/ha-axi` ships the generated hosted [credential schema](../../axi-credential.schema.json), [command inventory](../../artium-inventory.json) and packaged skill guidance.
+  The [Zod source](../../src/core/registry/credential.ts) defines one HTTPS-only profile with a token SecretRef marked `"x-secret": true`, no `allowInsecureHttp` field and write operations restricted to grant IDs.
+  The inventory maps grant IDs to `confirmedWrites` and derives `blockedCommands` from the commands marked `hosted: "blocked"` in the [feature definitions](../../src/features/core/feature.ts).
+- The [held Artium onboarding](implementation-plan.md#s1f---cross-repo-artium-admission-and-hosted-verification-400-loc) implements the host adapter.
+  The adapter blocks `--config`, `--profile`, `--header` and the inventory's blocked commands, restricts profiles to the hosted schema, strips caller-supplied `writes` and injects host-authorized `writes`.
+  It uses `ha-axi doctor` as the fixed credential test.
 - **Hosted raw passthrough:** The generated inventory marks `api` and `ws` as `passthrough` with no grant ID; Artium runs them with `HA_AXI_READ_ONLY=true` unless its own host policy authorizes a write-capable invocation, in which case it sets `HA_AXI_READ_ONLY=false`.
 - **Hosted inputs, bounds & cancellation:** File inputs (`--body-file`, `--payload-file`) are materialized by Artium inside the per-call private `TMPDIR`/`HOME` (any path outside is rejected); `--stdin` is size-bounded; stdout/stderr enforce Artium output bounds; mid-write cancellation sends `SIGTERM` after the pre-dispatch `intent` journal is on disk, leaving the recoverable intent entry intact after per-call temp cleanup.
 
