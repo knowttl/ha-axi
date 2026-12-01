@@ -97,14 +97,12 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
         socket.send(JSON.stringify({ ...request.payload, id: COMMAND_ID, type: request.type }));
       } else if (type === "auth_invalid") {
         settle(authFailed(label, "auth_invalid"));
+      } else if (phase === "sent" && type === "result" && id !== COMMAND_ID) {
+        if (!Number.isInteger(id)) settle(new AxiError("INVALID_RESPONSE", `${label} received a result frame without an integer id`));
       } else if (phase === "sent" && type === "result") {
         const reply = resultSchema.safeParse(message);
-        if (!reply.success) {
-          settle(new AxiError("INVALID_RESPONSE", `${label} returned a result frame with an unexpected shape`));
-        } else if (reply.data.id === COMMAND_ID) {
-          const result = reply.data;
-          settle(result.success ? { success: true, result: result.result } : { success: false, error: result.error });
-        }
+        if (!reply.success) settle(new AxiError("INVALID_RESPONSE", `${label} returned a result frame with an unexpected shape`));
+        else settle(reply.data.success ? { success: true, result: reply.data.result } : { success: false, error: reply.data.error });
       } else if (phase === "sent" && request.type === "ping" && type === "pong" && id === COMMAND_ID) {
         settle({ success: true, result: null });
       }

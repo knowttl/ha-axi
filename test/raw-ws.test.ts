@@ -59,7 +59,7 @@ describe("AC-025 raw ws reads", () => {
 
   it("demultiplexes the result by id and type, ignoring interleaved frames, under HA_AXI_READ_ONLY=true", async () => {
     const ha = await serve({
-      get_config: { frames: (id) => [EVENT, { id, type: "pong" }, { id: id + 1, type: "result", success: true, result: { version: "stray" } }, { ...RESULT, id }] },
+      get_config: { frames: (id) => [EVENT, { id, type: "pong" }, [{ id: id + 1, type: "result", success: true, result: { version: "stray" } }, { id: id + 2, type: "result", success: true }], { ...RESULT, id }] },
     });
     const run = await runCli(["ws", "get_config"], env(ha, { HA_AXI_READ_ONLY: "true" }));
     expect(run.code).toBe(0);
@@ -106,6 +106,14 @@ describe("AC-025 raw ws write passthrough", () => {
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toEqual({ command: "call_service", success: true, result: CALL_SERVICE["result"] });
     expect(commands(ha)).toEqual([{ ...service, id: 1, type: "call_service" }]);
+  });
+
+  it("sends a top-level __proto__ payload member unchanged", async () => {
+    const ha = await serve({ fire_event: result(null) });
+    const payload = '{"event_type":"ha_axi_probe","__proto__":{"kept":true}}';
+    const run = await runCli(["ws", "fire_event", "--stdin"], env(ha), payload);
+    expect(run.code).toBe(0);
+    expect(commands(ha)).toEqual([JSON.parse(`{"event_type":"ha_axi_probe","__proto__":{"kept":true},"id":1,"type":"fire_event"}`)]);
   });
 
   it.each([
@@ -211,7 +219,7 @@ describe("CRED-007 raw WS output redaction", () => {
   });
 
   it("masks escaped signed URL values in a serialized vendor error", async () => {
-    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible"}`;
+    const message = String.raw`{"leading":"https://example.org/?sig=\u0061bc123\u0026view=full","middle":"https://example.org/?sig=abc\u0031def\u0022visible","nested":"https://example.org/?sig=abc\\u0031def\/tail\u0020visible","name":"https://example.org/?\u0073ig=opaqueName1","assign":"https://example.org/?X-Amz-Signature\u003dopaqueAssign2"}`;
     const ha = await serve({
       get_states: { frames: (id) => [{ id, type: "result", success: false, error: { code: "home_assistant_error", message } }] },
     });
@@ -222,7 +230,7 @@ describe("CRED-007 raw WS output redaction", () => {
       success: false,
       error: {
         code: "home_assistant_error",
-        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible"}`,
+        message: String.raw`{"leading":"https://example.org/?sig=[REDACTED]\u0026view=full","middle":"https://example.org/?sig=[REDACTED]\u0022visible","nested":"https://example.org/?sig=[REDACTED]\u0020visible","name":"https://example.org/?\u0073ig=[REDACTED]","assign":"https://example.org/?X-Amz-Signature\u003d[REDACTED]"}`,
       },
     });
   });
@@ -237,14 +245,11 @@ describe("raw ws transport", () => {
     expect(commands(ha)).toEqual([{ id: 1, type: "ping" }]);
   });
 
-  it("ignores a pong for another id before a coalesced result", async () => {
-    const ha = await serve({ ping: { frames: (id) => [[
-      { id: id + 1, type: "pong" },
-      { id, type: "result", success: true, result: "matched" },
-    ]] } });
-    const run = await runCli(["ws", "ping", "--timeout", "1000"], env(ha));
-    expect(run.code).toBe(0);
-    expect(decode(run.stdout)).toEqual({ command: "ping", success: true, result: "matched" });
+  it("does not complete ping on a pong for another id", async () => {
+    const ha = await serve({ ping: { frames: (id) => [{ id: id + 1, type: "pong" }] } });
+    const run = await runCli(["ws", "ping", "--timeout", "500"], env(ha));
+    expect(run.code).toBe(6);
+    expect(run.stdout).toContain("code: UPSTREAM_TIMEOUT");
   });
 
   it("refuses a message over the 16 MiB bound", async () => {
@@ -262,7 +267,7 @@ describe("raw ws transport", () => {
     ["a message without a type", { frames: () => [{}] }, "no type"],
     ["a malformed result frame", { frames: (id: number) => [{ id, type: "result", success: "yes" }] }, "unexpected shape"],
     ["a success without a result", { frames: (id: number) => [{ id, type: "result", success: true }] }, "unexpected shape"],
-    ["a result without an integer id", { frames: (id: number) => [{ id: String(id), type: "result", success: true, result: null }] }, "unexpected shape"],
+    ["a result without an integer id", { frames: (id: number) => [{ id: String(id), type: "result", success: true, result: null }] }, "without an integer id"],
   ])("returns INVALID_RESPONSE and an unknown write outcome for %s", async (_case, reply, message) => {
     const ha = await serve({ "config/label_registry/create": reply });
     const run = await runCli(["ws", "config/label_registry/create", "--timeout", "1000"], env(ha));

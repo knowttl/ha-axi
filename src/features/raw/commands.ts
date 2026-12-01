@@ -17,7 +17,7 @@ const FORBIDDEN_HEADERS = new Set([
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const MAX_TIMEOUT_MS = 600_000;
-const payloadSchema = z.record(z.string(), z.unknown());
+const payloadSchema = z.custom<WsPayload>((value) => typeof value === "object" && value !== null && !Array.isArray(value));
 const WS_OPTIONS = { ...SELECT, "payload-file": { type: "string" }, stdin: { type: "boolean" }, timeout: { type: "string" } } as const;
 const OPTIONS = {
   ...SELECT,
