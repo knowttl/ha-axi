@@ -14,6 +14,7 @@ import { handlers as coreHandlers } from "./features/core/commands.ts";
 import { home } from "./features/core/home.ts";
 import { handlers as diagnosticsHandlers } from "./features/diagnostics/commands.ts";
 import { handlers as rawHandlers } from "./features/raw/commands.ts";
+import { handlers as registriesHandlers } from "./features/registries/commands.ts";
 import { handlers as statesHandlers } from "./features/states/commands.ts";
 import { handlers as storedConfigsHandlers } from "./features/stored-configs/commands.ts";
 import { registry } from "./generated/registry.ts";
@@ -26,6 +27,7 @@ const handlers: Readonly<Record<string, Handler>> = {
   ...actionsHandlers,
   ...automationsHandlers,
   ...storedConfigsHandlers,
+  ...registriesHandlers,
   ...rawHandlers,
 };
 

@@ -17,6 +17,12 @@ const commands = [
   })),
   { name: "api", effect: "passthrough" },
   { name: "ws", effect: "passthrough" },
+  ...["entities", "devices", "areas", "floors", "labels"].flatMap((group) => [
+    { name: `registries ${group} list`, effect: "read" },
+    ...(group === "entities" || group === "devices" ? [] : ["create"]).map((name) => ({ name: `registries ${group} ${name}`, effect: "write" })),
+    { name: `registries ${group} update`, effect: "write" },
+    ...(group === "entities" || group === "devices" ? [] : ["delete"]).map((name) => ({ name: `registries ${group} ${name}`, effect: "write" })),
+  ]),
   { name: "states list", effect: "read" },
   { name: "states get", effect: "read" },
   { name: "states set", effect: "write" },

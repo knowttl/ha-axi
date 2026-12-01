@@ -17,6 +17,7 @@ Unit `S2` adds [diagnostics commands](skills/ha-axi/SKILL.md#commands) for logs,
 Unit `S3` adds the bare `ha-axi` home summary, `states list`, `states get` and `actions list`, and the dedicated `states set`, `actions call` and `events fire` writes.
 Unit `S4a` adds the [automations commands](skills/ha-axi/SKILL.md#commands) for listing, configs and execution traces, and the dedicated `automations create`, `update` and `delete` writes.
 Unit `S4b` adds the [scripts and scenes commands](skills/ha-axi/SKILL.md#commands) for listing, stored configs and the dedicated `create`, `update` and `delete` writes.
+Unit `S5` adds the [registries commands](skills/ha-axi/SKILL.md#commands) for listing the entity, device, area, floor and label registries, and the dedicated label, area and floor writes and entity and device updates.
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 

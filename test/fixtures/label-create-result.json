@@ -1,0 +1,14 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": {
+    "label_id": "ha_axi_probe_label",
+    "name": "ha_axi_probe_label",
+    "description": "Temporary probe label",
+    "color": "blue",
+    "icon": null,
+    "created_at": 1796073974.19,
+    "modified_at": 1796073974.19
+  }
+}

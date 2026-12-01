@@ -108,6 +108,20 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `artium-axi` inventory re-sync waits for a published release that includes `S4b`, as for `S4a`.
   The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
   Actual size is 200 net hand-written source lines against the ~350 estimate, plus 269 net TypeScript test lines.
+- **`S5` as built:** `src/features/registries/` ships the [registries commands](../../skills/ha-axi/SKILL.md#commands).
+  One table in `kinds.ts` describes the five registries (list type, row schema, writable fields, filters, columns and hazard warnings), and `resource.ts` builds the list, create, update and delete handlers from it, so the five groups share one implementation.
+  Commands are `registries <entities|devices|areas|floors|labels> <list|create|update|delete>`, limited to the operations the plan lists: create and delete on areas, floors and labels, and update on all five.
+  Write payloads are JSON objects checked by strict Zod schemas that accept only the fields named in the plan, and a payload with an unknown key, no key or a bad value returns `INVALID_ARGUMENT` before credentials are resolved.
+  Registry writes go through the write coordinator as WebSocket commands, with `registries.write` for create and update and `registries.delete` for delete.
+  Every readback lists the registry again, because the entity and device update replies are partial; it compares the requested fields (`labels` and `aliases` as sets, an absent value as `null`) and reads a renamed entity under its new ID.
+  Create reports the ID Home Assistant generated under `details`, and delete confirms absence from the list.
+  Create returns `ALREADY_EXISTS` when a registry entry has the same name ignoring letter case, a subset of Home Assistant's own duplicate-name rule, so the local check never refuses a name Home Assistant would accept.
+  The preview warns when an update disables an entity or a device or renames an entity ID.
+  Floors and labels have no relational field, so their list commands take no filters; an entity's `--area` matches only its own area assignment because inherited areas need the device registry.
+  The Artium dispatch proof and the `artium-axi` inventory re-sync wait for a published release that includes `S5`, as for `S4a` and `S4b`.
+  The entity, device and area and floor update probes `P-017`, `P-017E` and `P-017D` stay pending for `S8`, so the offline tests use the recorded entity and label fixtures and the synthetic area, floor, entity and device replies.
+  The three real-clock tests in issue 16 are outside this unit's code, so they are unchanged.
+  Actual size is 383 net hand-written source lines against the ~450 estimate, plus 309 net TypeScript test lines.
 
 ## Compact unit overview
 
