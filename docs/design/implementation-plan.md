@@ -40,8 +40,8 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Raw file and stdin bodies are sent byte for byte.
   Raw responses over 64 MiB fail with `UPSTREAM_ERROR` without emitting the body, and typed JSON reads retain their 16 MiB bound.
   For raw responses, redaction runs before applying `--max-bytes` and before TOON encoding.
-  JSON media types get secret-field redaction and a second redaction pass on decoded strings.
-  Malformed JSON is replaced with a redaction marker while preserving the vendor status.
+  Valid JSON is parsed before applying secret-field redaction and redacting decoded strings.
+  Malformed JSON is returned as redacted text with its vendor status.
   The fake HTTPS Home Assistant server generates its test CA with `openssl` at test time, so no private key is committed.
   Actual size: about 480 added and 50 removed hand-written source lines (about 45 of them moved from `src/features/core/` into `src/core/output/`), plus about 400 test lines, above the ~350 estimate and within the ~800 ceiling.
 

@@ -141,12 +141,18 @@ describe("CRED-007 raw REST output redaction", () => {
   });
 
   it("redacts decoded JSON strings with escaped whitespace and URL characters", async () => {
-    const text = String.raw`{"message":"Bearer\topaque-bearer","urls":["/api/image?width=320\u0026token=opaque-token","/image\u003Fsig=opaque\/signature-tail"],"keep":true}`;
+    const text = String.raw`{"message":"Bearer\topaque-bearer","authorization message":"ignored","notes":["Bearer opaque\/private-tail","eyJheader.payload.first\u002dlast"],"urls":["/api/image?width=320\u0026token=opaque-token","/image\u003Fsig=opaque\/signature-tail"],"Bearer key\/private-tail":true}`;
     const ha = await serve({ "GET /api/states": { text, contentType: "application/json" } });
     const result = await runCli(["api", "GET", "/api/states"], env(ha));
     expect(result.code).toBe(0);
     expect(decode(result.stdout)).toMatchObject({
-      body: { message: "Bearer\t[REDACTED]", urls: ["/api/image?width=320&token=[REDACTED]", "/image?sig=[REDACTED]"], keep: true },
+      body: {
+        message: "Bearer\t[REDACTED]",
+        "authorization message": "[REDACTED]",
+        notes: ["Bearer [REDACTED]", "[REDACTED]"],
+        urls: ["/api/image?width=320&token=[REDACTED]", "/image?sig=[REDACTED]"],
+        "Bearer [REDACTED]": true,
+      },
     });
   });
 
@@ -155,6 +161,8 @@ describe("CRED-007 raw REST output redaction", () => {
     ["a PEM block", { text: `${payload.attributes.pem}\n${tail}` }, 42, `[REDACTED]\n${tail}`],
     ["a registered secret", { text: `${CANARY} ${tail}` }, 8, `[REDACTED] ${tail}`],
     ["a JSON secret field", { json: { access_token: "camera-proxy-token-42", tail } }, 30, JSON.stringify({ access_token: "[REDACTED]", tail })],
+    ["an escaped JSON bearer", { text: String.raw`{"message":"Bearer opaque\/private-tail","tail":"${tail}"}`, contentType: "application/json" }, 38,
+      JSON.stringify({ message: "Bearer [REDACTED]", tail })],
   ])("redacts %s before applying the output limit", async (_case, reply, limit, redacted) => {
     const ha = await serve({ "GET /api/states/camera.porch": reply });
     const result = await runCli(["api", "GET", "/api/states/camera.porch", "--max-bytes", String(limit)], env(ha));
@@ -165,12 +173,16 @@ describe("CRED-007 raw REST output redaction", () => {
     });
   });
 
-  it("withholds malformed JSON while retaining the vendor status", async () => {
-    const text = String.raw`{"name":"porch","access_\u0074oken":"camera-proxy-token-42`;
+  it("returns malformed JSON as redacted text while retaining the vendor status", async () => {
+    const text = 'maintenance in progress {"diagnostic":"Bearer opaque/private-value';
     const ha = await serve({ "GET /api/states": { status: 500, text, contentType: "application/json" } });
     const result = await runCli(["api", "GET", "/api/states"], env(ha));
     expect(result.code).toBe(0);
-    expect(decode(result.stdout)).toEqual({ request: "GET /api/states", status: 500, body: "[REDACTED]" });
+    expect(decode(result.stdout)).toEqual({
+      request: "GET /api/states",
+      status: 500,
+      body: 'maintenance in progress {"diagnostic":"Bearer [REDACTED]',
+    });
   });
 });
 

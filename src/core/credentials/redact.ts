@@ -1,4 +1,4 @@
-export const REDACTED = "[REDACTED]";
+const REDACTED = "[REDACTED]";
 const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie/i;
 
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
@@ -32,6 +32,9 @@ export function redactPayload(value: unknown, redactor: Redactor): unknown {
   if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor)]),
+    Object.entries(value).map(([key, item]) => [
+      redactor.text(key),
+      SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor),
+    ]),
   );
 }

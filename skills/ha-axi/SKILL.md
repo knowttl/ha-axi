@@ -23,7 +23,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
   The redacted body is cut at 512 KiB by default, with a truncation notice.
   Upstream bodies over 64 MiB fail with `UPSTREAM_ERROR`.
-  Malformed JSON bodies are replaced with a redaction marker.
+  Malformed JSON bodies are returned as redacted text.
   Request bodies from a file or stdin are sent byte for byte.
 
 More command groups arrive unit by unit; `ha-axi --help` is always the authoritative list.

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError, errnoCode } from "../../core/credentials/errors.ts";
-import { REDACTED, type Redactor, redactPayload } from "../../core/credentials/redact.ts";
+import { type Redactor, redactPayload } from "../../core/credentials/redact.ts";
 import { type Handler, parse, SELECT, secretName, selector } from "../../core/output/command.ts";
 import { connect, MAX_REST_RESPONSE_BYTES, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
 import { passthroughRest } from "../../core/writes/passthrough.ts";
@@ -62,17 +62,21 @@ function readBody(path: string): Buffer {
 }
 
 function vendorBody(response: RestResponse, redactor: Redactor): { body: unknown; text: string } {
-  const text = redactor.text(response.text);
   const mediaType = response.contentType.split(";", 1)[0]?.trim().toLowerCase();
-  if (text === "" || (mediaType !== "application/json" && !mediaType?.endsWith("+json"))) return { body: text, text };
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return { body: REDACTED, text: REDACTED };
+  if (mediaType === "application/json" || mediaType?.endsWith("+json")) {
+    let json: unknown;
+    try {
+      json = JSON.parse(response.text);
+    } catch {
+      json = undefined;
+    }
+    if (json !== undefined) {
+      const body = redactPayload(json, redactor);
+      return { body, text: JSON.stringify(body) };
+    }
   }
-  const body = redactPayload(json, redactor);
-  return { body, text: JSON.stringify(body) };
+  const text = redactor.text(response.text);
+  return { body: text, text };
 }
 
 const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
