@@ -142,6 +142,29 @@
       "summary": "List logbook entries since a duration ago, optionally for one entity"
     },
     {
+      "name": "helpers list",
+      "effect": "read",
+      "summary": "List helpers of all nine types (input_boolean, input_number, input_text, input_select, input_datetime, input_button, counter, timer, schedule) with type, ID, name and icon, optionally for one --type"
+    },
+    {
+      "name": "helpers create",
+      "effect": "write",
+      "grantId": "helpers.create",
+      "summary": "Create a helper of one type from a JSON payload and report its generated ID, with readback"
+    },
+    {
+      "name": "helpers update",
+      "effect": "write",
+      "grantId": "helpers.update",
+      "summary": "Change a helper by reading it, merging the payload over it and sending the whole record, with --clear-<field> to drop a field and readback"
+    },
+    {
+      "name": "helpers delete",
+      "effect": "write",
+      "grantId": "helpers.delete",
+      "summary": "Delete a helper and confirm it is gone from the helper list"
+    },
+    {
       "name": "api",
       "effect": "passthrough",
       "summary": "Send a REST request under /api/; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused"
@@ -320,6 +343,9 @@
     "automations.delete",
     "automations.write",
     "events.fire",
+    "helpers.create",
+    "helpers.delete",
+    "helpers.update",
     "registries.delete",
     "registries.write",
     "scenes.delete",

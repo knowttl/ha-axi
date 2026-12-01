@@ -75,7 +75,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   A stored-config `404 Resource not found` returns `NOT_EDITABLE` when the state list has a script with that object ID or a scene with that `id` attribute, and `NOT_FOUND` otherwise.
   The same mapping applies to `update` and `delete`.
   Other HTTP 404 responses return `UPSTREAM_ERROR`.
-- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes` and `registries` command accepts `--profile <name>` and `--config <path>`.
+- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes`, `registries` and `helpers` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
   The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
@@ -154,6 +154,22 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The readback lists the registry again and compares the requested fields, treating `labels` and `aliases` as sets, and finds a renamed entity under its new ID.
 - `ha-axi registries {areas,floors,labels} delete <id>` (grant `registries.delete`) previews the stored entry with `after: null` and returns `executed_verified` when the registry list no longer has it, or `READBACK_MISMATCH` when it does.
   Entities and devices have no delete command.
+- `ha-axi helpers list [--type <type>]` lists helpers of the nine types (`input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`) in that order, then by ID, with `type`, `id`, `name` and `icon`.
+  An unknown `--type` returns `INVALID_ARGUMENT`, and an empty result prints `0 results`.
+- `ha-axi helpers create <type> (--payload-file <path> | --stdin)` (grant `helpers.create`) sends the JSON object to Home Assistant, which generates the helper ID from the name.
+  Every type requires `name`, `input_number` also requires `min` and `max`, and `input_select` also requires a non-empty `options` list.
+  The optional fields are `icon` for every type, plus `initial` (`input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`, `counter`), `step` (`input_number`, `counter`), `mode` (`input_number`: `box` or `slider`, `input_text`: `text` or `password`), `unit_of_measurement` (`input_number`), `min`, `max` and `pattern` (`input_text`), `has_date` and `has_time` (`input_datetime`), `minimum`, `maximum` and `restore` (`counter`), `duration` and `restore` (`timer`), and `monday` to `sunday` lists of `{from, to, data}` (`schedule`).
+  Any other key returns `INVALID_ARGUMENT` before credentials are resolved.
+  The readback lists the type again and returns `executed_verified` with the generated ID under `details` when the helper has every requested field, or `READBACK_MISMATCH` otherwise.
+- `ha-axi helpers update <type> <id> [--payload-file <path> | --stdin] [--clear-<field>]...` (grant `helpers.update`) changes only the fields given, because Home Assistant replaces the whole stored helper and drops omitted optional fields.
+  The command reads the helper, merges the payload over it, removes each `--clear-<field>` field and sends the whole record, so unrelated fields such as `icon` survive.
+  `--clear-<field>` accepts any optional field of the type, such as `--clear-icon`, and cannot clear `name` or a required field.
+  A field both set and cleared, a call with no field to change, an unknown ID format or an unknown type returns `INVALID_ARGUMENT`, and an unknown helper returns `NOT_FOUND`.
+  The preview shows the current and requested values under `changes`, with `null` for a cleared field.
+  A change to the helper between preview and execution returns `CONFIRMATION_MISMATCH` before dispatch.
+  The readback lists the type again and requires every merged field to match and every cleared field to be absent.
+  Fields stored as `null` are dropped instead of being sent back, because Home Assistant rejects `null` for optional helper fields.
+- `ha-axi helpers delete <type> <id>` (grant `helpers.delete`) previews the stored helper with `after: null` and returns `executed_verified` when the type's list no longer has it, or `READBACK_MISMATCH` when it does.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.

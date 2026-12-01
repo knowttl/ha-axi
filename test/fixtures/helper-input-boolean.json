@@ -1,0 +1,12 @@
+{
+  "id": 1,
+  "type": "result",
+  "success": true,
+  "result": [
+    {
+      "id": "ha_axi_probe_flag",
+      "name": "ha_axi_probe_flag",
+      "icon": "mdi:test-tube"
+    }
+  ]
+}
