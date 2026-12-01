@@ -62,11 +62,13 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
   Actual size: about 70 hand-written source lines and 120 test lines, below the ~400 estimate because the Artium side is held.
 - **`S1f` hand-off, opt-in Artium check:** `pnpm run check` ends with `pnpm run check:artium` (`scripts/artium.ts`), which runs `pnpm check` in the `artium-axi` checkout only when all prerequisites are present:
   1. `ARTIUM_AXI_REPO` is set.
-  2. It names a directory with a `package.json`.
-  3. That checkout contains `tools/inventories/ha-axi.json`, which exists only once the held onboarding branch is checked out.
+  2. It names a directory with a regular `package.json` file.
+  3. That checkout contains a regular `tools/inventories/ha-axi.json` file, supplied by the onboarding branch.
 
-  When a prerequisite is missing, the gate prints `skip artium: <missing prerequisite>` and still passes; when they are present, a failing Artium check fails the gate with `ARTIUM_CHECK_FAILED`.
-  Until the held Artium side lands, every `pnpm run check` shows this named skip, and `CRED-008` stays unproved; the Artium onboarding must run this check with `ARTIUM_AXI_REPO` set before `S2` relies on hosted dispatch.
+  When any prerequisite is missing, the Artium step prints `skip artium: <missing prerequisite>` and passes.
+  With the onboarding branch checked out and `ARTIUM_AXI_REPO` pointing to it, the step runs Artium's `pnpm check` even before the onboarding PR merges.
+  An Artium check failure fails the gate with `ARTIUM_CHECK_FAILED`.
+  The Artium onboarding must run the check successfully to prove `CRED-008` before `S2` relies on hosted dispatch.
 
 ## Compact unit overview
 

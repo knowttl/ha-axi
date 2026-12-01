@@ -6,7 +6,8 @@ description: Manage a Home Assistant OS instance from the command line through t
 # ha-axi
 
 `ha-axi` is an Agent eXperience Interface (AXI) CLI for Home Assistant OS core administration.
-Install the npm package `@knowttl/ha-axi` and run the `ha-axi` command.
+The npm package is `@knowttl/ha-axi` and its command is `ha-axi`.
+The package is awaiting its first npm release.
 Output is TOON by default; errors are printed to stdout in the same structured format with a non-zero exit code.
 
 ## Commands

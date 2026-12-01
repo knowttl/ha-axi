@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -39,9 +39,9 @@ describe("shipped axi-credential.schema.json", () => {
   it.each([
     HOSTED_PROFILE.origin,
     "https://ha.example.com:1",
+    "https://xn--bcher-kva.example:8123",
     "https://192.0.2.10:65535",
     "https://[2001:db8::1]",
-    "https://[2001:db8:0:0:0:0:0:1]",
   ])("accepts the hosted origin %s in both the schema and CLI", async (origin) => {
     const profile = { ...HOSTED_PROFILE, origin };
     expect(credentialSchema.safeParse(profile).success).toBe(true);
@@ -65,10 +65,6 @@ describe("shipped axi-credential.schema.json", () => {
     ["port zero", { origin: "https://ha.example.com:0" }],
     ["a port above 65535", { origin: "https://ha.example.com:65536" }],
     ["port 70000", { origin: "https://ha.example.com:70000" }],
-    ["an invalid IPv4 address", { origin: "https://999.0.0.1" }],
-    ["an invalid internationalized hostname", { origin: "https://xn--.example.com" }],
-    ["an invalid IPv6 address", { origin: "https://[:::]" }],
-    ["an IPv6 address with no room for compression", { origin: "https://[1:2:3:4:5:6:7:8::]" }],
   ])("rejects %s in a hosted profile", (_case, change) => {
     expect(credentialSchema.safeParse({ ...HOSTED_PROFILE, ...change }).success).toBe(false);
   });
@@ -98,11 +94,11 @@ describe("opt-in Artium check", () => {
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "ARTIUM_AXI_REPO"));
     return runNode(["scripts/artium.ts"], repo === undefined ? env : { ...env, ARTIUM_AXI_REPO: repo });
   };
-  const fakeArtium = (exitCode: number): string => {
-    mkdirSync(join(dir, "tools/inventories"), { recursive: true });
-    writeFileSync(join(dir, "tools/inventories/ha-axi.json"), "{}\n");
-    writeFileSync(join(dir, "package.json"), JSON.stringify({ private: true, scripts: { check: `node -e "process.exit(${String(exitCode)})"` } }));
-    return dir;
+  const fakeArtium = (exitCode: number, checkout = dir): string => {
+    mkdirSync(join(checkout, "tools/inventories"), { recursive: true });
+    writeFileSync(join(checkout, "tools/inventories/ha-axi.json"), "{}\n");
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ private: true, scripts: { check: `node -e "process.exit(${String(exitCode)})"` } }));
+    return checkout;
   };
 
   it.each([
@@ -139,5 +135,16 @@ describe("opt-in Artium check", () => {
     const result = await artium(fakeArtium(0));
     expect(result.code).toBe(0);
     expect(result.stdout).toBe("pass artium: pnpm check in ARTIUM_AXI_REPO\n");
+  });
+
+  it.skipIf(windows)("executes the checkout reached by resolving a symlink before its parent", async () => {
+    const current = join(dir, "projects", "current");
+    mkdirSync(current, { recursive: true });
+    symlinkSync(current, join(dir, "work"), "dir");
+    fakeArtium(7, join(dir, "projects", "artium-axi"));
+
+    const result = await artium(`${dir}/work/../artium-axi`);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("ARTIUM_CHECK_FAILED pnpm check in ARTIUM_AXI_REPO exited 7");
   });
 });

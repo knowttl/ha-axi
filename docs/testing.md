@@ -29,8 +29,9 @@ After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run re
 
 ## Opt-in Artium check
 
-`pnpm run check:artium` runs `pnpm check` in a local artium-axi checkout when all of its prerequisites are present: `ARTIUM_AXI_REPO` is set, it names a directory with a `package.json`, and that checkout contains `tools/inventories/ha-axi.json`.
-When a prerequisite is missing it prints `skip artium: <missing prerequisite>` and passes, so the gate never fails on a machine without artium-axi.
+`pnpm run check:artium` runs `pnpm check` in a local artium-axi checkout when `ARTIUM_AXI_REPO` points to a directory containing both `package.json` and `tools/inventories/ha-axi.json` as regular files.
+When any of those prerequisites is missing, the step prints `skip artium: <missing prerequisite>` and passes.
+With the onboarding branch checked out and `ARTIUM_AXI_REPO` pointing to it, the step runs Artium's `pnpm check` even before the onboarding PR merges.
 When the prerequisites are present and Artium's check fails, it reports `ARTIUM_CHECK_FAILED` and fails the gate.
 The [`S1f` hand-off](design/implementation-plan.md#amendments-2026-11-30) records why the check is opt-in and what still depends on it.
 

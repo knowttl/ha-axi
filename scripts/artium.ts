@@ -1,9 +1,8 @@
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pnpm } from "./run.ts";
 
 const INVENTORY = "tools/inventories/ha-axi.json";
-const repo = process.env["ARTIUM_AXI_REPO"] ?? "";
 
 function isFile(path: string): boolean {
   try {
@@ -13,16 +12,23 @@ function isFile(path: string): boolean {
   }
 }
 
-function missingPrerequisite(): string | undefined {
-  if (repo === "") return "ARTIUM_AXI_REPO is not set";
-  if (!isFile(join(repo, "package.json"))) return "ARTIUM_AXI_REPO does not point to an artium-axi checkout (no package.json)";
-  if (!isFile(join(repo, INVENTORY))) return `ARTIUM_AXI_REPO has no ${INVENTORY} (check out the artium-axi ha-axi onboarding branch)`;
-  return undefined;
+function checkout(): { path: string } | { missing: string } {
+  const repo = process.env["ARTIUM_AXI_REPO"] ?? "";
+  if (repo === "") return { missing: "ARTIUM_AXI_REPO is not set" };
+  let path: string;
+  try {
+    path = realpathSync.native(repo);
+  } catch {
+    return { missing: "ARTIUM_AXI_REPO does not point to an artium-axi checkout (cannot resolve directory)" };
+  }
+  if (!isFile(join(path, "package.json"))) return { missing: "ARTIUM_AXI_REPO does not point to an artium-axi checkout (no package.json)" };
+  if (!isFile(join(path, INVENTORY))) return { missing: `ARTIUM_AXI_REPO has no ${INVENTORY} (check out the artium-axi ha-axi onboarding branch)` };
+  return { path };
 }
 
-const missing = missingPrerequisite();
-if (missing === undefined) {
-  const result = await pnpm(["run", "check"], repo);
+const repo = checkout();
+if ("path" in repo) {
+  const result = await pnpm(["run", "check"], repo.path);
   process.stdout.write(
     result.code === 0
       ? "pass artium: pnpm check in ARTIUM_AXI_REPO\n"
@@ -30,5 +36,5 @@ if (missing === undefined) {
   );
   process.exitCode = result.code === 0 ? 0 : 1;
 } else {
-  process.stdout.write(`skip artium: ${missing}; this opt-in check runs Artium's pnpm check only when ARTIUM_AXI_REPO names an artium-axi checkout with ${INVENTORY}\n`);
+  process.stdout.write(`skip artium: ${repo.missing}; this opt-in check runs Artium's pnpm check only when ARTIUM_AXI_REPO names an artium-axi checkout with ${INVENTORY}\n`);
 }
