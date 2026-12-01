@@ -2,21 +2,38 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const file = process.env["VIRTUAL_CLOCK_FILE"];
 
-if (file !== undefined) {
-  const read = (): number => Number(readFileSync(file, "utf8"));
-  const epochOrigin = read();
+function read(path: string): number | undefined {
+  try {
+    return Number(readFileSync(path, "utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+function acknowledge(path: string, value: number): void {
+  try {
+    writeFileSync(path, String(value));
+  } catch {
+    return;
+  }
+}
+
+const epochOrigin = file === undefined ? undefined : read(file);
+
+if (file !== undefined && epochOrigin !== undefined) {
   const monotonicOrigin = performance.now();
   let applied = epochOrigin;
   let pending = false;
   Date.now = () => applied;
   performance.now = () => monotonicOrigin + (applied - epochOrigin);
   setInterval(() => {
-    if (pending || read() === applied) return;
+    const requested = read(file);
+    if (pending || requested === undefined || requested === applied) return;
     pending = true;
     setImmediate(() => {
-      applied = read();
-      writeFileSync(`${file}.ack`, String(applied));
+      applied = requested;
       pending = false;
+      acknowledge(`${file}.ack`, applied);
     });
   }, 1).unref();
 }

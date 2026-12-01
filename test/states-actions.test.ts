@@ -365,22 +365,9 @@ describe("AC-010 actions call", () => {
         },
       },
     });
-    const clock = virtualClock(home);
-    const input = JSON.stringify({ target: { entity_id: [FLAG, other] } });
-    const first = await runCli(toggle, env(ha, { HA_AXI_READ_ONLY: "true", ...clock.env }), input);
-    const { confirm } = preview.parse(decode(first.stdout));
-    const running = runCli([...toggle, "--execute", "--confirm", confirm], env(ha, { ...clock.env }), input);
-    const upgrade = await ha.requested((request) => request.url === "/api/websocket", ha.requests.length);
-    const readbacks = ha.requests.indexOf(upgrade) + 1;
-    await ha.requested((request) => request.url === `/api/states/${other}`, readbacks);
-    await ha.responded(
-      (request) => request.url === `/api/states/${FLAG}` && ha.requests.slice(readbacks, ha.requests.indexOf(request) + 1).filter(({ url }) => url === request.url).length === 2,
-      readbacks,
-    );
-    await clock.advance(2_500);
-    const run = await running;
-    expect(run.code, run.stdout).toBe(0);
-    expect(record.parse(decode(run.stdout))).toMatchObject({
+    const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify({ target: { entity_id: [FLAG, other] } }), virtualClock(home));
+    expect(run.code).toBe(0);
+    expect(output).toMatchObject({
       outcome: "executed_verified",
       details: { states: [{ entity_id: FLAG, before: "off", after: "on" }, { entity_id: other, before: "off", after: null }] },
     });
