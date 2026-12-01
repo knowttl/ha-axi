@@ -285,10 +285,9 @@ describe("AC-026 crash recovery and outcomes", () => {
     const execute = [...args, "--execute", "--confirm", confirm, "--request-id", "ws-rejected"];
     for (const run of [await probe(execute, env), await probe(execute, env)]) {
       expect(run.code).toBe(6);
-      expect(errorOutput.parse(decode(run.stdout)).error).toMatchObject({
-        code: "UPSTREAM_ERROR",
-        message: expect.stringContaining('{"access_token":"[REDACTED]"}'),
-      });
+      const { error } = errorOutput.parse(decode(run.stdout));
+      expect(error.code).toBe("UPSTREAM_ERROR");
+      expect(error.message).toContain('{"access_token":"[REDACTED]"}');
       expect(run.stdout).not.toContain(secret);
     }
     expect(journal(home).map((line) => line.outcome ?? line.kind)).toEqual(["intent", "failed"]);

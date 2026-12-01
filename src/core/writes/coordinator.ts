@@ -147,7 +147,7 @@ function unknown(intent: Intent, cause: string): AxiError {
 }
 
 async function execute(plan: WritePlan, journal: Journal, intent: Intent, { session, redactor }: WriteContext): Promise<Output> {
-  const record = (outcome: Outcome, error?: AxiError): void =>
+  const record = (outcome: Outcome, error?: AxiError): void => {
     journal.append({
       kind: "outcome",
       entryId: intent.entryId,
@@ -155,6 +155,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
       ...(error === undefined ? {} : { code: error.code, message: error.message }),
       timestamp: new Date().toISOString(),
     });
+  };
   let result: Readback;
   try {
     result = await dispatch(plan, session);
