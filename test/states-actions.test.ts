@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type FakeHa, loadFixture, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
+import { type FakeHa, gate, loadFixture, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
 import { type VirtualClock, virtualClock } from "./support/virtual-clock.ts";
 
@@ -351,6 +351,7 @@ describe("AC-010 actions call", () => {
 
   it("keeps sampling a changing entity while another target's readback stalls", async () => {
     const other = "input_boolean.other";
+    const stalled = gate();
     const routes: Record<string, Reply> = {
       [`GET /api/states/${FLAG}`]: { json: flagState("off") },
       [`GET /api/states/${other}`]: { json: { ...flagState("off"), entity_id: other } },
@@ -358,7 +359,7 @@ describe("AC-010 actions call", () => {
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          routes[`GET /api/states/${other}`] = { json: { ...flagState("on"), entity_id: other }, delayMs: 4_000 };
+          routes[`GET /api/states/${other}`] = { json: { ...flagState("on"), entity_id: other }, until: stalled.closed };
           routes[`GET /api/states/${FLAG}`] = { json: flagState("off"), next: { json: flagState("on") } };
           return [{ ...CALL_RESULT, id }];
         },

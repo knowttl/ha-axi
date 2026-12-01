@@ -158,7 +158,8 @@ describe("AC-026 crash recovery and outcomes", () => {
   }
 
   it("refuses to resend after the process is killed with only the intent journaled, even after expiry and drift", async () => {
-    const { fake, routes } = await serve({ json: ON, delayMs: 20_000 });
+    const held = gate();
+    const { fake, routes } = await serve({ json: ON, until: held.closed });
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const child = spawn(process.execPath, ["src/cli.ts", "states", "set", "sensor.probe", "on", "--execute", "--confirm", confirm, "--request-id", "req-1"], { env, stdio: "ignore" });
@@ -173,6 +174,7 @@ describe("AC-026 crash recovery and outcomes", () => {
     } finally {
       child.kill("SIGKILL");
       await exited.catch(() => undefined);
+      held.open();
     }
     expect(await exited).toBe("SIGKILL");
     const [intent] = journal(home);
