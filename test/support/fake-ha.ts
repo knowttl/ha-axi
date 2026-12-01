@@ -64,6 +64,10 @@ function reply(response: ServerResponse, value: Reply): void {
   response.end(body);
 }
 
+function lookup(routes: Readonly<Record<string, Reply>>, key: string): Reply | undefined {
+  return routes[key] ?? Object.entries(routes).find(([pattern]) => pattern.endsWith("*") && key.startsWith(pattern.slice(0, -1)))?.[1];
+}
+
 function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]): void {
   const send = (frame: unknown): void => {
     client.send(JSON.stringify(frame));
@@ -108,7 +112,7 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
         options.cloudflareBlocksAll === true || !agent.startsWith("ha-axi/")
           ? { status: 403, json: cloudflare }
           : request.headers.authorization === `Bearer ${options.token}`
-            ? (options.routes[`${recorded.method} ${pathname}`] ?? { status: 404, text: "404: Not Found" })
+            ? (lookup(options.routes, `${recorded.method} ${pathname}`) ?? { status: 404, text: "404: Not Found" })
             : { status: 401, text: unauthorized.body };
       setTimeout(() => {
         if (route.reset === true) response.socket?.destroy();

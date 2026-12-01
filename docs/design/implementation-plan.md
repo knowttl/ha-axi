@@ -12,7 +12,7 @@ Evidence index: [manifest.json](https://github.com/knowttl/brytton/blob/14ca0f54
 **Counts:** 5 build stages, 14 outcome units (`S1a` to `S1f`, `S2`, `S3`, `S4a`, `S4b`, `S5`, `S6`, `S7`, `S8`), 26 operations (`OP-001` to `OP-026`), 48 named acceptance cases (31 functional `AC-001` to `AC-031`, 9 static/bstack `TYPE-001` to `TYPE-009`, 8 credential `CRED-001` to `CRED-008`).
 Every build unit stays within bstack's ~500 target / ~800 hand-written LOC ceiling (`bstack/skills/plan/references/plan.md`).
 All units exit on the single paved aggregate command `pnpm run check` created in `S1a`, with no filtered-only exits.
-Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout and run the [opt-in Artium check](../testing.md#opt-in-artium-check) for hosted verification.
+Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the local `artium-axi` checkout and run the [opt-in Artium check](../testing.md#opt-in-artium-check) for hosted verification, subject to the [S2 deferral](#amendments-2026-11-30).
 
 ## Amendments (2026-11-30)
 
@@ -41,7 +41,8 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
   Actual size is about 500 net hand-written source lines and 700 added TypeScript test and support lines, above the ~350 source estimate and within the ~800 source ceiling.
 - **`S1d` as built:** The transport spike found that Node 24's built-in `WebSocket` accepts a custom `User-Agent` through undici's `headers` option, but offers no message size bound, and without importing `undici` it cannot force certificate verification or bypass `NODE_USE_ENV_PROXY`.
   `S1d` therefore adopts the approved fallback, the `ws` package (runtime dependency, with `@types/ws` for strict types and no `as` casts).
-  `src/core/transport/ws.ts` exposes only the typed read entry point for the closed read-safe allowlist; the general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
+  `src/core/transport/ws.ts` exposes reads for the closed read-safe allowlist.
+  The general sender lives in `src/core/transport/mutate-ws.ts`, and raw `ws` writes go through `src/core/writes/passthrough.ts` with the same single read-only gate as raw `api` writes.
   The [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) records the shared redaction, connection failure guidance and timeout behavior.
   Raw `ws` adds the recorded `fixtures/call-service-result.json` to the three planned fixtures.
 - **`S1e` as built:** `src/core/writes/coordinator.ts` exposes `runWrite`, which takes a write plan (grant ID, target, one REST or WebSocket mutation, an optional before-state read and a readback) and runs the [write lifecycle](design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery); `digest.ts` holds the RFC 8785 canonical JSON and confirmation token, and `journal.ts` owns `writes.log` and its lock.
@@ -61,6 +62,15 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
 - For the `S1f` hand-off, set `ARTIUM_AXI_REPO` to the onboarding checkout with both regular files required by [`pnpm run check:artium`](../testing.md#opt-in-artium-check), `package.json` and `tools/inventories/ha-axi.json`.
   Run the check on the onboarding branch before merging it.
   Artium's check must run successfully to prove `CRED-008` before `S2` relies on hosted dispatch.
+- **`S2` as built:** `src/features/diagnostics/` ships the [diagnostics commands](../../skills/ha-axi/SKILL.md#commands), all with effect `read`.
+  Typed WebSocket reads go through `readWsJson` in `src/core/transport/ws.ts`, which validates the result with Zod like `readJson` and shares its `INVALID_RESPONSE` message.
+  A vendor `unauthorized` error maps to `FORBIDDEN` with the administrator-token hint, and other vendor errors map to `UPSTREAM_ERROR`.
+  `history get` and `logbook list` send the start time in the path and the current time as `end_time`, preserving milliseconds, because Home Assistant otherwise ends the window one day after the start.
+  `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
+  The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
+  The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
+  See the [opt-in Artium check](../testing.md#opt-in-artium-check) for the conditions under which it runs or skips.
+  Actual size is 218 net hand-written source lines against the ~350 estimate, plus 326 net TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -133,13 +143,15 @@ Units `S2` to `S7` also re-sync `tools/inventories/ha-axi.json` in the local `ar
 - Hosted verification runs locally against fake HTTPS Home Assistant with a test CA via `NODE_EXTRA_CA_CERTS`.
   Artium's own `pnpm check` must prove `doctor`, preview under `HA_AXI_READ_ONLY=true`, raw `api` and `ws` writes refused under `HA_AXI_READ_ONLY=true` and passed through when the host sets it to `false`, refusal on read-only/wrong-grant/read-only-instance, authorized execute with exact grant, private `--body-file`, `--payload-file` and `--stdin` (with outside-directory refusal), output bounds, `SIGTERM` mid-write leaving the intent journal intact after temp cleanup, and blocked flags and `http://` rejection.
 
-### S2 - Diagnostics feature (~350 LOC)
+### S2 - Diagnostics feature (~350 LOC estimated, ~218 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`
 - **Operations:** `OP-003`, `OP-004`, `OP-005`, `OP-006` | **Cases:** `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-031`
 - **Fixtures:** `fixtures/system-log-list.json`, `fixtures/repairs-list.json`, `fixtures/template-response.txt`, `fixtures/history-minimal.json`, `fixtures/logbook-empty.json`
-- **Touched boundaries:** `src/features/diagnostics/`, generated registry + `artium-axi` inventory sync.
-- **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, `text/plain` template render, history rows, and Artium dispatch.
+  There is no standalone `config_entries/get` fixture in the evidence pack, so the integrations test uses the unchanged `fixtures/P-004-repairs-entries-response.json` probe response.
+- **Touched boundaries:** `src/features/diagnostics/`, shared command and transport code, and the generated CLI registry and packaged inventory.
+- **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, integration config entries, `text/plain` template render and history rows.
+  See the [as-built notes](#amendments-2026-11-30) for the hosted verification deferral.
 
 ### S3 - States, bare home summary, actions, and events (~450 LOC)
 

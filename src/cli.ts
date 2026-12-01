@@ -9,11 +9,12 @@ import { PrivateFiles } from "./core/credentials/private-file.ts";
 import { Redactor } from "./core/credentials/redact.ts";
 import { errorOutput, type Handler, refusedFlag, render } from "./core/output/command.ts";
 import { handlers as coreHandlers } from "./features/core/commands.ts";
+import { handlers as diagnosticsHandlers } from "./features/diagnostics/commands.ts";
 import { handlers as rawHandlers } from "./features/raw/commands.ts";
 import { registry } from "./generated/registry.ts";
 
 const packageSchema = z.object({ version: z.string() });
-const handlers: Readonly<Record<string, Handler>> = { ...coreHandlers, ...rawHandlers };
+const handlers: Readonly<Record<string, Handler>> = { ...coreHandlers, ...diagnosticsHandlers, ...rawHandlers };
 
 function version(): string {
   const raw: unknown = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
