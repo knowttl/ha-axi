@@ -20,7 +20,7 @@ const LIST_FILTERS = {
 const FILTER_NAMES: readonly Filter[] = ["domain", "area", "device", "label", "floor", "manufacturer"];
 
 const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-const sorted = (value: readonly unknown[]): string[] => value.map(String).sort(compare);
+const sorted = (value: readonly unknown[]): string[] => [...new Set(value.map(String))].sort(compare);
 
 function same(field: string, expected: unknown, actual: unknown): boolean {
   const observed = actual ?? null;
@@ -120,15 +120,21 @@ export function resource(kind: Kind): Readonly<Record<string, Handler>> {
     const id = registryId(positionals[0] ?? "");
     const fields = await body(kind.update, values, "update", context);
     const write = open(values, context);
+    let original: Row | undefined;
     const before = async () => {
       const current = await find(write.session, id, context, values);
+      original = current;
       const previous = Object.fromEntries(Object.keys(fields).map((field) => [field, (field === "new_entity_id" ? current["entity_id"] : current[field]) ?? null]));
       const warnings = kind.warnings?.(current, fields) ?? [];
       return { snapshot: previous, changes: { before: previous, after: fields, ...(warnings.length > 0 ? { warnings } : {}) } };
     };
     const verify = async (): Promise<Readback> => {
       const renamed = fields["new_entity_id"];
-      return observed(await readAll(write.session, context), typeof renamed === "string" ? renamed : id, fields);
+      const rows = await readAll(write.session, context);
+      if (typeof renamed !== "string" || renamed === id) return observed(rows, id, fields);
+      const stable = original?.["id"];
+      const moved = !rows.some((row) => idOf(row) === id) && (typeof stable !== "string" || rows.find((row) => idOf(row) === renamed)?.["id"] === stable);
+      return moved ? observed(rows, renamed, fields) : { outcome: "executed_mismatch" };
     };
     return await runWrite({ grantId: "registries.write", target: `${noun} ${id}`, ws: { type: `${kind.writeType}/update`, payload: { [kind.payloadKey]: id, ...fields } }, before, verify }, values, write);
   };

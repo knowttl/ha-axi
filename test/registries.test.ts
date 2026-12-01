@@ -263,6 +263,39 @@ describe("registries entity and device updates", () => {
     expect(journal()).toEqual(["intent", "executed_verified"]);
   });
 
+  it.each([
+    { name: "an acknowledged no-op leaves the source entry and an existing destination", after: (source: Record<string, unknown>, other: Record<string, unknown>) => [source, other] },
+    { name: "the destination belongs to a different registry entry", after: (source: Record<string, unknown>, other: Record<string, unknown>) => [{ ...other, entity_id: "light.porch_lamp" }, { ...source, id: "someone_else", entity_id: "light.unrelated" }] },
+  ])("reports READBACK_MISMATCH for a rename when $name", async ({ after }) => {
+    const source = { ...sampleEntity, id: "registry_entry_1" };
+    const other = { ...sampleEntity, id: "registry_entry_2", entity_id: "light.porch_lamp" };
+    rows["config/entity_registry/list"] = [source, other];
+    const ha = await serve({
+      "config/entity_registry/list": listing("config/entity_registry/list"),
+      "config/entity_registry/update": { frames: (id) => { rows["config/entity_registry/list"] = after(source, other); return [ok(id, {})]; } },
+    });
+    const input = JSON.stringify({ new_entity_id: "light.porch_lamp" });
+    const args = ["registries", "entities", "update", "light.example_lamp", "--stdin"];
+    const { confirm } = await confirmFor(args, ha, input);
+    const run = await apply(args, ha, confirm, input);
+    expect([run.code, failure(run.stdout).code]).toEqual([6, "READBACK_MISMATCH"]);
+    expect(journal()).toEqual(["intent", "executed_mismatch"]);
+  });
+
+  it("verifies a rename that keeps the registry entry's stable ID, and compares repeated labels as a set", async () => {
+    const source = { ...sampleEntity, id: "registry_entry_1", labels: [] };
+    rows["config/entity_registry/list"] = [source];
+    const ha = await serve({
+      "config/entity_registry/list": listing("config/entity_registry/list"),
+      "config/entity_registry/update": { frames: (id) => { rows["config/entity_registry/list"] = [{ ...source, entity_id: "light.porch_lamp", labels: ["holiday"] }]; return [ok(id, {})]; } },
+    });
+    const input = JSON.stringify({ new_entity_id: "light.porch_lamp", labels: ["holiday", "holiday"] });
+    const args = ["registries", "entities", "update", "light.example_lamp", "--stdin"];
+    const { confirm } = await confirmFor(args, ha, input);
+    const run = await apply(args, ha, confirm, input);
+    expect([run.code, decode(run.stdout)]).toMatchObject([0, { outcome: "executed_verified" }]);
+  });
+
   it("updates a device and warns when disabling it", async () => {
     const device = { id: "01EXAMPLEDEVICE01", name: "Lamp", name_by_user: null, area_id: null, manufacturer: "Acme", model: "L1", disabled_by: null, labels: [] };
     const result = record.parse(envelope.parse(writes.device_update).result);
