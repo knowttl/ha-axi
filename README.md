@@ -14,7 +14,7 @@ Unit `S1d` adds the WebSocket transport and the raw `ws` fallback.
 Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) and local write journal inspection.
 Unit `S1f` (`ha-axi` side) names the npm package `@knowttl/ha-axi` and ships the [hosted integration artifacts](docs/design/design.md#artium-hosted-contract-s1f).
 Unit `S2` adds [diagnostics commands](skills/ha-axi/SKILL.md#commands) for logs, repairs, integrations, templates, history and logbook.
-The package is awaiting its first npm release.
+The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
 ## Setup
@@ -64,6 +64,17 @@ The [raw fallback contract](docs/design/design.md#raw-api-fallbacks-passthrough-
 
 Use `node dist/cli.js writes pending` to find writes that need reconciliation, then run `node dist/cli.js writes status <entryId>` for the entry and its guidance.
 See the [write journal inspection contract](docs/design/design.md#write-journal-inspection).
+
+## Release
+
+Releases are automated by [Release Please](https://github.com/googleapis/release-please) in [`.github/workflows/release-please.yml`](.github/workflows/release-please.yml).
+npm trusted publishing is configured for that workflow filename.
+The workflow runs on each push to `main` and opens or updates a release pull request when it finds releasable Conventional Commits since the last release.
+Merging that pull request tags the release.
+The publish job installs dependencies from the frozen lockfile and runs `pnpm run check` before publishing the public package with provenance through npm trusted publishing, which requires no npm token secret.
+If the publish job fails, use GitHub Actions' **Re-run failed jobs** to retry it with the release tag from the successful job.
+Versions stay on the `alpha` pre-release line (`0.1.0-alpha.1` follows `0.1.0-alpha.0`) and publish under the `next` dist-tag; a stable version publishes under `latest`.
+Do not edit `CHANGELOG.md` or the version in `package.json` by hand.
 
 ## Documentation
 

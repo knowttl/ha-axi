@@ -54,8 +54,10 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The shared redactor adds [nested signed URL handling](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) because the journal stores caller-supplied targets.
   Actual size: about 570 net hand-written source lines and 330 added test lines, above the ~400 estimate and within the ~800 ceiling.
 - **`S1f` split (2026-12-01):** `S1f` is split into an `ha-axi` side, built here, and an Artium side that is held for the owner.
-  Artium pins each tool by exact npm version and integrity hash, `@knowttl/ha-axi` has never been published, and the unscoped npm name `ha-axi` belongs to an unrelated publisher, so the package is renamed to `@knowttl/ha-axi` (the `ha-axi` bin, tool name and `User-Agent` are unchanged).
-  Held for the owner: the npm pre-release publish of `@knowttl/ha-axi` (which also needs `publishConfig.access` set to `public` for a scoped package) and the `artium-axi` onboarding pull request (the touched boundaries listed under `S1f` below, about 50 files, like the Technitium onboarding), which pins that published version and proves `CRED-008`.
+  Artium pins each tool by exact npm version and integrity hash, and the unscoped npm name `ha-axi` belongs to an unrelated publisher, so the package is renamed to `@knowttl/ha-axi` (the `ha-axi` bin, tool name and `User-Agent` are unchanged).
+  See the [release documentation](../../README.md#release) for npm publishing.
+  The `artium-axi` onboarding pull request remains with the owner (see the touched boundaries under `S1f` below, about 50 files, like the Technitium onboarding).
+  That pull request pins the published version and proves `CRED-008`.
   Rejected: pinning the unscoped name (installs an unrelated package), a local tarball from an unmerged branch (not reproducible and bypasses integrity pinning), and a mandatory Artium step in `pnpm run check` (fails on every machine without an `artium-axi` checkout).
 - The `ha-axi` side of `S1f` ships the [hosted integration artifacts](design.md#artium-hosted-contract-s1f).
   [The offline tests](../../test/artium.test.ts) cover package contents, representative profile compatibility with the CLI and the opt-in check's execution and skip paths.

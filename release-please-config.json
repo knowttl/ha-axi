@@ -1,0 +1,15 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bump-minor-pre-major": true,
+  "bump-patch-for-minor-pre-major": true,
+  "bootstrap-sha": "f0c0ba39a75b4241045573679c2753528c5eb26b",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "package-name": "@knowttl/ha-axi",
+      "versioning": "prerelease",
+      "prerelease": true,
+      "prerelease-type": "alpha"
+    }
+  }
+}
