@@ -4,7 +4,7 @@ import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { redactPayload, type Redactor } from "../../core/credentials/redact.ts";
 import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor, stateSchema } from "../../core/output/command.ts";
-import { connect, readJson, type Session } from "../../core/transport/rest.ts";
+import { connect, readEntityState, readJson, type Session } from "../../core/transport/rest.ts";
 import { type Readback, runWrite, WRITE_OPTIONS } from "../../core/writes/coordinator.ts";
 
 const DOMAIN = /^[\p{Nd}a-z]+(?:_[\p{Nd}a-z]+)*$/u;
@@ -23,7 +23,7 @@ const row = (state: State, redactor: Redactor) => {
 
 async function readState(session: Session, entity: string): Promise<State | null> {
   try {
-    return await readJson(session, { method: "GET", path: `/api/states/${entity}` }, stateFor(entity));
+    return await readEntityState(session, entity, stateFor(entity));
   } catch (error) {
     if (error instanceof AxiError && error.code === "NOT_FOUND") return null;
     throw error;

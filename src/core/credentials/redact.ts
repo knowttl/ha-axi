@@ -65,15 +65,24 @@ function redactEncodedQueryValues(text: string): string {
 }
 
 function redactTextFields(text: string): string {
-  const field = /(?<!\\)(\\?")([^"\r\n]*?)\1[ \t\r\n]*:[ \t\r\n]*(?=\1)/g;
+  const field = /(?<!\\)(\\?")([^"\r\n]*?)\1[ \t\r\n]*:[ \t\r\n]*/g;
   const plainValue = /(?:[^"\\\r\n]|\\[^\r\n])*("?)/y;
   const escapedValue = /(?:[^\\\r\n]|\\\\(?:\\[^\r\n]|[^\\\r\n])|\\[^"\\\r\n])*(\\")?/y;
+  const scalarValue = /(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)(?=$|[ \t\r\n,}\]])/y;
   let result = "";
   let end = 0;
   for (let match = field.exec(text); match !== null; match = field.exec(text)) {
     const [, quote = "", spelling = ""] = match;
     const key = spelling.replace(/\\{1,2}u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
     if (!SECRET_KEY.test(key)) continue;
+    if (!text.startsWith(quote, field.lastIndex)) {
+      scalarValue.lastIndex = field.lastIndex;
+      if (!scalarValue.test(text)) continue;
+      result += text.slice(end, field.lastIndex) + quote + REDACTED + quote;
+      end = scalarValue.lastIndex;
+      field.lastIndex = end;
+      continue;
+    }
     const start = field.lastIndex + quote.length;
     const value = quote === '"' ? plainValue : escapedValue;
     value.lastIndex = start;

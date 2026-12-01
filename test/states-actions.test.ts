@@ -15,6 +15,8 @@ const record = z.record(z.string(), z.unknown());
 const SUN = record.parse(loadFixture("state-sun.json"));
 const CALL_RESULT = record.parse(loadFixture("call-service-result.json"));
 const SYSTEM_LOG = z.object({ result: z.array(record) }).parse(loadFixture("system-log-list.json")).result;
+const ENTITY_NOT_FOUND = { status: 404, json: loadFixture("rest-404-entity.json") };
+const ROUTE_NOT_FOUND = { status: 404, text: "404: Not Found" };
 const errorOutput = z.object({ error: z.object({ code: z.string(), message: z.string() }), help: z.array(z.string()).optional() });
 const preview = z.object({ outcome: z.literal("preview"), confirm: z.string() });
 const executed = z.object({ outcome: z.string(), entryId: z.string() });
@@ -85,11 +87,14 @@ describe("AC-007 and AC-008 states", () => {
     expect([run.code, decode(run.stdout)]).toEqual([0, { count: 0, states: "0 results: no entities" }]);
   });
 
-  it("redacts JSON-text credentials from state rows and attributes", async () => {
-    const text = '{"access_token":"integration-credential"}';
+  it.each([
+    ['{"access_token":"integration-credential"}', '{"access_token":"[REDACTED]"}'],
+    ['{"password":123456,"secret":-2.5e+4,"token":true,"private_key":false,"credential":null,"count":10}',
+      '{"password":"[REDACTED]","secret":"[REDACTED]","token":"[REDACTED]","private_key":"[REDACTED]","credential":"[REDACTED]","count":10}'],
+    ['{\\"password\\":123456}', '{\\"password\\":\\"[REDACTED]\\"}'],
+  ])("redacts JSON-text credentials from state rows and attributes (%s)", async (text, redacted) => {
     const state = { ...SUN, state: text, attributes: { friendly_name: text } };
     const ha = await serve({ "GET /api/states": { json: [state] }, "GET /api/states/sun.sun": { json: state } });
-    const redacted = '{"access_token":"[REDACTED]"}';
     const row = { entity_id: "sun.sun", state: redacted, friendly_name: redacted, last_changed: SUN["last_changed"] };
     const list = await runCli(["states", "list"], env(ha));
     const get = await runCli(["states", "get", "sun.sun"], env(ha));
@@ -112,9 +117,19 @@ describe("AC-007 and AC-008 states", () => {
   });
 
   it("reports a missing entity as NOT_FOUND", async () => {
-    const ha = await serve({ "GET /api/states/sensor.missing": { status: 404, json: loadFixture("rest-404-entity.json") } });
+    const ha = await serve({ "GET /api/states/sensor.missing": ENTITY_NOT_FOUND });
     const run = await runCli(["states", "get", "sensor.missing"], env(ha));
     expect([run.code, errorOutput.parse(decode(run.stdout)).error]).toEqual([5, { code: "NOT_FOUND", message: "Entity sensor.missing was not found" }]);
+  });
+
+  it.each([
+    { command: "get", args: ["get", "sun.sun"] },
+    { command: "set", args: ["set", "sun.sun", "on"] },
+  ])("reports a route 404 as a read failure for states $command", async ({ args }) => {
+    const ha = await serve({ "GET /api/states/sun.sun": ROUTE_NOT_FOUND });
+    const run = await runCli(["states", ...args], env(ha));
+    expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([6, "UPSTREAM_ERROR"]);
+    expect(ha.requests.map(({ method }) => method)).toEqual(["GET"]);
   });
 
   it.each([
@@ -275,6 +290,8 @@ describe("AC-010 actions call", () => {
     { name: "a data entity exclusion", payload: { target: { entity_id: FLAG }, data: { exclude: { entity_id: ["lock.group"] } } } },
     { name: "an area list", payload: { target: { entity_id: FLAG, exclude: { area_id: ["garden"] } } } },
     { name: "an area named none", payload: { target: { entity_id: FLAG, exclude: { area_id: "none" } } } },
+    { name: "an empty target exclusion overriding data", payload: { target: { entity_id: FLAG, exclude: {} }, data: { exclude: { entity_id: FLAG } } } },
+    { name: "an empty data exclusion list", payload: { target: { entity_id: FLAG }, data: { exclude: { entity_id: [] } } } },
   ])("skips baseline and readback for $name", async ({ payload }) => {
     const ha = await serve({}, { call_service: result(CALL_RESULT["result"]) });
     const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify(payload));
@@ -284,19 +301,24 @@ describe("AC-010 actions call", () => {
     expect(journal()).toEqual(["intent", "executed_unverified"]);
   });
 
-  it("verifies a call whose targeted entity disappears during readback", async () => {
+  it.each([
+    { name: "an entity 404", reply: ENTITY_NOT_FOUND, outcome: "executed_verified", after: "absent" },
+    { name: "a route 404", reply: ROUTE_NOT_FOUND, outcome: "executed_unverified", after: null },
+  ])("classifies $name during action readback", async ({ reply, outcome, after }) => {
     const routes: Record<string, Reply> = { [`GET /api/states/${FLAG}`]: { json: flagState("off") } };
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          routes[`GET /api/states/${FLAG}`] = { status: 404, json: loadFixture("rest-404-entity.json") };
+          routes[`GET /api/states/${FLAG}`] = reply;
           return [{ ...CALL_RESULT, id }];
         },
       },
     });
     const { run, output } = await previewThenExecute(toggle, ha, flagTarget);
     expect(run.code).toBe(0);
-    expect(output).toMatchObject({ outcome: "executed_verified", details: { states: [{ entity_id: FLAG, before: "off", after: "absent" }] } });
+    expect(output).toMatchObject({ outcome, details: { states: [{ entity_id: FLAG, before: "off", after }] } });
+    if (after === null) expect(record.parse(output["details"])["readback"]).toContain("UPSTREAM_ERROR");
+    expect(journal()).toEqual(["intent", outcome]);
   });
 
   it("returns response data for a non-entity target with --return-response and skips entity readback", async () => {
@@ -416,12 +438,21 @@ describe("AC-011 states set", () => {
 
   it.each([
     ["a different attribute value", { json: { ...written, attributes: { friendly_name: "Different name" } } }],
-    ["a missing entity", { status: 404 }],
+    ["a missing entity", ENTITY_NOT_FOUND],
   ])("reports READBACK_MISMATCH for %s after dispatch", async (_case, readback: Reply) => {
     const ha = await serveState(readback);
     const { run, output } = await previewThenExecute(args, ha, input);
     expect([run.code, errorOutput.parse(output).error.code]).toEqual([6, "READBACK_MISMATCH"]);
     expect(journal()).toEqual(["intent", "executed_mismatch"]);
+  });
+
+  it("reports a route 404 after a state write as unverified", async () => {
+    const ha = await serveState(ROUTE_NOT_FOUND);
+    const { run, output } = await previewThenExecute(args, ha, input);
+    expect(run.code).toBe(0);
+    expect(output["outcome"]).toBe("executed_unverified");
+    expect(record.parse(output["details"])["readback"]).toContain("UPSTREAM_ERROR");
+    expect(journal()).toEqual(["intent", "executed_unverified"]);
   });
 });
 
@@ -447,7 +478,7 @@ describe("AC-028 events fire", () => {
     expect(ha.requests).toEqual([]);
   });
 
-  it.each(["*", "homeassistant_close", "state_changed", "state_reported", "logging_changed"])("refuses reserved event %s before credentials or requests", async (eventType) => {
+  it.each(["*", "homeassistant_close", "state_changed", "state_reported", "logging_changed", "device_registry_updated"])("refuses reserved event %s before credentials or requests", async (eventType) => {
     const ha = await serve({});
     const args = ["events", "fire", eventType];
     for (const flags of [[], ["--execute"]]) {

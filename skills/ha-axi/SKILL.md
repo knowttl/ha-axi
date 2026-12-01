@@ -48,7 +48,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   An empty list prints `count: 0` and replaces the rows with `0 results: <context>`.
 - `ha-axi states list [--domain <domain>]`: list entities sorted by ID with `entity_id`, `state`, `friendly_name` and `last_changed`.
 - `ha-axi states get <entity_id>` shows the same fields as `states list` and includes redacted attributes.
-  An unknown entity returns `NOT_FOUND`.
+  Home Assistant's entity-not-found response returns `NOT_FOUND`, and other HTTP 404 responses return `UPSTREAM_ERROR`.
 - `ha-axi actions list [--domain <domain>]`: list actions as `<domain>.<action>` with name, description, field names and target schema.
   Fields grouped in a service section are listed by their callable names.
 - Every `states`, `actions` and `events` command accepts `--profile <name>` and `--config <path>`.
@@ -67,11 +67,11 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
   The CLI trims and lowercases entity IDs for reads.
-  Any nonempty value in the effective `exclude` skips both the preview snapshot and readback, because Home Assistant resolves areas, devices, floors, labels and groups before subtracting them.
+  An `exclude` key in the effective target skips both the preview snapshot and readback, even if its value is empty.
   In that case, an acknowledged call returns `executed_unverified` with a readback note.
   When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently under a shared 2-second deadline after the call.
   Readback reports each `before` state and the latest `after` state read within the deadline, with `after: absent` when the entity no longer exists and `after: null` when no read succeeded within that window.
-  An entity that disappears counts as a change.
+  Home Assistant's entity-not-found response counts as a disappearance and verifies a change.
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.
@@ -79,7 +79,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   `hassio` actions, `homeassistant.restart` and `homeassistant.stop` return `WRITE_DISABLED` in any letter case before credentials are resolved, including on preview.
 - `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
   Event names must be 1 to 64 characters, excluding `.` and `..`, and are encoded as one REST path segment.
-  Reserved Home Assistant event names, including the `*` wildcard, and names starting with `homeassistant_` return `WRITE_DISABLED` before credentials are resolved, including on preview.
+  Reserved names return `WRITE_DISABLED` before credentials are resolved, including on preview.
+  This covers the `*` wildcard, names starting with `homeassistant_`, and names ending in `_registry_updated`.
   An acknowledgement returns `executed_unverified` with `details.message` when the reply includes a message, or `details.messageMissing: true` otherwise.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
