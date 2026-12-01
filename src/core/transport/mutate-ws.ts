@@ -13,9 +13,14 @@ const MAX_HANDSHAKE_BODY_BYTES = 64 * 1024;
 const UPGRADE_HELP = "Allow WebSocket upgrades on /api/websocket in Home Assistant and any proxy";
 
 const frameSchema = z.object({ type: z.string(), id: z.unknown().optional() });
+const vendorErrorSchema = z.custom<Extract<WsResult, { success: false }>["error"]>((value) =>
+  typeof value === "object" && value !== null &&
+  "code" in value && typeof value.code === "string" &&
+  "message" in value && typeof value.message === "string",
+);
 const resultSchema = z.discriminatedUnion("success", [
   z.object({ success: z.literal(true), result: z.unknown().nonoptional() }),
-  z.object({ success: z.literal(false), error: z.looseObject({ code: z.string(), message: z.string() }) }),
+  z.object({ success: z.literal(false), error: vendorErrorSchema }),
 ]);
 
 async function handshakeBody(response: IncomingMessage): Promise<string> {
@@ -53,6 +58,13 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   const label = `WebSocket command ${request.type}`;
   return new Promise<WsResult>((resolve, reject) => {
+    let command: string;
+    try {
+      command = JSON.stringify({ ...request.payload, id: COMMAND_ID, type: request.type });
+    } catch {
+      reject(new AxiError("INVALID_ARGUMENT", "Payload cannot be serialized"));
+      return;
+    }
     let phase: "connecting" | "authenticating" | "sent" | "settled" = "connecting";
     const socket = new WebSocket(url, {
       headers: { "user-agent": session.userAgent },
@@ -76,7 +88,7 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
     const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = performance.now() + timeoutMs;
     const timer = setTimeout(() => {
-      settle(transportError(undefined, session.origin, true, unknownOutcome()));
+      settle(transportError(undefined, session.origin, true, phase === "sent", effect));
     }, timeoutMs);
     const handle = (message: unknown): void => {
       if (phase === "settled") return;
@@ -91,7 +103,7 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
         socket.send(JSON.stringify({ type: "auth", access_token: session.token }));
       } else if (type === "auth_ok" && phase === "authenticating") {
         phase = "sent";
-        socket.send(JSON.stringify({ ...request.payload, id: COMMAND_ID, type: request.type }));
+        socket.send(command);
       } else if (type === "auth_invalid") {
         settle(authFailed(label, "auth_invalid"));
       } else if (phase === "sent" && type === "result" && id !== COMMAND_ID) {
@@ -130,7 +142,7 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
       } else if (code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
         settle(new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_WS_MESSAGE_BYTES)}-byte message limit`, unknownOutcome() ? [UNKNOWN_OUTCOME] : []));
       } else {
-        settle(transportError(error, session.origin, false, unknownOutcome()));
+        settle(transportError(error, session.origin, false, phase === "sent", effect));
       }
     });
     socket.on("close", (code) => {

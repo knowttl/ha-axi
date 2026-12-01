@@ -88,6 +88,22 @@ describe("AC-025 raw ws reads", () => {
     });
   });
 
+  it("preserves and redacts vendor error metadata", async () => {
+    const ha = await serve({
+      get_states: { frames: (id) => [{
+        id, type: "result", success: false,
+        error: { code: "failed", message: "Request failed", ["__proto__"]: { detail: "vendor detail", token: CANARY } },
+      }] },
+    });
+    const run = await runCli(["ws", "get_states"], env(ha));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({
+      command: "get_states",
+      success: false,
+      error: { code: "failed", message: "Request failed", ["__proto__"]: { detail: "vendor detail", token: "[REDACTED]" } },
+    });
+  });
+
   it("maps auth_invalid to AUTH_FAILED and sends no command", async () => {
     const ha = await serve({ get_config: result(null) });
     const run = await runCli(["ws", "get_config"], env(ha, { HA_AXI_TOKEN: "rejected-ws-token" }));

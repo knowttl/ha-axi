@@ -27,15 +27,19 @@ export const authFailed = (label: string, reason: string): AxiError =>
     "Create a new long-lived access token and point the profile's SecretRef at it",
   ]);
 
-export function transportError(error: unknown, origin: string, timedOut: boolean, unknownOutcome: boolean): AxiError {
-  const help = unknownOutcome ? [UNKNOWN_OUTCOME] : ["Check the profile origin and that Home Assistant is running"];
-  if (timedOut) return new AxiError("UPSTREAM_TIMEOUT", `${origin} did not respond in time`, help);
+export function transportError(error: unknown, origin: string, timedOut: boolean, dispatched: boolean, effect: "read" | "write"): AxiError {
+  const unknownOutcome = dispatched && effect === "write";
+  const connectionHelp = ["Check the profile origin and that Home Assistant is running"];
+  if (timedOut) {
+    const help = unknownOutcome ? [UNKNOWN_OUTCOME] : dispatched ? [] : connectionHelp;
+    return new AxiError("UPSTREAM_TIMEOUT", `${origin} did not respond in time`, help);
+  }
   const code = errnoCode(error) ?? "network error";
-  if (unknownOutcome) return new AxiError("UPSTREAM_UNREACHABLE", `Lost the connection to ${origin} (${code})`, help);
+  if (unknownOutcome) return new AxiError("UPSTREAM_UNREACHABLE", `Lost the connection to ${origin} (${code})`, [UNKNOWN_OUTCOME]);
   return new AxiError("UPSTREAM_UNREACHABLE", `Cannot reach ${origin} (${code})`,
     CERTIFICATE_ERROR.test(code)
       ? ["Trust a private CA with NODE_EXTRA_CA_CERTS; certificate verification is never disabled"]
-      : help,
+      : connectionHelp,
   );
 }
 
@@ -63,7 +67,8 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
       const outgoing = send(url, { method: request.method, agent, signal, rejectUnauthorized: true }, resolve);
       outgoing.once("error", reject);
       outgoing.once("socket", (socket) => {
-        socket.once(https ? "secureConnect" : "connect", () => {
+        if (outgoing.reusedSocket) dispatched = true;
+        else socket.once(https ? "secureConnect" : "connect", () => {
           dispatched = true;
         });
       });
@@ -100,6 +105,6 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     };
   } catch (error) {
     if (error instanceof AxiError) throw error;
-    throw transportError(error, session.origin, signal.aborted, effect === "write" && dispatched);
+    throw transportError(error, session.origin, signal.aborted, dispatched, effect);
   }
 }

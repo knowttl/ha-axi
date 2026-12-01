@@ -8,7 +8,7 @@ export type RestTarget =
   | { readonly kind: "read-post"; readonly path: ReadPost }
   | { readonly kind: "write"; readonly path: string };
 
-export type WsTarget = { readonly kind: "read"; readonly type: WsRead } | { readonly kind: "write"; readonly type: string };
+export type WsTarget = { readonly kind: "read"; readonly type: WsRead } | { readonly kind: "write" };
 
 const WS_DEFERRED_PREFIXES = ["hassio/", "supervisor/", "auth/", "config/auth/", "config/auth_provider/", "backup/", "hacs/", "config_entries/flow/"];
 const RESERVED_FIELDS = ["id", "type"];
@@ -80,5 +80,5 @@ export function classifyWs(type: string, payload: WsPayload): WsTarget {
   if (hassioService || WS_DEFERRED_PREFIXES.some((prefix) => family.startsWith(prefix))) {
     throw new AxiError("INVALID_ARGUMENT", `Command ${type} is in a family deferred to v2 (Supervisor, backups, HACS, integration config flows, or user and auth management) and is refused for reads and writes`);
   }
-  return isWsRead(type) ? { kind: "read", type } : { kind: "write", type };
+  return isWsRead(type) ? { kind: "read", type } : { kind: "write" };
 }

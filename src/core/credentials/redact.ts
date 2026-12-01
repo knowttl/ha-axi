@@ -24,9 +24,10 @@ function redactQueryValues(text: string): string {
     valuePart.lastIndex = start;
     while (valuePart.test(text)) valueEnd = valuePart.lastIndex;
     if (valueEnd === start) continue;
+    parameter.lastIndex = valueEnd;
+    if (REDACTED.startsWith(text.slice(start, valueEnd))) continue;
     result += text.slice(end, start) + REDACTED;
     end = valueEnd;
-    parameter.lastIndex = end;
   }
   return result + text.slice(end);
 }
