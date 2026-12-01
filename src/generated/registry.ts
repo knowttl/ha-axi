@@ -23,11 +23,13 @@ export const registry: Registry = {
         {
           "name": "profile set",
           "effect": "read",
+          "hosted": "blocked",
           "summary": "Create or replace a local profile in config.json; sends no Home Assistant request"
         },
         {
           "name": "profile remove",
           "effect": "read",
+          "hosted": "blocked",
           "summary": "Remove a local profile from config.json; sends no Home Assistant request"
         },
         {

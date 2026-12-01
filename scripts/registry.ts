@@ -2,11 +2,13 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { credentialSchemaJson } from "../src/core/registry/credential.ts";
 import { featureSchema, type FeatureDefinition } from "../src/core/registry/types.ts";
 import { report, rootArg } from "./checks/source.ts";
 
 const REGISTRY_FILE = "src/generated/registry.ts";
 const INVENTORY_FILE = "artium-inventory.json";
+const CREDENTIAL_SCHEMA_FILE = "axi-credential.schema.json";
 const moduleSchema = z.object({ feature: z.unknown() });
 
 async function loadFeatures(root: string): Promise<{ features: FeatureDefinition[]; diagnostics: string[] }> {
@@ -45,13 +47,15 @@ function render(features: readonly FeatureDefinition[]): Map<string, string> {
   const commands = features.flatMap((feature) => feature.commands);
   const inventory = {
     tool: "ha-axi",
-    commands,
+    commands: commands.map((command) => Object.fromEntries(Object.entries(command).filter(([key]) => key !== "hosted"))),
     confirmedWrites: [...new Set(commands.flatMap((c) => (c.effect === "write" ? [c.grantId] : [])))].sort(),
+    blockedCommands: commands.flatMap((c) => (c.hosted === "blocked" ? [c.name] : [])),
   };
   const registry = JSON.stringify({ features }, null, 2);
   return new Map([
     [REGISTRY_FILE, `import type { Registry } from "../core/registry/types.ts";\n\nexport const registry: Registry = ${registry};\n`],
     [INVENTORY_FILE, `${JSON.stringify(inventory, null, 2)}\n`],
+    [CREDENTIAL_SCHEMA_FILE, `${JSON.stringify(credentialSchemaJson(), null, 2)}\n`],
   ]);
 }
 

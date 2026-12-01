@@ -44,6 +44,8 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
 - Use a bare `https://` origin without a trailing slash, path, credentials, query or fragment.
   `allowInsecureHttp: true` (or `HA_AXI_ALLOW_INSECURE_HTTP=true` for the environment profile) permits `http://` only for loopback, RFC 1918, link-local, IPv6 ULA, `.local` or single-label LAN hosts.
   `profile set` and `auth status` warn when the option is enabled for the profile.
+- Through artium-axi, the host writes one `artium` profile per call that matches the packaged `axi-credential.schema.json`: HTTPS only, no `allowInsecureHttp`, and a token SecretRef the host supplies.
+  The packaged `artium-inventory.json` lists `profile set` and `profile remove` under `blockedCommands`, so they are unavailable there.
 
 ## Safety model
 

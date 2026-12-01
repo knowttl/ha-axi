@@ -8,7 +8,7 @@ This is the testing policy for `ha-axi`.
 `pnpm run check` is the one paved command.
 A change is complete only when `pnpm install --frozen-lockfile --config.confirm-modules-purge=false && pnpm run check` passes on the final inputs; filtered or partial runs never count as a pass.
 The gate runs all nine checks on the live tree even if one fails.
-It calls rule-proofs only when all nine pass.
+It calls rule-proofs only when all nine pass, then the [opt-in Artium check](#opt-in-artium-check) only when rule-proofs pass.
 The gate prints `check passed` or `check failed` after the applicable steps finish.
 
 | Step | Command | Case |
@@ -17,14 +17,22 @@ The gate prints `check passed` or `check failed` after the applicable steps fini
 | File length | `pnpm run check:file-length` | `TYPE-007` (`FILE_TOO_LONG`, more than 1,000 code lines) |
 | Feature layout | `pnpm run check:layout` | `TYPE-008` (`LAYOUT_VIOLATION`) |
 | Dependency boundaries | `pnpm run check:boundaries` | `TYPE-009` (`BOUNDARY_VIOLATION`) |
-| Generated registry and inventory | `pnpm run registry:check` | `TYPE-005` (`REGISTRY_DRIFT`, `MISSING_GRANT_ID`) |
+| Generated registry, inventory and credential schema | `pnpm run registry:check` | `TYPE-005` (`REGISTRY_DRIFT`, `MISSING_GRANT_ID`) |
 | Strict TypeScript | `pnpm run typecheck` | `TYPE-001`, `TYPE-002` |
 | ESLint | `pnpm run lint` | `TYPE-003` (static), `TYPE-004` |
 | Package build | `pnpm run build` | packaged `dist/cli.js` compiles |
 | Offline tests | `pnpm run test` | Vitest suite |
 | Rule-proofs | `pnpm run rule-proofs` | every `TYPE` rule (see [cache behavior](#rule-proofs)) |
+| Opt-in Artium check | `pnpm run check:artium` | Artium's own `pnpm check` (see [prerequisites](#opt-in-artium-check)) |
 
-After a feature's `feature.ts` changes, run `pnpm run registry:generate` and commit the regenerated `src/generated/registry.ts` and `artium-inventory.json`; never edit those two files by hand.
+After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run registry:generate` and commit the regenerated `src/generated/registry.ts`, `artium-inventory.json` and `axi-credential.schema.json`; never edit those three files by hand.
+
+## Opt-in Artium check
+
+`pnpm run check:artium` runs `pnpm check` in a local artium-axi checkout when all of its prerequisites are present: `ARTIUM_AXI_REPO` is set, it names a directory with a `package.json`, and that checkout contains `tools/inventories/ha-axi.json`.
+When a prerequisite is missing it prints `skip artium: <missing prerequisite>` and passes, so the gate never fails on a machine without artium-axi.
+When the prerequisites are present and Artium's check fails, it reports `ARTIUM_CHECK_FAILED` and fails the gate.
+The [`S1f` hand-off](design/implementation-plan.md#amendments-2026-11-30) records why the check is opt-in and what still depends on it.
 
 ## Rule-proofs
 

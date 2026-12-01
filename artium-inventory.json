@@ -67,5 +67,9 @@
       "summary": "Send a WebSocket command; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused"
     }
   ],
-  "confirmedWrites": []
+  "confirmedWrites": [],
+  "blockedCommands": [
+    "profile set",
+    "profile remove"
+  ]
 }

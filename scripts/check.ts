@@ -9,5 +9,10 @@ if (!failed) {
   process.stdout.write(proofs.output);
   failed = proofs.code !== 0;
 }
+if (!failed) {
+  const artium = await pnpm(["run", "--silent", "check:artium"], process.cwd());
+  process.stdout.write(artium.output);
+  failed = artium.code !== 0;
+}
 process.stdout.write(failed ? "check failed\n" : "check passed\n");
 process.exitCode = failed ? 1 : 0;
