@@ -1,13 +1,10 @@
-import { isUtf8 } from "node:buffer";
-import { readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
-import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
-import { AxiError, errnoCode } from "../../core/credentials/errors.ts";
+import { AxiError } from "../../core/credentials/errors.ts";
 import { type Redactor, redactPayload } from "../../core/credentials/redact.ts";
-import { type Handler, parse, SELECT, secretName, selector } from "../../core/output/command.ts";
+import { type Handler, parse, PAYLOAD, payload as readPayload, readInput, SELECT, secretName, selector } from "../../core/output/command.ts";
 import { connect, MAX_REST_RESPONSE_BYTES, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
-import { readWs, type WsPayload } from "../../core/transport/ws.ts";
+import { readWs } from "../../core/transport/ws.ts";
 import { passthroughRest, passthroughWs } from "../../core/writes/passthrough.ts";
 import { classifyRest, classifyWs } from "./classify.ts";
 
@@ -17,8 +14,7 @@ const FORBIDDEN_HEADERS = new Set([
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const MAX_TIMEOUT_MS = 600_000;
-const payloadSchema = z.custom<WsPayload>((value) => typeof value === "object" && value !== null && !Array.isArray(value));
-const WS_OPTIONS = { ...SELECT, "payload-file": { type: "string" }, stdin: { type: "boolean" }, timeout: { type: "string" } } as const;
+const WS_OPTIONS = { ...SELECT, ...PAYLOAD, timeout: { type: "string" } } as const;
 const OPTIONS = {
   ...SELECT,
   query: { type: "string", multiple: true },
@@ -57,28 +53,6 @@ function integer(value: string | undefined, flag: string, max: number): number |
   const parsed = /^\d+$/.test(value) ? Number(value) : 0;
   if (parsed < 1 || parsed > max) throw new AxiError("INVALID_ARGUMENT", `${flag} must be an integer from 1 to ${String(max)}`);
   return parsed;
-}
-
-function readInput(path: string, flag: string): Buffer {
-  try {
-    return readFileSync(path);
-  } catch (error) {
-    throw new AxiError("INVALID_ARGUMENT", `${flag} ${path} cannot be read (${errnoCode(error) ?? "unknown error"})`);
-  }
-}
-
-function wsPayload(source: Buffer | undefined, flag: string): WsPayload {
-  if (source === undefined) return {};
-  if (!isUtf8(source)) throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid UTF-8`);
-  let json: unknown;
-  try {
-    json = JSON.parse(source.toString("utf8"));
-  } catch {
-    throw new AxiError("INVALID_ARGUMENT", `${flag} is not valid JSON`);
-  }
-  const parsed = payloadSchema.safeParse(json);
-  if (!parsed.success) throw new AxiError("INVALID_ARGUMENT", `${flag} must contain a JSON object`);
-  return parsed.data;
 }
 
 function vendorBody(response: RestResponse, redactor: Redactor): { body: unknown; text: string } {
@@ -137,10 +111,7 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
 const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, WS_OPTIONS, 1);
   const [type = ""] = positionals;
-  const file = values["payload-file"];
-  if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --payload-file and --stdin");
-  const source = file !== undefined ? readInput(file, "--payload-file") : values.stdin === true ? await stdin() : undefined;
-  const payload = wsPayload(source, file !== undefined ? "--payload-file" : "--stdin");
+  const payload = (await readPayload(values, stdin, "raw")) ?? {};
   const target = classifyWs(type, payload);
   const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
   const selection = selectProfile(selector(values), host, files);

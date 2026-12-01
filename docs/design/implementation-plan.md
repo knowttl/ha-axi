@@ -49,7 +49,8 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The normalized request in the digest is `{transport: "rest", method, path, query, headers, body}` (body in base64, or `null`) or `{transport: "ws", type, payload}`.
   `PrivateFiles` gains a private append with `fsync`, using an initial newline on nonempty files so a torn record stays separate from later appends.
   The journal reader skips malformed records.
-  No dedicated write command exists before `S3`, so the gate matrix and crash recovery are proved through `test/support/write-probe.ts`, a test-only process that drives `runWrite` the way a `states.set` command would; `S3` proves `AC-026` again through `actions call`.
+  `S1e` proved the gate matrix and crash recovery through a test-only process that drove `runWrite`.
+  See the `S3` as-built note for its replacement.
   `writes status <entryId>` and `writes pending` ship in `src/features/core/writes-status.ts`, since the design lists both and no later unit owns them.
   The shared redactor adds [nested signed URL handling](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) because the journal stores caller-supplied targets.
   Actual size: about 570 net hand-written source lines and 330 added test lines, above the ~400 estimate and within the ~800 ceiling.
@@ -66,13 +67,32 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Artium's check must run successfully to prove `CRED-008` before `S2` relies on hosted dispatch.
 - **`S2` as built:** `src/features/diagnostics/` ships the [diagnostics commands](../../skills/ha-axi/SKILL.md#commands), all with effect `read`.
   Typed WebSocket reads go through `readWsJson` in `src/core/transport/ws.ts`, which validates the result with Zod like `readJson` and shares its `INVALID_RESPONSE` message.
-  A vendor `unauthorized` error maps to `FORBIDDEN` with the administrator-token hint, and other vendor errors map to `UPSTREAM_ERROR`.
+  See the [shared WebSocket error mapping](design.md#5-error-codes-exit-codes-and-artium-hosted-contract).
   `history get` and `logbook list` send the start time in the path and the current time as `end_time`, preserving milliseconds, because Home Assistant otherwise ends the window one day after the start.
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
   The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
   See the [opt-in Artium check](../testing.md#opt-in-artium-check) for the conditions under which it runs or skips.
   Actual size is 218 net hand-written source lines against the ~350 estimate, plus 326 net TypeScript test and support lines.
+- **`S3` as built:** `events fire` lives in `src/features/actions/` because the foundation names no events feature.
+  The bare `ha-axi` home summary lives in `src/features/core/home.ts`.
+  It reads `GET /api/config`, `GET /api/states`, `repairs/list_issues` and `system_log/list` in parallel.
+  Sharing the home summary's log and repair schemas with the diagnostics feature is left for a follow-up.
+  See the [command reference](../../skills/ha-axi/SKILL.md#commands) for S3 payloads, previews and readback rules.
+  The before-state in the digest uses `{entity_id, state, attributes}` per entity (`null` when `states set` creates an entity), so timestamp-only updates between preview and execute leave the digest valid.
+  `actions call` waits 250 milliseconds between polls for each entity, bounded by the readback deadline.
+  Masking non-string values and containers under credential-named keys inside JSON text is a pre-existing redactor gap left for a follow-up.
+  `actions call` reads `data.entity_id` as a readback target even for a direct script call, where Home Assistant passes it to the script as a variable; excluding direct script variables from target inference is left for a follow-up.
+  Open JSON objects validated as records drop a literal `__proto__` key; preserving or explicitly rejecting that key is left for a follow-up.
+  Dedicated write payloads and observed state attributes normalize negative zero to zero before state attribute comparison.
+  State readback and confirmation digests use numbers after JavaScript parses the JSON response, so distinct integers outside the safe integer range can compare equal after rounding.
+  Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
+  The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
+  The `writes.log` redaction tests drive `actions call` for a WebSocket rejection and `events fire` for a caller-supplied target.
+  The `TYPE-003` runtime proof uses `states get` with malformed or unexpected state responses and expects `INVALID_RESPONSE`.
+  The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
+  Dedicated WebSocket writes now use the [same error mapping as typed reads](design.md#5-error-codes-exit-codes-and-artium-hosted-contract).
+  Actual size is 560 net hand-written source lines against the ~450 estimate, plus 703 net TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -160,8 +180,9 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`, `S2`
 - **Operations:** `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-026` | **Cases:** `TYPE-003` (malformed state), `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-026`, `AC-027`, `AC-028`
 - **Fixtures:** `fixtures/state-sun.json`, `fixtures/rest-404-entity.json`, `fixtures/synthetic-malformed-state.json`, `fixtures/services-ws.json`, `fixtures/call-service-result.json`, `fixtures/synthetic-state-set.json`, `fixtures/synthetic-event-fire.json`
-- **Touched boundaries:** `src/features/states/`, `src/features/actions/`, `src/features/core/home.ts`, generated registry + `artium-axi` inventory sync.
-- **Observable pass condition:** `pnpm run check` proves bare `ha-axi` home summary, `INVALID_RESPONSE` on malformed state, `actions call` (entity readback, async unchanged state -> `executed_unverified`, non-entity target, `--return-response`, dangerous-service hard-deny), `states set` readback, and `events fire` (`executed_unverified`, no entity readback).
+- **Touched boundaries:** `src/features/states/`, `src/features/actions/`, `src/features/core/home.ts`, shared command and write coordination code, and the generated CLI registry and packaged inventory.
+  See the `S3` as-built note for the hosted inventory deferral.
+- **Observable pass condition:** `pnpm run check` verifies the home summary with zero arguments and with an explicit profile, `INVALID_RESPONSE` on malformed state, `actions call` (entity readback, async unchanged state -> `executed_unverified`, non-entity target, `--return-response`, dangerous-service hard-deny), `states set` readback, and `events fire` (`executed_unverified`, no entity readback).
 
 ### S4a - Automations and execution traces (~450 LOC)
 

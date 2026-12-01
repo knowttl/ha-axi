@@ -50,8 +50,14 @@ export async function readWsJson<T>(session: Session, request: WsReadRequest, sc
   const label = `WebSocket command ${request.type}`;
   const reply = await readWs(session, request);
   if (reply.success) return validate(reply.result, schema, label);
-  const message = `${label} failed (${redactor.text(reply.error.code)}): ${redactor.text(reply.error.message)}`;
-  throw reply.error.code === "unauthorized"
+  throw wsFailure(label, reply.error, redactor);
+}
+
+export function wsFailure(label: string, error: { readonly code: string; readonly message: string }, redactor: Redactor): AxiError {
+  const message = `${label} failed (${redactor.text(error.code)}): ${redactor.text(error.message)}`;
+  if (error.code === "not_found") return new AxiError("NOT_FOUND", message);
+  const denied = error.code === "unauthorized" || (error.code === "home_assistant_error" && error.message === "Unauthorized");
+  return denied
     ? new AxiError("FORBIDDEN", message, ["Use a token from a Home Assistant administrator account"])
     : new AxiError("UPSTREAM_ERROR", message);
 }

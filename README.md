@@ -2,7 +2,7 @@
 
 Home Assistant OS core admin AXI CLI for agents (strict TypeScript, standalone and via artium-axi).
 
-`ha-axi` gives an AI agent UI-free command-line access to Home Assistant OS core commands, diagnostics and raw REST and WebSocket fallbacks.
+`ha-axi` gives an AI agent UI-free command-line access to Home Assistant OS core commands, diagnostics, states, actions, events and raw REST and WebSocket fallbacks.
 It follows the AXI Credential Standard v2 (with one approved standalone deviation for local LAN HTTP) and sends no telemetry.
 
 ## Status
@@ -14,6 +14,7 @@ Unit `S1d` adds the WebSocket transport and the raw `ws` fallback.
 Unit `S1e` adds the [dedicated write coordinator](docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) and local write journal inspection.
 Unit `S1f` (`ha-axi` side) names the npm package `@knowttl/ha-axi` and ships the [hosted integration artifacts](docs/design/design.md#artium-hosted-contract-s1f).
 Unit `S2` adds [diagnostics commands](skills/ha-axi/SKILL.md#commands) for logs, repairs, integrations, templates, history and logbook.
+Unit `S3` adds the bare `ha-axi` home summary, `states list`, `states get` and `actions list`, and the dedicated `states set`, `actions call` and `events fire` writes.
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
@@ -57,8 +58,25 @@ node dist/cli.js api GET /api/calendars --profile home
 node dist/cli.js ws get_config --profile home
 node dist/cli.js logs list --level warning --profile home
 node dist/cli.js history get sun.sun --since 1h --profile home
+node dist/cli.js --profile home
+node dist/cli.js states list --domain light --profile home
+node dist/cli.js actions list --domain light --profile home
 ```
 
+To try a dedicated write, first preview the action.
+
+```sh
+echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --profile home
+```
+
+To apply it using the example profile above, save that profile again with the `actions.call` grant and replace `'<digest>'` with the preview's `confirm` value.
+
+```sh
+node dist/cli.js profile set home --origin https://ha.example.com:8123 --token-env HA_AXI_TOKEN --allow-writes --allow-op actions.call
+echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --execute --confirm '<digest>' --profile home
+```
+
+See the [command reference](skills/ha-axi/SKILL.md#commands) for state, action and event payloads and readback outcomes.
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
 The [raw fallback contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` and `ws` calls can write and how to enable read-only mode.
 

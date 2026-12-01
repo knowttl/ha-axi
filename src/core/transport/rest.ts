@@ -52,7 +52,29 @@ export function statusError(
 
 export async function readJson<T>(session: Session, request: ReadRequest, schema: z.ZodType<T>): Promise<T> {
   const response = await readRest(session, { ...request, maxBytes: request.maxBytes ?? MAX_JSON_RESPONSE_BYTES });
-  const label = `${request.method} ${request.path}`;
+  return parseJsonResponse(response, schema, `${request.method} ${request.path}`);
+}
+
+function isEntityNotFound(response: RestResponse): boolean {
+  if (response.truncated) return false;
+  let body: unknown;
+  try {
+    body = JSON.parse(response.text);
+  } catch {
+    return false;
+  }
+  return typeof body === "object" && body !== null && "message" in body && body.message === "Entity not found.";
+}
+
+export async function readEntityState<T>(session: Session, entity: string, schema: z.ZodType<T>, timeoutMs?: number): Promise<T> {
+  const path = `/api/states/${entity}`;
+  const response = await readRest(session, { method: "GET", path, maxBytes: MAX_JSON_RESPONSE_BYTES, ...(timeoutMs === undefined ? {} : { timeoutMs }) });
+  const label = `GET ${path}`;
+  if (response.status === 404 && !isEntityNotFound(response)) throw new AxiError("UPSTREAM_ERROR", `${label} returned HTTP 404`);
+  return parseJsonResponse(response, schema, label);
+}
+
+function parseJsonResponse<T>(response: RestResponse, schema: z.ZodType<T>, label: string): T {
   if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, label);
   if (response.truncated) throw new AxiError("INVALID_RESPONSE", `${label} exceeded the response size bound`);
   let json: unknown;
