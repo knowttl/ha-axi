@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
-import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, stateFor } from "../../core/output/command.ts";
+import { type Context, type Handler, isEntityId, type JsonObject, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor } from "../../core/output/command.ts";
 import { connect, readJson, type Session } from "../../core/transport/rest.ts";
 import { readWsJson, type WsResult } from "../../core/transport/ws.ts";
 import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../../core/writes/coordinator.ts";
@@ -31,7 +31,6 @@ const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
 const DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
-const FINAL_READ_BUDGET_MS = 50;
 
 const fieldSectionSchema = z.object({ fields: z.record(z.string(), z.unknown()) });
 const servicesSchema = z.record(z.string(), z.record(z.string(), z.object({
@@ -44,6 +43,7 @@ const callPayloadSchema = z.strictObject({
   target: z.record(z.string(), z.unknown()).optional(),
   data: z.record(z.string(), z.unknown()).optional(),
 });
+const excludeSchema = z.object({ entity_id: z.unknown() });
 const responseSchema = z.object({ response: z.unknown() });
 const eventReplySchema = z.object({ message: z.string() });
 
@@ -72,18 +72,23 @@ async function readState(session: Session, entity: string, timeoutMs?: number): 
 
 async function observe(session: Session, before: readonly EntityState[]) {
   const deadline = performance.now() + READBACK_WAIT_MS;
-  let after: PromiseSettledResult<EntityState>[];
-  do {
-    const remaining = Math.max(1, Math.floor(deadline - performance.now()));
-    after = await Promise.allSettled(before.map(({ entity_id }) => readState(session, entity_id, remaining)));
-    if (after.some((read, index) => read.status === "fulfilled" && !isDeepStrictEqual(read.value, before[index]))) {
-      return { changed: true, after };
+  let changed = false;
+  const watch = async (base: EntityState): Promise<PromiseSettledResult<EntityState>> => {
+    let latest: PromiseSettledResult<EntityState> | undefined;
+    for (;;) {
+      try {
+        latest = { status: "fulfilled", value: await readState(session, base.entity_id, Math.max(1, Math.ceil(deadline - performance.now()))) };
+        if (!isDeepStrictEqual(latest.value, base)) changed = true;
+      } catch (reason) {
+        if (latest?.status !== "fulfilled") latest = { status: "rejected", reason };
+      }
+      const wait = Math.min(READBACK_POLL_MS, deadline - performance.now());
+      if (changed || wait <= 0) return latest;
+      await delay(Math.ceil(wait));
     }
-    const wait = Math.min(READBACK_POLL_MS, deadline - performance.now() - FINAL_READ_BUDGET_MS);
-    if (wait <= 0) break;
-    await delay(Math.ceil(wait));
-  } while (performance.now() < deadline);
-  return { changed: false, after };
+  };
+  const after = await Promise.all(before.map(watch));
+  return { changed, after };
 }
 
 const actionsList: Handler = async (args, context) => {
@@ -108,7 +113,7 @@ const actionsList: Handler = async (args, context) => {
   const scope = domain === undefined ? "" : ` in domain ${domain}`;
   return {
     ...listing("actions", rows, `no actions${scope}`),
-    ...(rows.length > 0 ? { help: ["Run `ha-axi actions call <domain.action> --payload-file <path>` to preview a call"] } : {}),
+    ...(rows.length > 0 ? { help: [`Run \`ha-axi actions call <domain.action> --payload-file <path>${selectorFlags(values)}\` to preview a call`] } : {}),
   };
 };
 
@@ -134,7 +139,10 @@ const actionsCall: Handler = async (args, context) => {
   const { target, data } = parsed.data;
   const returnResponse = values["return-response"] === true;
   const write = open(values, context);
-  const entities = entityIds(target !== undefined && Object.hasOwn(target, "entity_id") ? target["entity_id"] : data?.["entity_id"]);
+  const exclude = excludeSchema.safeParse(target?.["exclude"]);
+  const excluded = new Set(exclude.success ? entityIds(exclude.data.entity_id) : []);
+  const entities = entityIds(target !== undefined && Object.hasOwn(target, "entity_id") ? target["entity_id"] : data?.["entity_id"])
+    .filter((entity) => !excluded.has(entity));
   let baseline: EntityState[] = [];
   const before = async () => {
     baseline = await Promise.all(entities.map((entity) => readState(write.session, entity)));

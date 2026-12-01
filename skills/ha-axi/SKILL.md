@@ -51,6 +51,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Fields grouped in a service section are listed by their callable names.
 - Every `states`, `actions` and `events` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
+  Next-step hints repeat any `--profile` or `--config` you passed.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
   Their JSON input comes from either `--payload-file <path>` or `--stdin` and must be one JSON object.
   A number outside the finite range returns `INVALID_ARGUMENT` before preview.
@@ -61,9 +62,9 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The readback reports `executed_verified` when the state and every sent attribute match, or `READBACK_MISMATCH` when they differ or the entity is missing.
   Other readback failures report `executed_unverified`.
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
-  It uses `target.entity_id` when present and otherwise uses `data.entity_id`, with IDs trimmed and lowercased for reads.
-  The preview shows those entities' current states under `changes`, and the command polls them for up to 2 seconds after the call.
-  Readback reports each `before` and `after` state, with `after: null` for an unread entity.
+  It uses `target.entity_id` when present and otherwise uses `data.entity_id`, with IDs trimmed and lowercased for reads, and leaves out any ID listed in `target.exclude.entity_id`.
+  The preview shows those entities' current states under `changes`, and the command polls each of them independently for up to 2 seconds after the call.
+  Readback reports each `before` state and the latest `after` state read, with `after: null` for an entity that could not be read.
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.

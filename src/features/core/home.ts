@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
-import { type Handler, parse, SELECT, selector, stateSchema } from "../../core/output/command.ts";
+import { type Handler, parse, SELECT, selector, selectorFlags, stateSchema } from "../../core/output/command.ts";
 import { connect, readJson } from "../../core/transport/rest.ts";
 import { readWsJson } from "../../core/transport/ws.ts";
 
@@ -19,6 +19,7 @@ const systemLogSchema = z.array(z.object({
 
 export const home: Handler = async (args, { host, files, redactor, userAgent }) => {
   const { values } = parse(args, SELECT, 0);
+  const flags = selectorFlags(values);
   const session = connect(selectProfile(selector(values), host, files), host, files, redactor, userAgent);
   const [config, states, repairs, log] = await Promise.all([
     readJson(session, { method: "GET", path: "/api/config" }, configSchema),
@@ -49,9 +50,9 @@ export const home: Handler = async (args, { host, files, redactor, userAgent }) 
     warnings: warnings.length,
     recentWarnings: recent.length > 0 ? recent : "0 results: no warnings or errors in the system log",
     help: [
-      "Run `ha-axi states list --domain <domain>` to list a domain's entities",
-      ...(activeRepairs > 0 ? ["Run `ha-axi repairs list` to see the active repair issues"] : []),
-      ...(warnings.length > 0 ? ["Run `ha-axi logs list --level warning` for every warning and error"] : []),
+      `Run \`ha-axi states list --domain <domain>${flags}\` to list a domain's entities`,
+      ...(activeRepairs > 0 ? [`Run \`ha-axi repairs list${flags}\` to see the active repair issues`] : []),
+      ...(warnings.length > 0 ? [`Run \`ha-axi logs list --level warning${flags}\` for every warning and error`] : []),
       "Run `ha-axi --help` to list every command",
     ],
   };
