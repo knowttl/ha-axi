@@ -1,14 +1,22 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import { join } from "node:path";
 import { pnpm } from "./run.ts";
 
 const INVENTORY = "tools/inventories/ha-axi.json";
 const repo = process.env["ARTIUM_AXI_REPO"] ?? "";
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function missingPrerequisite(): string | undefined {
   if (repo === "") return "ARTIUM_AXI_REPO is not set";
-  if (!existsSync(join(repo, "package.json"))) return "ARTIUM_AXI_REPO does not point to an artium-axi checkout (no package.json)";
-  if (!existsSync(join(repo, INVENTORY))) return `ARTIUM_AXI_REPO has no ${INVENTORY} (check out the artium-axi ha-axi onboarding branch)`;
+  if (!isFile(join(repo, "package.json"))) return "ARTIUM_AXI_REPO does not point to an artium-axi checkout (no package.json)";
+  if (!isFile(join(repo, INVENTORY))) return `ARTIUM_AXI_REPO has no ${INVENTORY} (check out the artium-axi ha-axi onboarding branch)`;
   return undefined;
 }
 

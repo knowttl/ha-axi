@@ -36,12 +36,19 @@ function writePrivateConfig(config: unknown): void {
 }
 
 describe("shipped axi-credential.schema.json", () => {
-  it("accepts the profile Artium writes, and ha-axi resolves that same profile", async () => {
-    expect(credentialSchema.safeParse(HOSTED_PROFILE).success).toBe(true);
-    writePrivateConfig({ version: 1, defaultProfile: "artium", profiles: { artium: HOSTED_PROFILE } });
+  it.each([
+    HOSTED_PROFILE.origin,
+    "https://ha.example.com:1",
+    "https://192.0.2.10:65535",
+    "https://[2001:db8::1]",
+    "https://[2001:db8:0:0:0:0:0:1]",
+  ])("accepts the hosted origin %s in both the schema and CLI", async (origin) => {
+    const profile = { ...HOSTED_PROFILE, origin };
+    expect(credentialSchema.safeParse(profile).success).toBe(true);
+    writePrivateConfig({ version: 1, defaultProfile: "artium", profiles: { artium: profile } });
     const result = await runCli(["auth", "status"], isolatedEnv(dir, { ARTIUM_SECRET_0: "canary-artium-token" }));
     expect(result.code).toBe(0);
-    expect(decode(result.stdout)).toMatchObject({ profile: "artium", origin: HOSTED_PROFILE.origin });
+    expect(decode(result.stdout)).toMatchObject({ profile: "artium", origin });
   });
 
   it("marks the token as the secret field Artium replaces", () => {
@@ -55,6 +62,13 @@ describe("shipped axi-credential.schema.json", () => {
     ["a stored token", { token: { stored: true } }],
     ["an unknown grant", { writes: { allowWrites: true, operations: ["hassio.write"] } }],
     ["an origin with a path", { origin: "https://ha.example.com/api" }],
+    ["port zero", { origin: "https://ha.example.com:0" }],
+    ["a port above 65535", { origin: "https://ha.example.com:65536" }],
+    ["port 70000", { origin: "https://ha.example.com:70000" }],
+    ["an invalid IPv4 address", { origin: "https://999.0.0.1" }],
+    ["an invalid internationalized hostname", { origin: "https://xn--.example.com" }],
+    ["an invalid IPv6 address", { origin: "https://[:::]" }],
+    ["an IPv6 address with no room for compression", { origin: "https://[1:2:3:4:5:6:7:8::]" }],
   ])("rejects %s in a hosted profile", (_case, change) => {
     expect(credentialSchema.safeParse({ ...HOSTED_PROFILE, ...change }).success).toBe(false);
   });
@@ -95,8 +109,21 @@ describe("opt-in Artium check", () => {
     ["ARTIUM_AXI_REPO is unset", undefined, "skip artium: ARTIUM_AXI_REPO is not set;"],
     ["ARTIUM_AXI_REPO is not an artium-axi checkout", "", "skip artium: ARTIUM_AXI_REPO does not point to an artium-axi checkout"],
     ["the checkout lacks the ha-axi inventory", "package-only", "skip artium: ARTIUM_AXI_REPO has no tools/inventories/ha-axi.json"],
+    ["the package manifest is a directory", "package-directory", "skip artium: ARTIUM_AXI_REPO does not point to an artium-axi checkout"],
+    ["the ha-axi inventory is a directory", "inventory-directory", "skip artium: ARTIUM_AXI_REPO has no tools/inventories/ha-axi.json"],
   ])("prints a named skip and passes when %s", async (_case, setup, message) => {
     if (setup === "package-only") writeFileSync(join(dir, "package.json"), "{}");
+    if (setup === "package-directory") {
+      fakeArtium(3);
+      rmSync(join(dir, "package.json"));
+      mkdirSync(join(dir, "package.json"));
+    }
+    if (setup === "inventory-directory") {
+      fakeArtium(3);
+      const inventory = join(dir, "tools/inventories/ha-axi.json");
+      rmSync(inventory);
+      mkdirSync(inventory);
+    }
     const result = await artium(setup === undefined ? undefined : dir);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(message);
