@@ -55,7 +55,7 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
   Use `%20` for spaces in paths, including history timestamps.
   HTTP methods are normalized to uppercase before classification.
 - Raw `api` refuses full URLs, `?` or `#` in the path, dot segments (also when percent-encoded), and credential-like query keys before reading any credentials.
-  It also refuses `CONNECT` and caller-supplied `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Accept-Encoding`, `Content-Length`, `Transfer-Encoding`, `Connection`, and `Upgrade` headers.
+  It also refuses `CONNECT` and caller-supplied `Authorization`, `Proxy-Authorization`, `Cookie`, `Host`, `Accept-Encoding`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, and `User-Agent` headers.
   Query values are sent verbatim, and header values accept printable ASCII and tabs.
   It sends each request once directly to the profile origin, refuses redirects and protocol switches, and always sends `User-Agent: ha-axi/<version>`.
   If a raw write times out, check Home Assistant state before sending it again.

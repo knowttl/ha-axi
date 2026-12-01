@@ -9,7 +9,7 @@ import { passthroughRest } from "../../core/writes/passthrough.ts";
 import { classifyRest } from "./classify.ts";
 
 const FORBIDDEN_HEADERS = new Set([
-  "authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding", "connection", "upgrade",
+  "authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding", "connection", "upgrade", "user-agent",
 ]);
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
@@ -30,7 +30,7 @@ function pairs(items: readonly string[] | undefined, separator: string, flag: st
     if (index < 1 || key === "") throw new AxiError("INVALID_ARGUMENT", `${flag} expects <name>${separator}<value>`);
     const value = item.slice(index + 1);
     if (flag === "--query") {
-      if (secretName(key) || /^(?:sig|signature)$/i.test(key)) {
+      if (secretName(key) || /signature|^sig$/i.test(key)) {
         throw new AxiError("INVALID_ARGUMENT", `--query ${key} is refused: credentials are never accepted in the query string`);
       }
       return [key, value];

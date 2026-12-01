@@ -242,6 +242,7 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/states", "--header", "proxy-authorization: Basic x"], "--header proxy-authorization is refused"],
     [["GET", "/api/states", "--header", "Cookie: a=b"], "--header Cookie is refused"],
     [["GET", "/api/states", "--header", "Host: evil.example"], "--header Host is refused"],
+    [["PATCH", "/api/states/sensor.temperature", "--header", "User-Agent: example"], "--header User-Agent is refused"],
     [["GET", "/api/states", "--header", "Accept-Encoding: gzip"], "--header Accept-Encoding is refused"],
     [["POST", "/api/template", "--header", "Content-Length: 4"], "--header Content-Length is refused"],
     [["POST", "/api/events/ha_axi_probe", "--header", "Transfer-Encoding: chunked"], "--header Transfer-Encoding is refused"],
@@ -251,6 +252,7 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api/states", "--query", "access_token=x"], "--query access_token is refused"],
     [["GET", "/api/states", "--query", "sig=x"], "--query sig is refused"],
     [["GET", "/api/states", "--query", "Signature=x"], "--query Signature is refused"],
+    [["POST", "/api/template", "--query", "X-Amz-Signature=x"], "--query X-Amz-Signature is refused"],
   ])("refuses %j before resolving credentials", async (args, message) => {
     const ha = await serve({});
     const result = await runCli(["api", ...args], isolatedEnv(home, { HA_AXI_ORIGIN: ha.origin }));
