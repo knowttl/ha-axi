@@ -33,8 +33,9 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   For `AUTH_FAILED` on HTTP `401`, check that the profile references a valid long-lived access token from a Home Assistant administrator account.
   A successful response must be `text/plain` and fit within 16 MiB, or the command returns `INVALID_RESPONSE`.
   Use `--` before a template that begins with a dash, as in `ha-axi template render -- -5`.
-- `ha-axi history get <entity_id> --since <duration>`: show the entity's recorded state rows (`time`, `state`): the state at the start of the window when available, then each recorded update.
-  Consecutive rows can repeat a state when Home Assistant recorded an attribute-only update.
+- `ha-axi history get <entity_id> --since <duration>` shows state rows (`time`, `state`) returned by Home Assistant's minimal history query.
+  The timeline starts with the state at the beginning of the window when available, followed by recorded updates that Home Assistant treats as significant.
+  For some domains, Home Assistant can include attribute-only updates, so consecutive rows may repeat a state.
 - `ha-axi logbook list [--entity <entity_id>] --since <duration>`: list logbook entries (`when`, `name`, `entityId`, `event`) from that long ago until now.
   Both commands take `--since` as a positive integer without leading zeroes followed by `s`, `m`, `h` or `d`, from 1 second to 365 days.
 - Every diagnostics command accepts `--profile <name>` and `--config <path>`.
