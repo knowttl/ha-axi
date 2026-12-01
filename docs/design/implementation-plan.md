@@ -22,6 +22,11 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **`S1a` as built:** `TYPE-003` also gets a static rule-proof in `S1a` (external JSON typed as anything but `unknown` fails ESLint with `@typescript-eslint/no-unsafe-assignment`), so all nine `TYPE` cases have rule-proofs; the runtime `INVALID_RESPONSE` proof stays in `S1c` and `S3`.
   `S1a` also adds `.no-mistakes.yaml` (test command `pnpm install --frozen-lockfile && pnpm run check`, used from `S1b` on) and this amended design and plan under `docs/design/`.
   Actual size: about 650 hand-written code lines plus about 100 lines of rule-proof fixtures, above the ~400 estimate and within the ~800 ceiling.
+- **`S1b` as built:** No Windows build of Node is available on the WSL development host, so the native Windows DACL run of `CRED-005` is recorded as unverified.
+  Linux tests use the injected Windows platform and DACL functions to exercise write ordering, interrupted-write preservation, and handling of rejected reparse points and DACLs.
+  Native Windows tests exercise the system DACL and junction checks when run with Windows Node.
+  `profile set` and `profile remove` register with effect `read` because they send no Home Assistant request; `S1f` blocks them for hosted Artium.
+  Actual size: about 790 hand-written source lines plus about 490 credential test lines, above the ~450 estimate and within the ~800 ceiling.
 
 ## Compact unit overview
 
@@ -58,7 +63,7 @@ All units exit on the single paved aggregate command `pnpm run check` (provision
 - **Stage:** Stage 1 | **Prerequisites:** `S1a`
 - **Cases:** `CRED-001`, `CRED-002`, `CRED-003`, `CRED-004` (resolver), `CRED-005`, `CRED-006`, `CRED-007` (core redactor)
 - **Touched boundaries:** `src/core/credentials/` (`paths.ts`, `config.ts`, `private-file.ts`, `redact.ts`), `src/features/core/` (`auth status`, `profile list/set/remove`, `config path`).
-- **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-005` (including native Windows `profile set` + `auth status` DACL verification when run on Windows, offline), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
+- **Observable pass condition:** `pnpm run check` proves `CRED-001` to `CRED-003`, `CRED-004` resolver behavior, `CRED-005` (see the `S1b` amendment for Windows coverage), `CRED-006` (RFC 1918/loopback allowed with opt-in, `192.0.2.10` and public FQDNs refused), and `CRED-007` core redaction.
 
 ### S1c - REST transport, output boundary, core health, and raw `api` reads (~350 LOC)
 

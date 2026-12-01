@@ -2,6 +2,11 @@
 import { readFileSync } from "node:fs";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
+import { AxiError } from "./core/credentials/errors.ts";
+import { currentHost } from "./core/credentials/paths.ts";
+import { PrivateFiles } from "./core/credentials/private-file.ts";
+import { Redactor } from "./core/credentials/redact.ts";
+import { handlers, refusedFlag } from "./features/core/commands.ts";
 import { registry } from "./generated/registry.ts";
 
 const packageSchema = z.object({ version: z.string() });
@@ -33,9 +38,28 @@ function main(args: readonly string[]): number {
     process.stdout.write(`ha-axi ${version()}\n`);
     return 0;
   }
-  const error = { code: "INVALID_ARGUMENT", message: `Unknown command or flag: ${args.join(" ")}` };
-  process.stdout.write(`${encode({ error, help: ["Run `ha-axi --help` to list commands"] })}\n`);
-  return 2;
+  const redactor = new Redactor();
+  const print = (value: Record<string, unknown>): void => {
+    process.stdout.write(`${redactor.text(encode(value))}\n`);
+  };
+  const name = Object.keys(handlers).find((key) => key.split(" ").every((word, index) => args[index] === word));
+  try {
+    const handler = name === undefined ? undefined : handlers[name];
+    if (name === undefined || handler === undefined) {
+      const flag = args.slice(0, 2).find((arg) => arg.startsWith("-"));
+      if (flag !== undefined) throw refusedFlag(flag);
+      throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
+    }
+    print(handler(args.slice(name.split(" ").length), { host: currentHost(), files: new PrivateFiles(), redactor }));
+    return 0;
+  } catch (error) {
+    if (!(error instanceof AxiError)) {
+      process.stderr.write("Unexpected error\n");
+      return 1;
+    }
+    print({ error: { code: error.code, message: error.message }, ...(error.help.length > 0 ? { help: error.help } : {}) });
+    return error.exitCode;
+  }
 }
 
 process.exitCode = main(process.argv.slice(2));
