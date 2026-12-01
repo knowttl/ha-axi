@@ -245,7 +245,7 @@ describe("AC-026 crash recovery and outcomes", () => {
     const token = expectedToken(fake.origin, clock.epochSeconds() - 296);
     const running = setOn(["sensor.probe", "--execute", "--confirm", token], probeEnv(home, fake, false, clock.env));
     await fake.requested((request) => request.method === "GET");
-    clock.advance(5_000);
+    await clock.advance(5_000);
     read.open();
     const run = await running;
     expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "CONFIRMATION_EXPIRED"]);

@@ -27,6 +27,7 @@ export type FakeHa = {
   readonly requests: Recorded[];
   readonly messages: unknown[];
   requested(match: (request: Recorded) => boolean, from?: number): Promise<Recorded>;
+  responded(match: (request: Recorded) => boolean, from?: number): Promise<Recorded>;
   close(): Promise<void>;
 };
 type Options = {
@@ -118,14 +119,20 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
   const requests: Recorded[] = [];
   const messages: unknown[] = [];
   const served = new WeakSet<Reply>();
-  const waiters: { readonly match: (request: Recorded) => boolean; readonly from: number; readonly resolve: (request: Recorded) => void }[] = [];
-  const record = (recorded: Recorded): void => {
-    requests.push(recorded);
-    const index = requests.length - 1;
-    for (const waiter of waiters.filter((candidate) => index >= candidate.from && candidate.match(recorded))) {
-      waiters.splice(waiters.indexOf(waiter), 1);
+  type Waiter = { readonly match: (request: Recorded) => boolean; readonly from: number; readonly resolve: (request: Recorded) => void };
+  const waiters: Waiter[] = [];
+  const answered = new Set<Recorded>();
+  const waiting: Waiter[] = [];
+  const settle = (queue: Waiter[], recorded: Recorded): void => {
+    const index = requests.indexOf(recorded);
+    for (const waiter of queue.filter((candidate) => index >= candidate.from && candidate.match(recorded))) {
+      queue.splice(queue.indexOf(waiter), 1);
       waiter.resolve(recorded);
     }
+  };
+  const record = (recorded: Recorded): void => {
+    requests.push(recorded);
+    settle(waiters, recorded);
   };
   const sockets = new WebSocketServer({ noServer: true, perMessageDeflate: false });
   const handle = (request: IncomingMessage, response: ServerResponse): void => {
@@ -134,6 +141,10 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     request.on("end", () => {
       const recorded = { method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.concat(chunks) };
       record(recorded);
+      response.once("finish", () => {
+        answered.add(recorded);
+        settle(waiting, recorded);
+      });
       const agent = request.headers["user-agent"] ?? "";
       const pathname = new URL(recorded.url, "http://fake").pathname;
       const route: Reply =
@@ -186,6 +197,13 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
       if (found !== undefined) return Promise.resolve(found);
       return new Promise<Recorded>((resolve) => {
         waiters.push({ match, from, resolve });
+      });
+    },
+    responded: (match, from = 0) => {
+      const found = requests.find((candidate, index) => index >= from && answered.has(candidate) && match(candidate));
+      if (found !== undefined) return Promise.resolve(found);
+      return new Promise<Recorded>((resolve) => {
+        waiting.push({ match, from, resolve });
       });
     },
     close: async () => {
