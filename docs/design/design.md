@@ -231,6 +231,11 @@ Connection failures before dispatch retain connection guidance.
 | `6` | `INVALID_RESPONSE`, `READBACK_MISMATCH`, `UPSTREAM_ERROR`, `UPSTREAM_UNREACHABLE`, `UPSTREAM_TIMEOUT` | Upstream transport, schema, or readback failure |
 | `7` | `UNKNOWN_OUTCOME` | Dispatched write with uncertain remote outcome (intent journaled) |
 
+Typed WebSocket reads and dedicated writes map a vendor `not_found` result to `NOT_FOUND`.
+They map `unauthorized` or `home_assistant_error` with the exact message `Unauthorized` to `FORBIDDEN` with an administrator-token hint.
+Other vendor error results map to `UPSTREAM_ERROR`.
+The raw `ws` command follows the [passthrough result contract](#raw-api-fallbacks-passthrough-policy-single-classifier).
+
 ### Artium hosted contract (`S1f`)
 
 - The npm package `@knowttl/ha-axi` ships the generated hosted [credential schema](../../axi-credential.schema.json), [command inventory](../../artium-inventory.json) and packaged skill guidance.

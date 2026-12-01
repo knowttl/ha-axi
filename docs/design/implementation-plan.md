@@ -67,7 +67,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Artium's check must run successfully to prove `CRED-008` before `S2` relies on hosted dispatch.
 - **`S2` as built:** `src/features/diagnostics/` ships the [diagnostics commands](../../skills/ha-axi/SKILL.md#commands), all with effect `read`.
   Typed WebSocket reads go through `readWsJson` in `src/core/transport/ws.ts`, which validates the result with Zod like `readJson` and shares its `INVALID_RESPONSE` message.
-  A vendor `unauthorized` error maps to `FORBIDDEN` with the administrator-token hint, and other vendor errors map to `UPSTREAM_ERROR`.
+  See the [shared WebSocket error mapping](design.md#5-error-codes-exit-codes-and-artium-hosted-contract).
   `history get` and `logbook list` send the start time in the path and the current time as `end_time`, preserving milliseconds, because Home Assistant otherwise ends the window one day after the start.
   `history get` also sends `minimal_response` and `no_attributes`, as in probe `P-006`.
   The [planned output conventions](design.md#global-conventions) for `--full` and `--json` are outside this unit.
@@ -91,9 +91,8 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   The `writes.log` redaction tests drive `actions call` for a WebSocket rejection and `events fire` for a caller-supplied target.
   The `TYPE-003` runtime proof uses `states get` with malformed or unexpected state responses and expects `INVALID_RESPONSE`.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
-  A `call_service` refusal reported as `unauthorized`, or as `home_assistant_error` with the message `Unauthorized` when the token's user may not control the entity, returns `FORBIDDEN` through the same WebSocket error classifier that reads use.
-  A WebSocket `not_found` reply returns `NOT_FOUND` through that classifier, and the write journal preserves it for replay.
-  Actual size is 546 net hand-written source lines against the ~450 estimate, plus 703 net TypeScript test and support lines.
+  Dedicated WebSocket writes now use the [same error mapping as typed reads](design.md#5-error-codes-exit-codes-and-artium-hosted-contract).
+  Actual size is 560 net hand-written source lines against the ~450 estimate, plus 703 net TypeScript test and support lines.
 
 ## Compact unit overview
 

@@ -69,14 +69,16 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi actions call <domain.action> [--payload-file <path> | --stdin] [--return-response]` (grant `actions.call`): send `call_service` with the payload's optional `target` and `data` objects (no other keys).
   Preview and execute validate `target` before resolving credentials.
   Its selectors are `entity_id`, `device_id`, `area_id`, `floor_id`, and `label_id`, and `exclude` accepts those same selector keys.
-  Selectors take strings or lists of strings, and the top-level `entity_id` also accepts comma-separated IDs or the special values `all` and `none`.
+  Selectors take strings or lists of strings, and all except the top-level `entity_id` also accept `null`.
+  The top-level `entity_id` accepts comma-separated IDs in a single string or the special values `all` and `none`.
   Excluded entity IDs must already be lowercase and contain no surrounding whitespace.
   Home Assistant receives `data` as `service_data`.
   For readback, `target` overrides `data` by key, including `entity_id` and `exclude`.
-  The CLI lowercases entity IDs for reads and strips Home Assistant's surrounding whitespace from comma-separated IDs in a string.
+  The CLI lowercases entity IDs for reads and trims each ID in a scalar `entity_id` string using Home Assistant's whitespace rules.
+  Array entries keep their whitespace, and a byte order mark in a scalar ID is treated as part of the ID during validation.
   An `exclude` key in the effective target skips both the preview snapshot and readback, even if its value is empty.
   In that case, the write target label shows only the service, and an acknowledged call returns `executed_unverified` with a readback note.
-  When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently under a shared 2-second deadline after the call.
+  When direct entity IDs remain eligible, the preview shows their current states under `changes`, and the command polls each of them independently until it observes a change or reaches the shared 2-second deadline after the call.
   Readback reports each `before` state and the latest `after` state read within the deadline.
   A confirmed disappearance has `after: null` and `absent: true`.
   An unavailable observation has only `after: null`.
