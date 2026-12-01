@@ -12,12 +12,12 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
 ];
 
 function redactQueryValues(text: string): string {
-  const parameter = /(?:\?|&(?:amp;|#0*38;|#x0*26;)?|\\u00(?:26|3f))((?:[\w.[\]-]|%[\da-f]{2}|\\u00[\da-f]{2})+)(?:=|\\u003d)/gi;
+  const parameter = /(?:\?|&(?:amp;|#0*38;|#x0*26;)?|\\u00(?:26|3f))((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(?:=|\\u003d)/gi;
   const valuePart = /[^&#\s"'\\]+|\\+(?:\/|u(?!(?:000[9a-d]|002[02367]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4})/iy;
   let result = "";
   let end = 0;
   for (let match = parameter.exec(text); match !== null; match = parameter.exec(text)) {
-    const name = (match[1] ?? "").replace(/\\u00([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    const name = (match[1] ?? "").replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
     if (!SECRET_QUERY_KEY.test(decodePercentEscapes(name))) continue;
     const start = parameter.lastIndex;
     let valueEnd = start;

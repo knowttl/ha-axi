@@ -14,8 +14,8 @@ const UPGRADE_HELP = "Allow WebSocket upgrades on /api/websocket in Home Assista
 
 const frameSchema = z.object({ type: z.string(), id: z.unknown().optional() });
 const resultSchema = z.discriminatedUnion("success", [
-  z.object({ id: z.number().int(), success: z.literal(true), result: z.unknown().nonoptional() }),
-  z.object({ id: z.number().int(), success: z.literal(false), error: z.looseObject({ code: z.string(), message: z.string() }) }),
+  z.object({ success: z.literal(true), result: z.unknown().nonoptional() }),
+  z.object({ success: z.literal(false), error: z.looseObject({ code: z.string(), message: z.string() }) }),
 ]);
 
 async function handshakeBody(response: IncomingMessage): Promise<string> {
@@ -47,9 +47,6 @@ async function handshakeError(response: IncomingMessage, label: string, remainin
     : "";
   return statusError(status, body, label, UPGRADE_HELP);
 }
-
-const text = (data: WebSocket.RawData): string =>
-  (Buffer.isBuffer(data) ? data : Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data)).toString("utf8");
 
 export function mutateWs(session: Session, request: WsRequest, effect: "read" | "write"): Promise<WsResult> {
   const url = new URL("/api/websocket", session.origin);
@@ -112,9 +109,13 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
         settle(new AxiError("INVALID_RESPONSE", `${label} received a binary WebSocket message`));
         return;
       }
+      if (!Buffer.isBuffer(data)) {
+        settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket text message with an unexpected representation`));
+        return;
+      }
       let parsed: unknown;
       try {
-        parsed = JSON.parse(text(data));
+        parsed = JSON.parse(data.toString("utf8"));
       } catch {
         settle(new AxiError("INVALID_RESPONSE", `${label} received a WebSocket message that is not JSON`));
         return;
