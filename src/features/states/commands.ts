@@ -3,7 +3,7 @@ import { z } from "zod";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { redactPayload } from "../../core/credentials/redact.ts";
-import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector, stateFor, stateSchema } from "../../core/output/command.ts";
+import { entityId, type Handler, listing, parse, PAYLOAD, payload, SELECT, selector, selectorFlags, stateFor, stateSchema } from "../../core/output/command.ts";
 import { connect, readJson, type Session } from "../../core/transport/rest.ts";
 import { type Readback, runWrite, WRITE_OPTIONS } from "../../core/writes/coordinator.ts";
 
@@ -40,7 +40,9 @@ const statesList: Handler = async (args, { host, files, redactor, userAgent }) =
   const scope = domain === undefined ? "" : ` in domain ${domain}`;
   return {
     ...listing("states", rows, `no entities${scope}`),
-    help: rows.length > 0 ? ["Run `ha-axi states get <entity_id>` for one entity's attributes"] : ["Run `ha-axi states list` without --domain to see every domain"],
+    help: rows.length > 0
+      ? [`Run \`ha-axi states get <entity_id>${selectorFlags(values)}\` for one entity's attributes`]
+      : [`Run \`ha-axi states list${selectorFlags(values)}\` without --domain to see every domain`],
   };
 };
 
@@ -50,7 +52,7 @@ const statesGet: Handler = async (args, { host, files, redactor, userAgent }) =>
   const session = connect(selectProfile(selector(values), host, files), host, files, redactor, userAgent);
   const state = await readState(session, entity);
   if (state === null) {
-    throw new AxiError("NOT_FOUND", `Entity ${entity} was not found`, ["Run `ha-axi states list` to see the entity IDs Home Assistant knows"]);
+    throw new AxiError("NOT_FOUND", `Entity ${entity} was not found`, [`Run \`ha-axi states list${selectorFlags(values)}\` to see the entity IDs Home Assistant knows`]);
   }
   return {
     ...row(state),

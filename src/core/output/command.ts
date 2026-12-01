@@ -66,6 +66,12 @@ export const selector = (values: { readonly config?: string | undefined; readonl
   ...(values.profile === undefined ? {} : { profile: values.profile }),
 });
 
+const SHELL_SAFE = /^[\w@%+=:,./-]+$/;
+const shellQuote = (value: string): string => (SHELL_SAFE.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
+
+export const selectorFlags = (values: { readonly config?: string | undefined; readonly profile?: string | undefined }): string =>
+  `${values.profile === undefined ? "" : ` --profile ${shellQuote(values.profile)}`}${values.config === undefined ? "" : ` --config ${shellQuote(values.config)}`}`;
+
 export const isEntityId = (value: string): boolean => ENTITY_ID.test(value);
 
 export const stateSchema = z.object({

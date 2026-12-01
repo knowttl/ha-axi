@@ -77,12 +77,13 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   It reads `GET /api/config`, `GET /api/states`, `repairs/list_issues` and `system_log/list` in parallel.
   See the [command reference](../../skills/ha-axi/SKILL.md#commands) for S3 payloads, previews and readback rules.
   The before-state in the digest uses `{entity_id, state, attributes}` per entity (`null` when `states set` creates an entity), so timestamp-only updates between preview and execute leave the digest valid.
+  `actions call` polls each targeted entity on its own 250 millisecond cycle under one 2-second deadline, so a stalled read of one entity cannot hide a change observed on another.
   Dedicated writes normalize negative zero to its wire value for state attribute comparison.
   Payload reading, entity ID validation and the `0 results` listing moved from the raw and diagnostics features into `src/core/output/command.ts` so the new features share them.
   The `S1e` test-only write probe is removed: the gate matrix, kill-and-retry recovery and lock tests now drive `states set`, the WebSocket rejection and `writes.log` redaction tests drive `actions call`, and `AC-026` is proved again by a dropped `call_service` connection followed by a refused retry.
   The `TYPE-003` runtime proof uses `states get` with malformed or unexpected state responses and expects `INVALID_RESPONSE`.
   The `artium-axi` inventory re-sync and Artium dispatch proof wait for the held onboarding.
-  Actual size is 441 net hand-written source lines against the ~450 estimate, plus 403 net TypeScript test and support lines.
+  Actual size is 458 net hand-written source lines against the ~450 estimate, plus 451 net TypeScript test and support lines.
 
 ## Compact unit overview
 
@@ -165,7 +166,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 - **Observable pass condition:** `pnpm run check` verifies filtered `system_log/list`, `0 results` on repairs and logbook, integration config entries, `text/plain` template render and history rows.
   See the [as-built notes](#amendments-2026-11-30) for the hosted verification deferral.
 
-### S3 - States, bare home summary, actions, and events (~450 LOC)
+### S3 - States, bare home summary, actions, and events (~450 LOC estimated, ~458 built)
 
 - **Stage:** Stage 2 | **Prerequisites:** `S1f`, `S2`
 - **Operations:** `OP-007`, `OP-008`, `OP-009`, `OP-010`, `OP-026` | **Cases:** `TYPE-003` (malformed state), `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-026`, `AC-027`, `AC-028`
