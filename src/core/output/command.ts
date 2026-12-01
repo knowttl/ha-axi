@@ -76,7 +76,7 @@ export const stateSchema = z.object({
 });
 
 export const stateFor = (entity: string) =>
-  stateSchema.refine(({ entity_id }) => entity_id === entity, { path: ["entity_id"], message: "Does not match the requested entity" });
+  stateSchema.refine(({ entity_id }) => entity_id === entity, { path: ["entity_id"], error: "Does not match the requested entity" });
 
 export function entityId(value: string, flag: string): string {
   if (!isEntityId(value)) throw new AxiError("INVALID_ARGUMENT", `${flag} must be an entity ID such as sun.sun`);
