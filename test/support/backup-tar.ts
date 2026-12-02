@@ -1,4 +1,45 @@
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+
+let cachedTestPython: string | undefined;
+
+export function makeTestPythonWithPyYamlVersion(version: string): string {
+  const dir = mkdtempSync(join(tmpdir(), "ha-axi-pyyaml-test-"));
+  writeFileSync(join(dir, "sitecustomize.py"), `import yaml\nyaml.__version__ = ${JSON.stringify(version)}\n`, "utf8");
+  const wrapper = join(dir, `python3-pyyaml-${version}`);
+  writeFileSync(
+    wrapper,
+    `#!/bin/sh\nexport PYTHONPATH="${dir}\${PYTHONPATH:+:$PYTHONPATH}"\nexec python3 "$@"\n`,
+    "utf8",
+  );
+  chmodSync(wrapper, 0o755);
+  process.once("exit", () => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return wrapper;
+}
+
+export function getTestPyYaml603Python(): string {
+  if (cachedTestPython !== undefined) return cachedTestPython;
+  try {
+    const version = execFileSync("python3", ["-c", "import yaml; print(getattr(yaml, '__version__', ''))"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+    if (version === "6.0.3") {
+      cachedTestPython = "python3";
+      return cachedTestPython;
+    }
+  } catch {
+    cachedTestPython = "python3";
+    return cachedTestPython;
+  }
+  cachedTestPython = makeTestPythonWithPyYamlVersion("6.0.3");
+  return cachedTestPython;
+}
 
 function tarEntry(name: string, content: Buffer): Buffer {
   const header = Buffer.alloc(512, 0);
@@ -48,7 +89,7 @@ export function buildHaBackupTar(dataFiles: Readonly<Record<string, string>>, op
     "backup.json": Buffer.from(
       JSON.stringify({
         slug: options.slug ?? "test_backup",
-        date: options.date ?? TEST_BACKUP_DATE,
+        date: options.date ?? new Date().toISOString(),
         protected: options.protected ?? false,
       }),
       "utf8",
@@ -57,7 +98,7 @@ export function buildHaBackupTar(dataFiles: Readonly<Record<string, string>>, op
   });
 }
 
-export function buildEmptyValidBackupTar(slug = "test_backup", date = TEST_BACKUP_DATE): Buffer {
+export function buildEmptyValidBackupTar(slug = "test_backup", date?: string): Buffer {
   return buildHaBackupTar(
     {
       "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\nscript: !include scripts.yaml\n",
@@ -65,6 +106,6 @@ export function buildEmptyValidBackupTar(slug = "test_backup", date = TEST_BACKU
       "scenes.yaml": "[]\n",
       "scripts.yaml": "{}\n",
     },
-    { slug, date },
+    { slug, ...(date === undefined ? {} : { date }) },
   );
 }

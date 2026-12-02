@@ -9,9 +9,9 @@ import {
 } from "../scripts/commissioning/harness.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
 import {
-  TEST_RUN_STARTED_AT,
   buildEmptyValidBackupTar,
   buildHaBackupTar,
+  getTestPyYaml603Python,
 } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 
@@ -49,61 +49,8 @@ afterEach(async () => {
 describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4-5, test gaps)", () => {
   it("blocker 1: rejects HTML body, stale/mismatched backups, package id-less automations, quoted/indentless keys, and block-scalar id:", async () => {
     const runId = "20261202_a11b1";
-
-    const packageIdlessBackup = buildHaBackupTar(
-      {
-        "configuration.yaml":
-          "homeassistant:\n  packages: !include_dir_named packages\nautomation: !include automations.yaml\n",
-        "automations.yaml": "[]\n",
-        "packages/lighting.yaml":
-          "automation:\n  - alias: Package automation without id\n    triggers: []\n    actions: []\n",
-      },
-      { slug: "bkp_pkg" },
-    );
-    const quotedKeyBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": '"automation": !include custom_autos.yaml\n',
-        "automations.yaml": "[]\n",
-        "custom_autos.yaml": "- alias: Quoted key automation without id\n  triggers: []\n  actions: []\n",
-      },
-      { slug: "bkp_quoted" },
-    );
-    const indentlessBackup = buildHaBackupTar(
-      {
-        "configuration.yaml":
-          "automation:\n- alias: Indentless automation without id\n  triggers: []\n  actions: []\n",
-        "automations.yaml": "[]\n",
-      },
-      { slug: "bkp_indentless" },
-    );
-    const blockScalarIdBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": "automation: !include automations.yaml\n",
-        "automations.yaml":
-          "- alias: Fake id in block scalar\n  description: |\n    id: fake_id_inside_description\n  triggers: []\n  actions: []\n",
-      },
-      { slug: "bkp_block" },
-    );
-    const unknownTagBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": "automation: !unknown_ha_tag automations.yaml\n",
-        "automations.yaml": "[]\n",
-      },
-      { slug: "bkp_tag" },
-    );
-    const wrongSlugBackup = buildEmptyValidBackupTar("different_slug");
-    const staleDateBackup = buildEmptyValidBackupTar("bkp_stale", "2026-12-02T00:10:00Z");
-    const validTagsBackup = buildHaBackupTar(
-      {
-        "configuration.yaml":
-          "homeassistant:\n  packages: !include_dir_merge_named packages\nautomation: !include automations.yaml\nsecret_val: !secret api_key\nenv_val: !env_var HA_TEST_OPT fallback\n",
-        "secrets.yaml": "api_key: super_secret\n",
-        "automations.yaml": "[]\n",
-        "packages/ok.yaml":
-          "pkg_ok:\n  automation:\n    - id: pkg_auto_1\n      alias: Valid package auto\n      use_blueprint:\n        input:\n          target: !input my_target\n",
-      },
-      { slug: "bkp_ok_tags" },
-    );
+    const pythonBin = getTestPyYaml603Python();
+    let activeBackupId = "bkp_html";
 
     const fake = await startFakeHa({
       token: TOKEN,
@@ -113,19 +60,101 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
           contentType: "text/html; charset=utf-8",
           text: "<html><body>Login required</body></html>",
         },
-        "GET /api/backup/download/bkp_pkg": { status: 200, body: packageIdlessBackup },
-        "GET /api/backup/download/bkp_quoted": { status: 200, body: quotedKeyBackup },
-        "GET /api/backup/download/bkp_indentless": { status: 200, body: indentlessBackup },
-        "GET /api/backup/download/bkp_block": { status: 200, body: blockScalarIdBackup },
-        "GET /api/backup/download/bkp_tag": { status: 200, body: unknownTagBackup },
-        "GET /api/backup/download/bkp_wrong_slug": { status: 200, body: wrongSlugBackup },
-        "GET /api/backup/download/bkp_stale": { status: 200, body: staleDateBackup },
-        "GET /api/backup/download/bkp_ok_tags": { status: 200, body: validTagsBackup },
+        "GET /api/backup/download/bkp_pkg": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml":
+                  "homeassistant:\n  packages: !include_dir_named packages\nautomation: !include automations.yaml\n",
+                "automations.yaml": "[]\n",
+                "packages/lighting.yaml":
+                  "automation:\n  - alias: Package automation without id\n    triggers: []\n    actions: []\n",
+              },
+              { slug: "bkp_pkg" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_quoted": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": '"automation": !include custom_autos.yaml\n',
+                "automations.yaml": "[]\n",
+                "custom_autos.yaml": "- alias: Quoted key automation without id\n  triggers: []\n  actions: []\n",
+              },
+              { slug: "bkp_quoted" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_indentless": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml":
+                  "automation:\n- alias: Indentless automation without id\n  triggers: []\n  actions: []\n",
+                "automations.yaml": "[]\n",
+              },
+              { slug: "bkp_indentless" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_block": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": "automation: !include automations.yaml\n",
+                "automations.yaml":
+                  "- alias: Fake id in block scalar\n  description: |\n    id: fake_id_inside_description\n  triggers: []\n  actions: []\n",
+              },
+              { slug: "bkp_block" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_tag": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": "automation: !unknown_ha_tag automations.yaml\n",
+                "automations.yaml": "[]\n",
+              },
+              { slug: "bkp_tag" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_wrong_slug": {
+          handle: () => ({ status: 200, body: buildEmptyValidBackupTar("different_slug") }),
+        },
+        "GET /api/backup/download/bkp_stale": {
+          handle: () => ({ status: 200, body: buildEmptyValidBackupTar("bkp_stale", new Date(Date.now() - 60_000).toISOString()) }),
+        },
+        "GET /api/backup/download/bkp_ok_tags": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml":
+                  "homeassistant:\n  packages: !include_dir_merge_named packages\nautomation: !include automations.yaml\nsecret_val: !secret api_key\nenv_val: !env_var HA_TEST_OPT fallback\n",
+                "secrets.yaml": "api_key: super_secret\n",
+                "automations.yaml": "[]\n",
+                "packages/ok.yaml":
+                  "pkg_ok:\n  automation:\n    - id: pkg_auto_1\n      alias: Valid package auto\n      use_blueprint:\n        input:\n          target: !input my_target\n",
+              },
+              { slug: "bkp_ok_tags" },
+            ),
+          }),
+        },
         "GET /api/states": { status: 200, json: [] },
         [`GET /api/config/automation/config/ha_axi_probe_${runId}*`]: { status: 404, text: "404: Not Found" },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: activeBackupId } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+        "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
     });
     servers.push(fake);
@@ -147,36 +176,30 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       { backupId: "bkp_stale", code: "UNEXPECTED_STATE_CHANGE" },
     ] as const;
 
+    const config = {
+      origin: fake.origin,
+      runId,
+      allowWrites: true,
+      cases: ["AC-013"],
+    };
+
     for (const entry of rejectedBackups) {
-      const config = {
-        origin: fake.origin,
-        runId,
-        backupId: entry.backupId,
-        runStartedAt: TEST_RUN_STARTED_AT,
-        allowWrites: true,
-        cases: ["AC-013"],
-      };
+      activeBackupId = entry.backupId;
       await expect(
-        runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config), runAxi: spyRunner }),
+        runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config), runAxi: spyRunner, pythonBin }),
       ).rejects.toMatchObject({ code: entry.code });
     }
     expect(cliCalls).toHaveLength(0);
     expect(fake.requests.filter((req) => req.method !== "GET")).toHaveLength(0);
 
-    const okConfig = {
-      origin: fake.origin,
-      runId,
-      backupId: "bkp_ok_tags",
-      runStartedAt: TEST_RUN_STARTED_AT,
-      allowWrites: true,
-      cases: ["AC-013"],
-    };
+    activeBackupId = "bkp_ok_tags";
     await expect(
       runCommissioning({
-        config: okConfig,
+        config,
         token: TOKEN,
         caFile: fake.caFile,
-        cases: buildS8Cases(okConfig),
+        cases: buildS8Cases(config),
+        pythonBin,
         runAxi: (args) => {
           cliCalls.push([...args]);
           return Promise.resolve(toonError("STOP_AFTER_PREFLIGHT", "reached preview"));
@@ -213,7 +236,7 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_b2": { status: 200, body: buildEmptyValidBackupTar("bkp_b2") },
+        "GET /api/backup/download/bkp_b2": { handle: () => ({ status: 200, body: buildEmptyValidBackupTar("bkp_b2") }) },
         "GET /api/states": {
           handle: () => ({
             status: 200,
@@ -271,6 +294,7 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
         },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_b2" } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
         "lovelace/dashboards/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(dashboards) }] },
         "lovelace/dashboards/delete": {
@@ -308,22 +332,24 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
     ref.server = fake;
     servers.push(fake);
 
-    const ac029Config = { origin: fake.origin, runId, backupId: "bkp_b2", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-029"] };
+    const pythonBin = getTestPyYaml603Python();
+    const ac029Config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-029"] };
     await expect(
-      runCommissioning({ config: ac029Config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(ac029Config) }),
+      runCommissioning({ config: ac029Config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(ac029Config), pythonBin }),
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
     expect(scriptPostCount).toBe(1);
     expect(scriptDeleteCount).toBe(0);
     expect(storedScript).toEqual(userScript);
 
     const ac013Calls: (readonly string[])[] = [];
-    const ac013Config = { origin: fake.origin, runId, backupId: "bkp_b2", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
+    const ac013Config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({
         config: ac013Config,
         token: TOKEN,
         caFile: fake.caFile,
         cases: buildS8Cases(ac013Config),
+        pythonBin,
         runAxi: (args) => {
           ac013Calls.push([...args]);
           if (args[0] === "automations" && args[1] === "create" && !args.includes("--execute") && storedAuto === undefined) {
@@ -385,31 +411,41 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
 
   it("blocker 3: refuses files with comments or non-canonical formatting with zero writes, and proceeds on canonical files", async () => {
     const runId = "20261202_a11b3";
-    const commentedBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\nscript: !include scripts.yaml\n",
-        "automations.yaml": "# hand-maintained comment\n- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
-        "scenes.yaml": "# hand-maintained scene comment\n[]\n",
-        "scripts.yaml": "# hand-maintained script comment\n{}\n",
-      },
-      { slug: "bkp_commented" },
-    );
-    const canonicalBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\nscript: !include scripts.yaml\n",
-        "automations.yaml": "- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
-        "scenes.yaml": "- id: '1700000000002'\n  name: Evening\n  entities: {}\n",
-        "scripts.yaml": "morning:\n  alias: Morning\n  sequence: []\n",
-      },
-      { slug: "bkp_canonical" },
-    );
+    const pythonBin = getTestPyYaml603Python();
+    let activeBackupId = "bkp_commented";
 
     let storedProbeScript: Record<string, unknown> | undefined;
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_commented": { status: 200, body: commentedBackup },
-        "GET /api/backup/download/bkp_canonical": { status: 200, body: canonicalBackup },
+        "GET /api/backup/download/bkp_commented": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\nscript: !include scripts.yaml\n",
+                "automations.yaml": "# hand-maintained comment\n- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
+                "scenes.yaml": "# hand-maintained scene comment\n[]\n",
+                "scripts.yaml": "# hand-maintained script comment\n{}\n",
+              },
+              { slug: "bkp_commented" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_canonical": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\nscript: !include scripts.yaml\n",
+                "automations.yaml": "- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
+                "scenes.yaml": "- id: '1700000000002'\n  name: Evening\n  entities: {}\n",
+                "scripts.yaml": "morning:\n  alias: Morning\n  sequence: []\n",
+              },
+              { slug: "bkp_canonical" },
+            ),
+          }),
+        },
         "GET /api/states": { status: 200, json: [] },
         "GET /api/config/script/config/morning": { status: 200, json: { alias: "Morning", sequence: [] } },
         [`GET /api/config/script/config/ha_axi_probe_${runId}*`]: {
@@ -430,7 +466,9 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
         },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: activeBackupId } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+        "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
     });
     servers.push(fake);
@@ -439,22 +477,19 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       const config = {
         origin: fake.origin,
         runId,
-        backupId: "bkp_commented",
-        runStartedAt: TEST_RUN_STARTED_AT,
         allowWrites: true,
         cases: [caseId],
       };
       await expect(
-        runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) }),
+        runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config), pythonBin }),
       ).rejects.toThrow(/does not round-trip byte-identically/);
     }
     expect(fake.requests.filter((req) => req.method !== "GET")).toHaveLength(0);
 
+    activeBackupId = "bkp_canonical";
     const canonicalConfig = {
       origin: fake.origin,
       runId,
-      backupId: "bkp_canonical",
-      runStartedAt: TEST_RUN_STARTED_AT,
       allowWrites: true,
       cases: ["AC-029"],
     };
@@ -463,6 +498,7 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       token: TOKEN,
       caFile: fake.caFile,
       cases: buildS8Cases(canonicalConfig),
+      pythonBin,
     });
     expect(summary.completedCases).toEqual(["AC-029"]);
     expect(storedProbeScript).toBeUndefined();
@@ -525,7 +561,7 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
     const scriptFake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_i5": { status: 200, body: buildEmptyValidBackupTar("bkp_i5") },
+        "GET /api/backup/download/bkp_i5": { handle: () => ({ status: 200, body: buildEmptyValidBackupTar("bkp_i5") }) },
         "GET /api/states": { status: 200, json: [] },
         [`GET /api/config/script/config/ha_axi_probe_${runId}*`]: {
           handle: () => {
@@ -553,28 +589,29 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
         },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_i5" } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+        "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
     });
     servers.push(scriptFake);
 
+    const pythonBin = getTestPyYaml603Python();
     const scriptConfig = {
       origin: scriptFake.origin,
       runId,
-      backupId: "bkp_i5",
-      runStartedAt: TEST_RUN_STARTED_AT,
       allowWrites: true,
       cases: ["AC-029"],
     };
     await expect(
-      runCommissioning({ config: scriptConfig, token: TOKEN, caFile: scriptFake.caFile, cases: buildS8Cases(scriptConfig) }),
+      runCommissioning({ config: scriptConfig, token: TOKEN, caFile: scriptFake.caFile, cases: buildS8Cases(scriptConfig), pythonBin }),
     ).rejects.toThrow();
     expect(scriptDeleteCount).toBe(1);
     expect(storedScript).toBeUndefined();
 
     cleanupReturns500 = true;
     await expect(
-      runCommissioning({ config: scriptConfig, token: TOKEN, caFile: scriptFake.caFile, cases: buildS8Cases(scriptConfig) }),
+      runCommissioning({ config: scriptConfig, token: TOKEN, caFile: scriptFake.caFile, cases: buildS8Cases(scriptConfig), pythonBin }),
     ).rejects.toThrow(/cleanup uncertainty.*returned HTTP 500/);
 
     const stores = new Map<string, Record<string, unknown>[]>();
@@ -659,6 +696,7 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
         },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_b2" } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
       },
     });

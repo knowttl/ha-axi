@@ -7,7 +7,7 @@ import {
   type AxiCliRunner,
 } from "../scripts/commissioning/harness.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
-import { TEST_RUN_STARTED_AT, buildEmptyValidBackupTar, buildHaBackupTar } from "./support/backup-tar.ts";
+import { buildEmptyValidBackupTar, buildHaBackupTar, getTestPyYaml603Python } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 
 const TOKEN = "test-attempt9-regressions-token";
@@ -64,7 +64,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f1": { status: 200, body: buildEmptyValidBackupTar("bkp_f1") },
+        "GET /api/backup/download/bkp_f1": { handle: () => ({ status: 200, body: buildEmptyValidBackupTar("bkp_f1") }) },
         "GET /api/states": { status: 200, json: [] },
         [`GET ${path}*`]: {
           handle: () =>
@@ -81,12 +81,14 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
         },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_f1" } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+        "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
     });
     servers.push(fake);
 
-    const config = { origin: fake.origin, runId, backupId: "bkp_f1", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
+    const config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
     const get500Runner: AxiCliRunner = (args) => {
       if (args[0] === "automations" && args[1] === "create" && !args.includes("--execute")) {
         return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-create" }));
@@ -99,7 +101,14 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     };
 
     await expect(
-      runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config), runAxi: get500Runner }),
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: get500Runner,
+        pythonBin: getTestPyYaml603Python(),
+      }),
     ).rejects.toThrow();
     expect(deleteCount).toBe(0);
     expect(stored).toEqual(concurrentAutomation);
@@ -110,6 +119,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
       token: TOKEN,
       routes: {},
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_f4" } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "lovelace/dashboards/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(dashboards) }] },
         "lovelace/dashboards/delete": {
@@ -154,29 +164,36 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     const probeScenePath = `/api/config/scene/config/ha_axi_probe_${runId}`;
     let storedScene: Record<string, unknown> | undefined;
 
-    const badBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\n",
-        "automations.yaml": "- alias: Unreloaded automation without id\n  triggers: []\n  actions: []\n",
-        "scenes.yaml": "- name: Unreloaded scene without id\n  entities: {}\n",
-      },
-      { slug: "bkp_idless" },
-    );
-    const goodBackup = buildHaBackupTar(
-      {
-        "configuration.yaml": "automation: !include automations.yaml\nautomation extra: !include_dir_merge_list automations\nscene: !include scenes.yaml\n",
-        "automations.yaml": "- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
-        "automations/extra.yaml": "- id: extra_auto_1\n  alias: Extra\n  triggers: []\n  actions: []\n",
-        "scenes.yaml": "- id: '1700000000002'\n  name: Evening\n  entities: {}\n",
-      },
-      { slug: "bkp_valid" },
-    );
-
+    let activeBackupId: string | undefined = "bkp_idless";
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_idless": { status: 200, body: badBackup },
-        "GET /api/backup/download/bkp_valid": { status: 200, body: goodBackup },
+        "GET /api/backup/download/bkp_idless": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\n",
+                "automations.yaml": "- alias: Stored without id\n  triggers: []\n  actions: []\n",
+                "scenes.yaml": "- name: Stored scene without id\n  entities: {}\n",
+              },
+              { slug: "bkp_idless" },
+            ),
+          }),
+        },
+        "GET /api/backup/download/bkp_valid": {
+          handle: () => ({
+            status: 200,
+            body: buildHaBackupTar(
+              {
+                "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\n",
+                "automations.yaml": "- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
+                "scenes.yaml": "- id: '1700000000002'\n  name: Evening\n  entities: {}\n",
+              },
+              { slug: "bkp_valid" },
+            ),
+          }),
+        },
         "GET /api/states": { status: 200, json: [] },
         "GET /api/config/scene/config/1700000000002": {
           status: 200,
@@ -200,19 +217,27 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
         },
       },
       ws: {
+        "backup/generate": {
+          frames: (id) => [
+            { id, type: "result", success: true, result: activeBackupId === undefined ? {} : { backup_id: activeBackupId } },
+          ],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+        "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
     });
     servers.push(fake);
 
+    const pythonBin = getTestPyYaml603Python();
     const ac013Calls: (readonly string[])[] = [];
-    const badAc013 = { origin: fake.origin, runId, backupId: "bkp_idless", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
+    const badAc013 = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({
         config: badAc013,
         token: TOKEN,
         caFile: fake.caFile,
         cases: buildS8Cases(badAc013),
+        pythonBin,
         runAxi: (args) => {
           ac013Calls.push(args);
           return Promise.resolve(toonOk({ outcome: "preview", confirm: "unexpected" }));
@@ -221,19 +246,21 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
     expect(ac013Calls).toHaveLength(0);
 
-    const badAc030 = { origin: fake.origin, runId, backupId: "bkp_idless", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-030"] };
+    const badAc030 = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-030"] };
     await expect(
-      runCommissioning({ config: badAc030, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(badAc030) }),
+      runCommissioning({ config: badAc030, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(badAc030), pythonBin }),
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
 
-    const noBackupAc013 = { origin: fake.origin, runId, runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
+    activeBackupId = undefined;
+    const noBackupAc013 = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
     await expect(
-      runCommissioning({ config: noBackupAc013, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(noBackupAc013) }),
-    ).rejects.toMatchObject({ code: "INVALID_CONFIG" });
+      runCommissioning({ config: noBackupAc013, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(noBackupAc013), pythonBin }),
+    ).rejects.toMatchObject({ code: "UPSTREAM_ERROR" });
     expect(fake.requests.filter((req) => req.method !== "GET")).toHaveLength(0);
 
-    const goodAc030 = { origin: fake.origin, runId, backupId: "bkp_valid", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-030"] };
-    const summary = await runCommissioning({ config: goodAc030, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(goodAc030) });
+    activeBackupId = "bkp_valid";
+    const goodAc030 = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-030"] };
+    const summary = await runCommissioning({ config: goodAc030, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(goodAc030), pythonBin });
     expect(summary.completedCases).toEqual(["AC-030"]);
     expect(storedScene).toBeUndefined();
     expect(fake.requests.some((req) => req.method === "POST" && req.url.startsWith(`${probeScenePath}_`))).toBe(true);
@@ -363,7 +390,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar("bkp_f4") },
+        "GET /api/backup/download/bkp_f4": { handle: () => ({ status: 200, body: buildEmptyValidBackupTar("bkp_f4") }) },
         "GET /api/states": {
           handle: () => ({ status: 200, json: entities.map((row) => ({ entity_id: row.entity_id, state: "off", attributes: {} })) }),
         },
@@ -417,6 +444,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
         },
       },
       ws: {
+        "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_f4" } }] },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "input_boolean/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(helpers) }] },
         "input_boolean/create": {
@@ -445,10 +473,11 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     ref.server = fake;
     servers.push(fake);
 
+    const pythonBin = getTestPyYaml603Python();
     for (const caseId of ["AC-011", "AC-029", "AC-030", "AC-010"] as const) {
-      const config = { origin: fake.origin, runId, backupId: "bkp_f4", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: [caseId] };
+      const config = { origin: fake.origin, runId, allowWrites: true, cases: [caseId] };
       await expect(
-        runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) }),
+        runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config), pythonBin }),
       ).rejects.toThrow();
     }
     expect(deletes).toEqual({ state: 1, script: 1, scene: 1, helper: 1 });

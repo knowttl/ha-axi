@@ -15,6 +15,7 @@ import {
   areaCreateSchema,
   assertAllStoredConfigsHaveIds,
   assertDashboardOwned,
+  assertEventHasNoListeners,
   assertHelperOwned,
   assertHelperUpdateReadback,
   assertNotificationOwned,
@@ -33,6 +34,7 @@ import {
   decodeAxiOutput,
   expectAbsentRest,
   expectDashboardAbsent,
+  expectEntityAbsent,
   expectHelperIdentitiesAbsent,
   expectOkRest,
   expectRegistryNameAbsent,
@@ -52,8 +54,17 @@ import {
   restResourceTarget,
   runDeviceLabelProbe,
   runEntityRegistryProbe,
+  slugifyObjectId,
   toError,
+  waitForAbsent,
 } from "./probes.ts";
+
+function requireBackupFiles(files: ReadonlyMap<string, string> | undefined, caseId: string): ReadonlyMap<string, string> {
+  if (files === undefined) {
+    throw new CommissioningError("INVALID_CONFIG", `Refused ${caseId}: harness pre-write backup files are unavailable`);
+  }
+  return files;
+}
 
 export function buildS8WriteCases(config: CommissioningConfig, runId: string): readonly CommissioningCase[] {
   const selectedDisposableDevice = defaultDisposableDeviceId(config);
@@ -82,7 +93,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
       id: "AC-011",
       writes: true,
       targets: [restResourceTarget(`state:${probeSensor}`, `/api/states/${probeSensor}`)],
-      run: async (client) => {
+      run: async (client, context) => {
         const attemptSensor = `${probeSensor}_${makeAttemptNonce()}`;
         const path = `/api/states/${attemptSensor}`;
         const attemptMarker = makeAttemptMarker(runId);
@@ -109,13 +120,25 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
               retryTransient404: primaryError !== undefined,
             });
             foreignPresent = cleaned.foreignPresent;
+            if (foreignPresent) {
+              cleanupError = new CommissioningError(
+                "UNEXPECTED_STATE_CHANGE",
+                `AC-011 cleanup unresolved: foreign object at ${path} is missing or has wrong ownership marker`,
+              );
+            }
           } catch (error) {
             cleanupError = toError(error);
           }
         }
         if (!foreignPresent && cleanupError === undefined) {
           try {
-            await expectAbsentRest(client, path, "AC-011", "after delete");
+            await waitForAbsent(
+              async () => {
+                await expectAbsentRest(client, path, "AC-011", "after delete");
+              },
+              "AC-011",
+              { waitMs: context.postCleanupWaitMs, pollMs: context.postCleanupPollMs },
+            );
           } catch (error) {
             verifyError = toError(error);
           }
@@ -127,15 +150,25 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
       id: "AC-028",
       writes: true,
       run: async (client) => {
-        await expectOkRest(client, "POST", `/api/events/ha_axi_probe_${runId}`, "AC-028", { probe: runId });
+        const eventType = `ha_axi_probe_${runId}`;
+        await assertEventHasNoListeners(client, eventType, "AC-028");
+        await expectOkRest(client, "POST", `/api/events/${eventType}`, "AC-028", { probe: runId });
       },
     },
     {
       id: "AC-029",
       writes: true,
+      yamlBacked: true,
       targets: [restResourceTarget(`script:${probeScript}`, `/api/config/script/config/${probeScript}`)],
-      run: async (client) => {
-        const backupSnapshot: BackupStoredConfigSnapshot = await verifyStoredConfigIdsFromBackup(client, config, "script", "AC-029");
+      run: async (client, context) => {
+        const backupFiles = requireBackupFiles(context.backupFiles, "AC-029");
+        const backupSnapshot: BackupStoredConfigSnapshot = await verifyStoredConfigIdsFromBackup(
+          client,
+          backupFiles,
+          "script",
+          "AC-029",
+          context.pythonBin,
+        );
         const attemptScript = `${probeScript}_${makeAttemptNonce()}`;
         const path = `/api/config/script/config/${attemptScript}`;
         const attemptMarker = makeAttemptMarker(runId);
@@ -161,14 +194,30 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
               retryTransient404: primaryError !== undefined,
             });
             foreignPresent = cleaned.foreignPresent;
+            if (foreignPresent) {
+              cleanupError = new CommissioningError(
+                "UNEXPECTED_STATE_CHANGE",
+                `AC-029 cleanup unresolved: foreign object at ${path} is missing or has wrong ownership marker`,
+              );
+            }
           } catch (error) {
             cleanupError = toError(error);
           }
         }
         if (!foreignPresent && cleanupError === undefined) {
           try {
-            await expectAbsentRest(client, path, "AC-029", "after delete");
-            await verifyStoredConfigByteIdentical(client, backupSnapshot, "AC-029", "after delete");
+            await waitForAbsent(
+              async () => {
+                await expectAbsentRest(client, path, "AC-029", "after delete");
+                await expectEntityAbsent(client, [`script.${attemptScript}`], "AC-029", "after delete", {
+                  platform: "script",
+                  uniqueIds: [attemptScript],
+                });
+              },
+              "AC-029",
+              { waitMs: context.postCleanupWaitMs, pollMs: context.postCleanupPollMs },
+            );
+            await verifyStoredConfigByteIdentical(client, backupSnapshot, "AC-029", "after delete", context.pythonBin);
           } catch (error) {
             verifyError = toError(error);
           }
@@ -179,9 +228,17 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
     {
       id: "AC-013",
       writes: true,
+      yamlBacked: true,
       targets: [restResourceTarget(`automation:${probeAutomation}`, `/api/config/automation/config/${probeAutomation}`)],
-      run: async (client) => {
-        const backupSnapshot: BackupStoredConfigSnapshot = await verifyStoredConfigIdsFromBackup(client, config, "automation", "AC-013");
+      run: async (client, context) => {
+        const backupFiles = requireBackupFiles(context.backupFiles, "AC-013");
+        const backupSnapshot: BackupStoredConfigSnapshot = await verifyStoredConfigIdsFromBackup(
+          client,
+          backupFiles,
+          "automation",
+          "AC-013",
+          context.pythonBin,
+        );
         await assertAllStoredConfigsHaveIds(client, "automation", "AC-013");
         const attemptAutomation = `${probeAutomation}_${makeAttemptNonce()}`;
         const path = `/api/config/automation/config/${attemptAutomation}`;
@@ -249,6 +306,12 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
                 retryTransient404: primaryError !== undefined,
               });
               foreignPresent = cleaned.foreignPresent;
+              if (foreignPresent) {
+                cleanupError = new CommissioningError(
+                  "UNEXPECTED_STATE_CHANGE",
+                  `AC-013 cleanup unresolved: foreign object at ${path} is missing or has wrong ownership marker`,
+                );
+              }
             } catch (error) {
               cleanupError = toError(error);
             }
@@ -256,8 +319,22 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
         }
         if (!foreignPresent && cleanupError === undefined) {
           try {
-            await expectAbsentRest(client, path, "AC-013", "after delete");
-            await verifyStoredConfigByteIdentical(client, backupSnapshot, "AC-013", "after delete");
+            await waitForAbsent(
+              async () => {
+                await expectAbsentRest(client, path, "AC-013", "after delete");
+                await expectEntityAbsent(
+                  client,
+                  [`automation.${slugifyObjectId(attemptAutomation)}`, `automation.${slugifyObjectId(`${attemptAutomation} updated`)}`],
+                  "AC-013",
+                  "after delete",
+                  { platform: "automation", uniqueIds: [attemptAutomation] },
+                  { domain: "automation", id: attemptAutomation },
+                );
+              },
+              "AC-013",
+              { waitMs: context.postCleanupWaitMs, pollMs: context.postCleanupPollMs },
+            );
+            await verifyStoredConfigByteIdentical(client, backupSnapshot, "AC-013", "after delete", context.pythonBin);
           } catch (error) {
             verifyError = toError(error);
           }
@@ -286,7 +363,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
           primaryError = toError(error);
         } finally {
           try {
-            await cleanupRegistryByExactName(client, "label", attemptLabel);
+            await cleanupRegistryByExactName(client, "label", attemptLabel, createdId);
           } catch (error) {
             cleanupError = toError(error);
           }
@@ -340,12 +417,12 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
           primaryError = toError(error);
         } finally {
           try {
-            await cleanupRegistryByExactName(client, "area", attemptArea);
+            await cleanupRegistryByExactName(client, "area", attemptArea, areaId);
           } catch (error) {
             cleanupError = toError(error);
           }
           try {
-            await cleanupRegistryByExactName(client, "floor", attemptFloor);
+            await cleanupRegistryByExactName(client, "floor", attemptFloor, floorId);
           } catch (error) {
             if (cleanupError === undefined) cleanupError = toError(error);
           }
@@ -360,7 +437,10 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
         }
         combineCaseErrors("AC-018", primaryError, cleanupError, verifyError);
 
-        await runEntityRegistryProbe(client, probeHelperP017e, probeLabelP017e);
+        await runEntityRegistryProbe(client, probeHelperP017e, probeLabelP017e, {
+          waitMs: context.postCleanupWaitMs,
+          pollMs: context.postCleanupPollMs,
+        });
         await runDeviceLabelProbe(client, context.disposableDeviceId, probeLabelP017d);
       },
     },
@@ -377,7 +457,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
       id: "AC-010",
       writes: true,
       targets: [helperTarget("input_boolean", [probeHelperAc010])],
-      run: async (client) => {
+      run: async (client, context) => {
         const attemptNonce = makeAttemptNonce();
         const attemptHelperName = `${probeHelperAc010}_${attemptNonce}`;
         const attemptNotificationId = `${probeNotificationAc010}_${attemptNonce}`;
@@ -439,23 +519,25 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
           } finally {
             try {
               const afterNotifs = await client.readNotifications();
-              const ownedNotif = afterNotifs.find(
-                (entry) => entry["notification_id"] === attemptNotificationId && entry["message"] === attemptMarker,
-              );
-              if (ownedNotif !== undefined) {
-                await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
-                  notification_id: attemptNotificationId,
-                });
-                const verifiedNotifs = await client.readNotifications();
-                if (
-                  verifiedNotifs.some(
-                    (entry) => entry["notification_id"] === attemptNotificationId && entry["message"] === attemptMarker,
-                  )
-                ) {
+              const matchingNotif = afterNotifs.find((entry) => entry["notification_id"] === attemptNotificationId);
+              if (matchingNotif !== undefined) {
+                if (matchingNotif["message"] !== attemptMarker) {
                   notifCleanupError = new CommissioningError(
                     "UNEXPECTED_STATE_CHANGE",
-                    `AC-010 probe notification ${attemptNotificationId} remained present after cleanup dismiss`,
+                    `AC-010 cleanup unresolved: foreign notification ${attemptNotificationId} is missing or has wrong ownership marker`,
                   );
+                } else {
+                  await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
+                    notification_id: attemptNotificationId,
+                  });
+                  const verifiedNotifs = await client.readNotifications();
+                  const remaining = verifiedNotifs.find((entry) => entry["notification_id"] === attemptNotificationId);
+                  if (remaining !== undefined) {
+                    notifCleanupError = new CommissioningError(
+                      "UNEXPECTED_STATE_CHANGE",
+                      `AC-010 cleanup unresolved: probe notification ${attemptNotificationId} remained present after cleanup dismiss`,
+                    );
+                  }
                 }
               }
             } catch (error) {
@@ -467,7 +549,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
           primaryError = toError(error);
         } finally {
           try {
-            cleanedHelperIds = await cleanupHelperByExactNames(client, "input_boolean", [attemptHelperName]);
+            cleanedHelperIds = await cleanupHelperByExactNames(client, "input_boolean", [attemptHelperName], helperId);
           } catch (error) {
             cleanupError = toError(error);
           }
@@ -475,10 +557,16 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
         const effectiveHelperId = helperId ?? cleanedHelperIds[0];
         if (cleanupError === undefined) {
           try {
-            await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010, attemptHelperName], "AC-010", "after delete", {
-              ...(effectiveHelperId === undefined ? {} : { id: effectiveHelperId }),
-              extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
-            });
+            await waitForAbsent(
+              async () => {
+                await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010, attemptHelperName], "AC-010", "after delete", {
+                  ...(effectiveHelperId === undefined ? {} : { id: effectiveHelperId }),
+                  extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
+                });
+              },
+              "AC-010",
+              { waitMs: context.postCleanupWaitMs, pollMs: context.postCleanupPollMs },
+            );
           } catch (error) {
             verifyError = toError(error);
           }
@@ -493,7 +581,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
         const name = `ha_axi_probe_${helper.type}_${runId}`;
         return helperTarget(helper.type, [name, `${name} updated`]);
       }),
-      run: async (client) => {
+      run: async (client, context) => {
         for (const helper of HELPER_TYPES) {
           const baseName = `ha_axi_probe_${helper.type}_${runId}`;
           const baseUpdatedName = `${baseName} updated`;
@@ -554,7 +642,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
           } finally {
             if (!deleted) {
               try {
-                cleanedIds = await cleanupHelperByExactNames(client, helper.type, [attemptName, attemptUpdatedName]);
+                cleanedIds = await cleanupHelperByExactNames(client, helper.type, [attemptName, attemptUpdatedName], createdId);
               } catch (error) {
                 cleanupError = toError(error);
               }
@@ -564,20 +652,26 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
             try {
               const effectiveId = createdId ?? cleanedIds[0];
               const observedEntityIds = [resolvedEntityId, postUpdateEntityId].filter((value): value is string => value !== undefined);
-              await expectHelperIdentitiesAbsent(client, helper.type, allNames, "AC-020", "after delete", {
-                ...(effectiveId === undefined ? {} : { id: effectiveId }),
-                extraEntityIds: observedEntityIds,
-              });
-              const postDomainStates = (await readStates(client, "AC-020"))
-                .filter((row) => row.entity_id.startsWith(`${helper.type}.`))
-                .map((row) => row.entity_id)
-                .filter((entityId) => !preDomainStates.has(entityId));
-              if (postDomainStates.length > 0) {
-                throw new CommissioningError(
-                  "UNEXPECTED_STATE_CHANGE",
-                  `AC-020 orphan runtime ${helper.type} entities remained present after delete: ${postDomainStates.join(", ")}`,
-                );
-              }
+              await waitForAbsent(
+                async () => {
+                  await expectHelperIdentitiesAbsent(client, helper.type, allNames, "AC-020", "after delete", {
+                    ...(effectiveId === undefined ? {} : { id: effectiveId }),
+                    extraEntityIds: observedEntityIds,
+                  });
+                  const postDomainStates = (await readStates(client, "AC-020"))
+                    .filter((row) => row.entity_id.startsWith(`${helper.type}.`))
+                    .map((row) => row.entity_id)
+                    .filter((entityId) => !preDomainStates.has(entityId));
+                  if (postDomainStates.length > 0) {
+                    throw new CommissioningError(
+                      "UNEXPECTED_STATE_CHANGE",
+                      `AC-020 orphan runtime ${helper.type} entities remained present after delete: ${postDomainStates.join(", ")}`,
+                    );
+                  }
+                },
+                "AC-020",
+                { waitMs: context.postCleanupWaitMs, pollMs: context.postCleanupPollMs },
+              );
             } catch (error) {
               verifyError = toError(error);
             }
@@ -719,6 +813,10 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
                   }
                 } else {
                   foreignPresent = true;
+                  cleanupError = new CommissioningError(
+                    "UNEXPECTED_STATE_CHANGE",
+                    `AC-022 cleanup unresolved: foreign dashboard ${createdUrlPath} is missing or has wrong ownership marker`,
+                  );
                 }
               }
             } catch (error) {
@@ -739,9 +837,17 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
     {
       id: "AC-030",
       writes: true,
+      yamlBacked: true,
       targets: [restResourceTarget(`scene:${probeScene}`, `/api/config/scene/config/${probeScene}`)],
-      run: async (client) => {
-        const backupSnapshot: BackupStoredConfigSnapshot = await verifyStoredConfigIdsFromBackup(client, config, "scene", "AC-030");
+      run: async (client, context) => {
+        const backupFiles = requireBackupFiles(context.backupFiles, "AC-030");
+        const backupSnapshot: BackupStoredConfigSnapshot = await verifyStoredConfigIdsFromBackup(
+          client,
+          backupFiles,
+          "scene",
+          "AC-030",
+          context.pythonBin,
+        );
         await assertAllStoredConfigsHaveIds(client, "scene", "AC-030");
         const attemptScene = `${probeScene}_${makeAttemptNonce()}`;
         const path = `/api/config/scene/config/${attemptScene}`;
@@ -765,14 +871,34 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
               retryTransient404: primaryError !== undefined,
             });
             foreignPresent = cleaned.foreignPresent;
+            if (foreignPresent) {
+              cleanupError = new CommissioningError(
+                "UNEXPECTED_STATE_CHANGE",
+                `AC-030 cleanup unresolved: foreign object at ${path} is missing or has wrong ownership marker`,
+              );
+            }
           } catch (error) {
             cleanupError = toError(error);
           }
         }
         if (!foreignPresent && cleanupError === undefined) {
           try {
-            await expectAbsentRest(client, path, "AC-030", "after delete");
-            await verifyStoredConfigByteIdentical(client, backupSnapshot, "AC-030", "after delete");
+            await waitForAbsent(
+              async () => {
+                await expectAbsentRest(client, path, "AC-030", "after delete");
+                await expectEntityAbsent(
+                  client,
+                  [`scene.${slugifyObjectId(attemptScene)}`, `scene.${slugifyObjectId(`${attemptScene} updated`)}`],
+                  "AC-030",
+                  "after delete",
+                  { platform: "scene", uniqueIds: [attemptScene] },
+                  { domain: "scene", id: attemptScene },
+                );
+              },
+              "AC-030",
+              { waitMs: context.postCleanupWaitMs, pollMs: context.postCleanupPollMs },
+            );
+            await verifyStoredConfigByteIdentical(client, backupSnapshot, "AC-030", "after delete", context.pythonBin);
           } catch (error) {
             verifyError = toError(error);
           }
@@ -784,15 +910,17 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
       id: "AC-024",
       writes: true,
       run: async (client) => {
+        const eventType = `ha_axi_probe_raw_${runId}`;
+        await assertEventHasNoListeners(client, eventType, "AC-024");
         await axiExpectError(
           client,
-          ["api", "POST", `/api/events/ha_axi_probe_raw_${runId}`, "--stdin"],
+          ["api", "POST", `/api/events/${eventType}`, "--stdin"],
           "WRITE_DISABLED",
           "AC-024",
           JSON.stringify({ probe: runId }),
           { readOnly: true },
         );
-        await expectOkRest(client, "POST", `/api/events/ha_axi_probe_raw_${runId}`, "AC-024", { probe: runId });
+        await expectOkRest(client, "POST", `/api/events/${eventType}`, "AC-024", { probe: runId });
       },
     },
     {
@@ -823,7 +951,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
           primaryError = toError(error);
         } finally {
           try {
-            await cleanupRegistryByExactName(client, "label", attemptLabel);
+            await cleanupRegistryByExactName(client, "label", attemptLabel, createdId);
           } catch (error) {
             cleanupError = toError(error);
           }

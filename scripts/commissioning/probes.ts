@@ -90,11 +90,60 @@ export function makeProbeDashboardUrlPath(runId: string): string {
 
 const CLEANUP_MAX_READ_ATTEMPTS = 3;
 const CLEANUP_RETRY_DELAY_MS = 25;
+const DEFAULT_WAIT_ABSENT_MS = 400;
+const DEFAULT_WAIT_POLL_MS = 25;
+const eventListenerSchema = z.object({ event: z.string(), listener_count: z.number().int().nonnegative() });
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+export async function waitForAbsent(
+  check: () => Promise<void>,
+  caseId: string,
+  options?: { readonly waitMs?: number; readonly pollMs?: number },
+): Promise<void> {
+  const waitMs = options?.waitMs ?? DEFAULT_WAIT_ABSENT_MS;
+  const pollMs = options?.pollMs ?? DEFAULT_WAIT_POLL_MS;
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      await check();
+      return;
+    } catch (error) {
+      if (!(error instanceof CommissioningError) || error.code !== "UNEXPECTED_STATE_CHANGE") throw error;
+      if (Date.now() >= deadline) {
+        throw new CommissioningError(
+          "UNEXPECTED_STATE_CHANGE",
+          `${caseId} cleanup unresolved after ${String(waitMs)}ms wait: ${error.message}`,
+        );
+      }
+      await delay(pollMs);
+    }
+  }
+}
+
+export async function assertEventHasNoListeners(client: LiveClient, eventType: string, caseId: string): Promise<void> {
+  const text = await expectOkRest(client, "GET", "/api/events", caseId);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} GET /api/events did not return JSON`);
+  }
+  const parsed = z.array(eventListenerSchema).safeParse(json);
+  if (!parsed.success) {
+    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} GET /api/events returned unexpected shape`);
+  }
+  const found = parsed.data.find((entry) => entry.event === eventType && entry.listener_count > 0);
+  if (found !== undefined) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `Refused ${caseId}: event type "${eventType}" has ${String(found.listener_count)} active listener(s)`,
+    );
+  }
 }
 
 export function combineCaseErrors(
@@ -308,17 +357,28 @@ export async function cleanupRegistryByExactName(
   client: LiveClient,
   kind: "label" | "area" | "floor",
   exactName: string,
+  expectedId?: string,
 ): Promise<readonly string[]> {
   const rows = await client.readRegistry(kind);
   const idKey = `${kind}_id`;
   const deletedIds: string[] = [];
+  let foreignFound = false;
   for (const row of rows) {
-    if (row["name"] !== exactName) continue;
     const id = row[idKey];
+    if (row["name"] !== exactName) {
+      if (expectedId !== undefined && id === expectedId) foreignFound = true;
+      continue;
+    }
     if (typeof id === "string" && id.length > 0) {
       await client.ws(`config/${kind}_registry/delete`, { [idKey]: id });
       deletedIds.push(id);
     }
+  }
+  if (foreignFound) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `cleanup unresolved: foreign ${kind} ${expectedId ?? ""} is missing or has wrong ownership marker`,
+    );
   }
   return deletedIds;
 }
@@ -327,16 +387,26 @@ export async function cleanupHelperByExactNames(
   client: LiveClient,
   type: HelperType,
   exactNames: readonly string[],
+  expectedId?: string,
 ): Promise<readonly string[]> {
   const rows = recordArraySchema.parse(await client.ws(`${type}/list`));
   const deletedIds: string[] = [];
+  let foreignFound = false;
   for (const row of rows) {
     const name = row["name"];
     const id = row["id"];
     if (typeof name === "string" && exactNames.includes(name) && typeof id === "string" && id.length > 0) {
       await client.ws(`${type}/delete`, { [`${type}_id`]: id });
       deletedIds.push(id);
+    } else if (expectedId !== undefined && id === expectedId) {
+      foreignFound = true;
     }
+  }
+  if (foreignFound) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `cleanup unresolved: foreign ${type} ${expectedId ?? ""} is missing or has wrong ownership marker`,
+    );
   }
   return deletedIds;
 }
@@ -660,6 +730,7 @@ export async function expectEntityAbsent(
   caseId: string,
   phase: string,
   identity?: { readonly platform: string; readonly uniqueIds: readonly string[] },
+  attributeIdMatch?: { readonly domain: string; readonly id: string },
 ): Promise<void> {
   const targetSet = new Set(entityIds.filter((id) => id.length > 0));
   const uniqueSet = new Set((identity?.uniqueIds ?? []).filter((id) => id.length > 0));
@@ -685,6 +756,16 @@ export async function expectEntityAbsent(
   for (const state of states) {
     if (targetSet.has(state.entity_id)) {
       throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} runtime state ${state.entity_id} is present (${phase})`);
+    }
+    if (
+      attributeIdMatch !== undefined &&
+      state.entity_id.startsWith(`${attributeIdMatch.domain}.`) &&
+      state.attributes?.["id"] === attributeIdMatch.id
+    ) {
+      throw new CommissioningError(
+        "UNEXPECTED_STATE_CHANGE",
+        `${caseId} runtime state ${state.entity_id} (id ${attributeIdMatch.id}) is present (${phase})`,
+      );
     }
   }
 }
@@ -824,7 +905,7 @@ export async function runDeviceLabelProbe(client: LiveClient, deviceId: string |
       }
     }
     try {
-      await cleanupRegistryByExactName(client, "label", attemptLabelName);
+      await cleanupRegistryByExactName(client, "label", attemptLabelName, createdLabelId);
     } catch (error) {
       if (cleanupError === undefined) cleanupError = toError(error);
     }
@@ -848,7 +929,12 @@ export async function runDeviceLabelProbe(client: LiveClient, deviceId: string |
   combineCaseErrors("P-017D", primaryError, cleanupError, verifyError);
 }
 
-export async function runEntityRegistryProbe(client: LiveClient, helperName: string, labelName: string): Promise<void> {
+export async function runEntityRegistryProbe(
+  client: LiveClient,
+  helperName: string,
+  labelName: string,
+  waitOptions?: { readonly waitMs?: number; readonly pollMs?: number },
+): Promise<void> {
   const attemptNonce = makeAttemptNonce();
   const attemptHelperName = `${helperName}_${attemptNonce}`;
   const attemptLabelName = `${labelName}_${attemptNonce}`;
@@ -905,32 +991,40 @@ export async function runEntityRegistryProbe(client: LiveClient, helperName: str
     primaryError = toError(error);
   } finally {
     try {
-      await cleanupHelperByExactNames(client, "input_boolean", [attemptHelperName]);
+      await cleanupHelperByExactNames(client, "input_boolean", [attemptHelperName], helperId);
     } catch (error) {
       cleanupError = toError(error);
     }
     try {
-      await cleanupRegistryByExactName(client, "label", attemptLabelName);
+      await cleanupRegistryByExactName(client, "label", attemptLabelName, labelId);
     } catch (error) {
       if (cleanupError === undefined) cleanupError = toError(error);
     }
   }
   let verifyError: Error | undefined;
-  try {
-    await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName, attemptHelperName], "AC-018", "after delete", {
-      ...(helperId === undefined ? {} : { id: helperId }),
-      extraEntityIds: [
-        expectedEntityId,
-        expectedRenamedEntityId,
-        attemptExpectedEntityId,
-        attemptExpectedRenamedEntityId,
-        entityId,
-        renamedEntityId,
-      ],
-    });
-    await expectRegistryNameAbsent(client, "label", attemptLabelName, "AC-018", "after delete", labelId);
-  } catch (error) {
-    verifyError = toError(error);
+  if (cleanupError === undefined) {
+    try {
+      await waitForAbsent(
+        async () => {
+          await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName, attemptHelperName], "AC-018", "after delete", {
+            ...(helperId === undefined ? {} : { id: helperId }),
+            extraEntityIds: [
+              expectedEntityId,
+              expectedRenamedEntityId,
+              attemptExpectedEntityId,
+              attemptExpectedRenamedEntityId,
+              entityId,
+              renamedEntityId,
+            ],
+          });
+          await expectRegistryNameAbsent(client, "label", attemptLabelName, "AC-018", "after delete", labelId);
+        },
+        "AC-018",
+        waitOptions,
+      );
+    } catch (error) {
+      verifyError = toError(error);
+    }
   }
   combineCaseErrors("AC-018", primaryError, cleanupError, verifyError);
 }

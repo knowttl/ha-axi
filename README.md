@@ -29,6 +29,7 @@ More Home Assistant commands arrive in later units; see the [implementation plan
 Requires Node `>=24.11.0` and pnpm `10.34.6` (Corepack reads `packageManager` from `package.json`).
 Development runs on Linux, including WSL 2.
 The test suite also needs `openssl` on `PATH` to create the fake Home Assistant server's test CA.
+Live commissioning runs that include YAML-backed probes (`AC-013`, `AC-029`, `AC-030`) require `python3` with `PyYAML==6.0.3` (matching Home Assistant Core 2026.11, pinned in [`scripts/commissioning/requirements.txt`](scripts/commissioning/requirements.txt); point `HA_AXI_COMMISSIONING_PYTHON` at a virtual environment's `python3` if the system interpreter carries a different version).
 
 ```sh
 pnpm install --frozen-lockfile --config.confirm-modules-purge=false

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { z } from "zod";
 import { grantIdSchema } from "../../src/core/registry/types.ts";
+import { assertHaYamlEnvironment, createAndLoadRunBackup } from "./backup-config.ts";
 
 export const RUN_ID_PATTERN = /^[a-z0-9][a-z0-9_]{0,31}$/;
 
@@ -42,17 +43,14 @@ export function assertValidRunId(runId: string): string {
   return runId;
 }
 
-export const commissioningConfigSchema = z.object({
+export const commissioningConfigSchema = z.strictObject({
   origin: z.url(),
   runId: z.string().regex(RUN_ID_PATTERN, "runId must be a 1-32 character lowercase slug of letters, digits and underscores"),
   tokenEnv: z.string().min(1).optional(),
   tokenFile: z.string().min(1).optional(),
   disposableDeviceId: z.string().min(1).optional(),
   disposableDeviceIds: z.array(z.string().min(1)).optional(),
-  backupId: z.string().min(1).optional(),
   backupAgentId: z.string().min(1).optional(),
-  backupArchivePath: z.string().min(1).optional(),
-  runStartedAt: z.string().min(1).optional(),
   allowWrites: z.boolean().default(false),
   cases: z.array(z.string().min(1)).optional(),
 });
@@ -116,12 +114,22 @@ export type LiveClient = {
   updateDeviceRegistry(deviceId: string | undefined, changes: Readonly<Record<string, unknown>>, probeId: string): Promise<unknown>;
 };
 
+export type CommissioningCaseContext = {
+  readonly runId: string;
+  readonly disposableDeviceId?: string;
+  readonly backupFiles?: ReadonlyMap<string, string>;
+  readonly pythonBin?: string;
+  readonly postCleanupWaitMs: number;
+  readonly postCleanupPollMs: number;
+};
+
 export type CommissioningCase = {
   readonly id: string;
   readonly writes: boolean;
+  readonly yamlBacked?: boolean;
   readonly deviceRegistryUpdate?: { readonly probeId: string; readonly deviceId?: string };
   readonly targets?: readonly TouchedTarget[];
-  readonly run: (client: LiveClient, context: { readonly runId: string; readonly disposableDeviceId?: string }) => Promise<void>;
+  readonly run: (client: LiveClient, context: CommissioningCaseContext) => Promise<void>;
 };
 
 export type CommissioningSummary = {
@@ -132,6 +140,8 @@ export type CommissioningSummary = {
 
 const DEFAULT_USER_AGENT = "ha-axi/commissioning";
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_POST_CLEANUP_WAIT_MS = 400;
+const DEFAULT_POST_CLEANUP_POLL_MS = 25;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CLI_ENTRY_PATH = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
 const ALL_WRITE_GRANTS: readonly string[] = grantIdSchema.options;
@@ -554,26 +564,36 @@ export async function runCommissioning(options: {
   readonly cases: readonly CommissioningCase[];
   readonly caFile?: string;
   readonly runAxi?: AxiCliRunner;
+  readonly pythonBin?: string;
+  readonly postCleanupWaitMs?: number;
+  readonly postCleanupPollMs?: number;
 }): Promise<CommissioningSummary> {
-  assertValidRunId(options.config.runId);
-  const allowedDevices = disposableDevices(options.config);
-  const selectedDisposableDevice = defaultDisposableDeviceId(options.config);
+  const runStartedAtMs = Date.now();
+  const parsedConfig = commissioningConfigSchema.safeParse(options.config);
+  if (!parsedConfig.success) {
+    const [issue] = parsedConfig.error.issues;
+    throw new CommissioningError("INVALID_CONFIG", `Invalid commissioning config: ${issue?.message ?? "schema mismatch"}`);
+  }
+  const config = parsedConfig.data;
+  assertValidRunId(config.runId);
+  const allowedDevices = disposableDevices(config);
+  const selectedDisposableDevice = defaultDisposableDeviceId(config);
   const client = createLiveClient({
-    origin: options.config.origin,
+    origin: config.origin,
     token: options.token,
     disposableDeviceIds: allowedDevices,
-    allowWrites: options.config.allowWrites,
+    allowWrites: config.allowWrites,
     ...(options.caFile === undefined ? {} : { caFile: options.caFile }),
     ...(options.runAxi === undefined ? {} : { runAxi: options.runAxi }),
   });
 
   let selected: readonly CommissioningCase[];
-  if (options.config.cases === undefined) {
+  if (config.cases === undefined) {
     selected = options.cases;
   } else {
     const byId = new Map(options.cases.map((item) => [item.id, item]));
     const picked: CommissioningCase[] = [];
-    for (const id of options.config.cases) {
+    for (const id of config.cases) {
       const found = byId.get(id);
       if (found === undefined) {
         throw new CommissioningError("INVALID_CONFIG", `Unknown commissioning case: ${id}`);
@@ -588,6 +608,11 @@ export async function runCommissioning(options: {
       const targetDevice = item.deviceRegistryUpdate.deviceId ?? selectedDisposableDevice;
       assertDisposableDevice(allowedDevices, targetDevice, item.deviceRegistryUpdate.probeId);
     }
+  }
+
+  const needsYamlBackup = selected.some((item) => item.yamlBacked === true);
+  if (needsYamlBackup) {
+    assertHaYamlEnvironment(options.pythonBin, "YAML-backed commissioning");
   }
 
   const baselineNotifications = await client.readNotifications();
@@ -628,7 +653,21 @@ export async function runCommissioning(options: {
     await verifyNotifications("during baseline collection");
   }
 
-  const verifyBaseline = async (caseId: string): Promise<void> => {
+  let backupFiles: ReadonlyMap<string, string> | undefined;
+  if (needsYamlBackup) {
+    const firstYamlWrite = selected.find((item) => item.yamlBacked === true && item.writes);
+    if (firstYamlWrite !== undefined && !config.allowWrites) {
+      throw new CommissioningError("INVALID_CONFIG", `Case ${firstYamlWrite.id} performs writes, but allowWrites is false`);
+    }
+    const backup = await createAndLoadRunBackup(client, {
+      runId: config.runId,
+      agentId: config.backupAgentId ?? "backup.local",
+      runStartedAtMs,
+    });
+    backupFiles = backup.files;
+  }
+
+  const verifyBaseline = async (caseId: string, isLastCase: boolean): Promise<void> => {
     await verifyNotifications(`after case ${caseId}`);
 
     for (const [key, baseline] of baselineTargets) {
@@ -640,11 +679,20 @@ export async function runCommissioning(options: {
         );
       }
     }
+
+    if (isLastCase) {
+      await verifyNotifications(`after target verification of case ${caseId}`);
+    }
   };
 
+  const postCleanupWaitMs = options.postCleanupWaitMs ?? DEFAULT_POST_CLEANUP_WAIT_MS;
+  const postCleanupPollMs = options.postCleanupPollMs ?? DEFAULT_POST_CLEANUP_POLL_MS;
   const completedCases: string[] = [];
-  for (const item of selected) {
-    if (item.writes && !options.config.allowWrites) {
+  for (let index = 0; index < selected.length; index += 1) {
+    const item = selected[index];
+    if (item === undefined) continue;
+    const isLastCase = index === selected.length - 1;
+    if (item.writes && !config.allowWrites) {
       throw new CommissioningError("INVALID_CONFIG", `Case ${item.id} performs writes, but allowWrites is false`);
     }
     if (item.writes) {
@@ -653,8 +701,12 @@ export async function runCommissioning(options: {
     let caseError: Error | undefined;
     try {
       await item.run(client, {
-        runId: options.config.runId,
+        runId: config.runId,
         ...(selectedDisposableDevice === undefined ? {} : { disposableDeviceId: selectedDisposableDevice }),
+        ...(backupFiles === undefined ? {} : { backupFiles }),
+        ...(options.pythonBin === undefined ? {} : { pythonBin: options.pythonBin }),
+        postCleanupWaitMs,
+        postCleanupPollMs,
       });
     } catch (error) {
       caseError = toError(error);
@@ -663,7 +715,7 @@ export async function runCommissioning(options: {
     let driftError: CommissioningError | undefined;
     let verifyError: Error | undefined;
     try {
-      await verifyBaseline(item.id);
+      await verifyBaseline(item.id, isLastCase);
     } catch (error) {
       if (error instanceof CommissioningError && error.code === "UNEXPECTED_STATE_CHANGE") {
         driftError = error;
@@ -694,7 +746,7 @@ export async function runCommissioning(options: {
   }
 
   return {
-    runId: options.config.runId,
+    runId: config.runId,
     completedCases,
     baselineNotificationCount: baselineNotifications.length,
   };

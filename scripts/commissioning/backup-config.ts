@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
-import { CommissioningError, type CommissioningConfig, type LiveClient } from "./harness.ts";
+import { CommissioningError, type LiveClient } from "./harness.ts";
 
 export type StoredConfigDomain = "automation" | "scene" | "script";
 
@@ -13,6 +12,8 @@ export type BackupStoredConfigSnapshot = {
   readonly entryIds: readonly string[];
   readonly storedText: string;
 };
+
+export const REQUIRED_PYYAML_VERSION = "6.0.3";
 
 const HA_YAML_SCRIPT = fileURLToPath(new URL("./ha_yaml.py", import.meta.url));
 const DOWNLOAD_MAX_ATTEMPTS = 3;
@@ -26,12 +27,53 @@ const ALLOWED_BACKUP_CONTENT_TYPES = new Set([
   "application/octet-stream",
 ]);
 
+const backupGenerateSchema = z.object({
+  backup_id: z.string().min(1).optional(),
+  slug: z.string().min(1).optional(),
+});
+
 const backupMetadataSchema = z.object({
   slug: z.string().min(1).optional(),
   backup_id: z.string().min(1).optional(),
   date: z.string().min(1),
   protected: z.boolean().optional(),
 });
+
+export function resolveCommissioningPython(pythonBin?: string, env: NodeJS.ProcessEnv = process.env): string {
+  const configured = pythonBin ?? env["HA_AXI_COMMISSIONING_PYTHON"];
+  const trimmed = configured?.trim() ?? "";
+  return trimmed.length > 0 ? trimmed : "python3";
+}
+
+export function assertHaYamlEnvironment(pythonBin?: string, caseId = "YAML-backed commissioning"): void {
+  const bin = resolveCommissioningPython(pythonBin);
+  let stdout: string;
+  try {
+    stdout = execFileSync(bin, ["-c", "import yaml; print(getattr(yaml, '__version__', ''))"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const code = typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+    if (code === "ENOENT") {
+      throw new CommissioningError(
+        "INVALID_CONFIG",
+        `Refused ${caseId}: python3 executable "${bin}" is not available; install Python 3 and PyYAML ${REQUIRED_PYYAML_VERSION} (see scripts/commissioning/requirements.txt)`,
+      );
+    }
+    throw new CommissioningError(
+      "INVALID_CONFIG",
+      `Refused ${caseId}: PyYAML ${REQUIRED_PYYAML_VERSION} is not available in "${bin}" (install scripts/commissioning/requirements.txt)`,
+    );
+  }
+  const actual = stdout.trim();
+  if (actual !== REQUIRED_PYYAML_VERSION) {
+    throw new CommissioningError(
+      "INVALID_CONFIG",
+      `Refused ${caseId}: PyYAML ${REQUIRED_PYYAML_VERSION} is required to match Home Assistant Core 2026.11, found ${actual.length > 0 ? actual : "(unknown)"} in "${bin}" (install scripts/commissioning/requirements.txt)`,
+    );
+  }
+}
 
 const inspectResultSchema = z.discriminatedUnion("ok", [
   z.object({
@@ -139,16 +181,28 @@ function normalizeConfigPath(raw: string): string {
 }
 
 export function parseTar(buffer: Buffer): ReadonlyMap<string, Buffer> {
-  if (buffer.byteLength < 512) {
-    throw new CommissioningError("UPSTREAM_ERROR", "Backup archive is too small to be a valid tar archive");
+  if (buffer.byteLength < 1024 || buffer.byteLength % 512 !== 0) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive is truncated or not aligned to 512-byte blocks");
   }
   const entries = new Map<string, Buffer>();
   let offset = 0;
   let pendingLongName: string | undefined;
   let pendingPaxPath: string | undefined;
+  let foundEndBlocks = false;
 
   while (offset + 512 <= buffer.byteLength) {
-    if (isZeroBlock(buffer, offset)) break;
+    if (isZeroBlock(buffer, offset)) {
+      if (offset + 1024 > buffer.byteLength || !isZeroBlock(buffer, offset + 512)) {
+        throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive is incomplete: truncated end-of-archive zero blocks");
+      }
+      for (let tail = offset + 1024; tail < buffer.byteLength; tail += 512) {
+        if (!isZeroBlock(buffer, tail)) {
+          throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive contains non-zero data after end-of-archive blocks");
+        }
+      }
+      foundEndBlocks = true;
+      break;
+    }
     verifyTarChecksum(buffer, offset);
     const namePart = readTarString(buffer, offset, 100);
     const size = readOctal(buffer, offset + 124, 12);
@@ -178,6 +232,12 @@ export function parseTar(buffer: Buffer): ReadonlyMap<string, Buffer> {
       entries.set(normalizeTarPath(rawName), content);
     }
   }
+  if (!foundEndBlocks) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive is incomplete: missing end-of-archive zero blocks");
+  }
+  if (pendingLongName !== undefined || pendingPaxPath !== undefined) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive has dangling extended header");
+  }
   if (entries.size === 0) {
     throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive contained no file entries");
   }
@@ -187,6 +247,7 @@ export function parseTar(buffer: Buffer): ReadonlyMap<string, Buffer> {
 export type BackupValidationOptions = {
   readonly expectedBackupId?: string;
   readonly minCreatedAtMs?: number;
+  readonly maxCreatedAtMs?: number;
   readonly caseId?: string;
 };
 
@@ -228,7 +289,7 @@ export function loadHomeAssistantBackupFiles(
   if (options.expectedBackupId !== undefined && archiveBackupId !== options.expectedBackupId) {
     throw new CommissioningError(
       "UNEXPECTED_STATE_CHANGE",
-      `Refused ${label}: backup archive ID "${archiveBackupId}" does not match configured backupId "${options.expectedBackupId}"`,
+      `Refused ${label}: backup archive ID "${archiveBackupId}" does not match requested backup ID "${options.expectedBackupId}"`,
     );
   }
   const createdMs = Date.parse(meta.data.date);
@@ -239,6 +300,13 @@ export function loadHomeAssistantBackupFiles(
     throw new CommissioningError(
       "UNEXPECTED_STATE_CHANGE",
       `Refused ${label}: backup "${archiveBackupId}" was created at ${meta.data.date}, before this run started`,
+    );
+  }
+  const maxCreatedAtMs = options.maxCreatedAtMs ?? Date.now();
+  if (createdMs > maxCreatedAtMs) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `Refused ${label}: backup "${archiveBackupId}" is dated ${meta.data.date}, which is in the future`,
     );
   }
 
@@ -262,10 +330,11 @@ export function loadHomeAssistantBackupFiles(
   return files;
 }
 
-function runHaYamlPython(payload: Readonly<Record<string, unknown>>, caseId: string): unknown {
+function runHaYamlPython(payload: Readonly<Record<string, unknown>>, caseId: string, pythonBin?: string): unknown {
+  const bin = resolveCommissioningPython(pythonBin);
   let stdout: string;
   try {
-    stdout = execFileSync("python3", [HA_YAML_SCRIPT], {
+    stdout = execFileSync(bin, [HA_YAML_SCRIPT], {
       input: JSON.stringify(payload),
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,
@@ -281,8 +350,8 @@ function runHaYamlPython(payload: Readonly<Record<string, unknown>>, caseId: str
   }
 }
 
-export function dumpHaYaml(data: unknown, caseId = "YAML dump"): string {
-  const raw = runHaYamlPython({ mode: "dump", data }, caseId);
+export function dumpHaYaml(data: unknown, caseId = "YAML dump", pythonBin?: string): string {
+  const raw = runHaYamlPython({ mode: "dump", data }, caseId, pythonBin);
   const parsed = dumpResultSchema.safeParse(raw);
   if (!parsed.success) {
     throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: unexpected response from YAML dumper`);
@@ -297,12 +366,13 @@ export function inspectStoredCollectionFromFiles(
   files: ReadonlyMap<string, string>,
   domain: StoredConfigDomain,
   caseId: string,
+  pythonBin?: string,
 ): BackupStoredConfigSnapshot {
   const filesRecord: Record<string, string> = {};
   for (const [key, value] of files) {
     filesRecord[key] = value;
   }
-  const raw = runHaYamlPython({ mode: "inspect", files: filesRecord, domain, caseId }, caseId);
+  const raw = runHaYamlPython({ mode: "inspect", files: filesRecord, domain, caseId }, caseId, pythonBin);
   const parsed = inspectResultSchema.safeParse(raw);
   if (!parsed.success) {
     throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: unexpected response from YAML inspector`);
@@ -366,6 +436,7 @@ export async function verifyStoredConfigByteIdentical(
   snapshot: BackupStoredConfigSnapshot,
   caseId: string,
   phase: string,
+  pythonBin?: string,
 ): Promise<void> {
   if (snapshot.domain === "script") {
     const entries: Record<string, unknown> = {};
@@ -389,7 +460,7 @@ export async function verifyStoredConfigByteIdentical(
       }
       entries[key] = parsed;
     }
-    const dumped = dumpHaYaml(entries, caseId);
+    const dumped = dumpHaYaml(entries, caseId, pythonBin);
     if (dumped !== snapshot.storedText) {
       throw new CommissioningError(
         "UNEXPECTED_STATE_CHANGE",
@@ -420,7 +491,7 @@ export async function verifyStoredConfigByteIdentical(
     }
     entries.push(parsed);
   }
-  const dumped = dumpHaYaml(entries, caseId);
+  const dumped = dumpHaYaml(entries, caseId, pythonBin);
   if (dumped !== snapshot.storedText) {
     throw new CommissioningError(
       "UNEXPECTED_STATE_CHANGE",
@@ -429,52 +500,42 @@ export async function verifyStoredConfigByteIdentical(
   }
 }
 
+export async function createAndLoadRunBackup(
+  client: LiveClient,
+  options: {
+    readonly runId: string;
+    readonly agentId: string;
+    readonly runStartedAtMs: number;
+  },
+): Promise<{ readonly backupId: string; readonly files: ReadonlyMap<string, string> }> {
+  const generated = await client.ws("backup/generate", {
+    name: `ha-axi S8 pre-commissioning ${options.runId}`,
+    agent_ids: [options.agentId],
+    include_homeassistant: true,
+  });
+  const parsed = backupGenerateSchema.safeParse(generated);
+  const backupId = parsed.success ? (parsed.data.backup_id ?? parsed.data.slug) : undefined;
+  if (backupId === undefined) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Refused pre-write backup: backup/generate did not return a backup_id or slug");
+  }
+  const archive = await downloadBackupArchive(client, backupId, options.agentId, "pre-write backup");
+  const files = loadHomeAssistantBackupFiles(archive, {
+    expectedBackupId: backupId,
+    minCreatedAtMs: options.runStartedAtMs,
+    maxCreatedAtMs: Date.now(),
+    caseId: "pre-write backup",
+  });
+  return { backupId, files };
+}
+
 export async function verifyStoredConfigIdsFromBackup(
   client: LiveClient,
-  config: CommissioningConfig,
+  files: ReadonlyMap<string, string>,
   domain: StoredConfigDomain,
   caseId: string,
+  pythonBin?: string,
 ): Promise<BackupStoredConfigSnapshot> {
-  if (config.runStartedAt === undefined) {
-    throw new CommissioningError(
-      "INVALID_CONFIG",
-      `Refused ${caseId}: runStartedAt is required to verify that the pre-write backup was created after this run started`,
-    );
-  }
-  const minCreatedAtMs = Date.parse(config.runStartedAt);
-  if (!Number.isFinite(minCreatedAtMs)) {
-    throw new CommissioningError(
-      "INVALID_CONFIG",
-      `Refused ${caseId}: runStartedAt "${config.runStartedAt}" is not a valid ISO-8601 timestamp`,
-    );
-  }
-
-  let archive: Buffer;
-  if (config.backupArchivePath !== undefined) {
-    try {
-      archive = readFileSync(config.backupArchivePath);
-    } catch {
-      throw new CommissioningError(
-        "INVALID_CONFIG",
-        `Refused ${caseId}: could not read configured backupArchivePath ${config.backupArchivePath}`,
-      );
-    }
-  } else if (config.backupId !== undefined) {
-    const agentId = config.backupAgentId ?? "backup.local";
-    archive = await downloadBackupArchive(client, config.backupId, agentId, caseId);
-  } else {
-    throw new CommissioningError(
-      "INVALID_CONFIG",
-      `Refused ${caseId}: stored ${domain} config cannot be inspected read-only without backupId or backupArchivePath`,
-    );
-  }
-
-  const files = loadHomeAssistantBackupFiles(archive, {
-    ...(config.backupId === undefined ? {} : { expectedBackupId: config.backupId }),
-    minCreatedAtMs,
-    caseId,
-  });
-  const snapshot = inspectStoredCollectionFromFiles(files, domain, caseId);
-  await verifyStoredConfigByteIdentical(client, snapshot, caseId, "before write");
+  const snapshot = inspectStoredCollectionFromFiles(files, domain, caseId, pythonBin);
+  await verifyStoredConfigByteIdentical(client, snapshot, caseId, "before write", pythonBin);
   return snapshot;
 }

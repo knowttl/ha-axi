@@ -34,10 +34,22 @@ def resolve_relative(current_dir: str, rel_path: str) -> str:
     return normalized
 
 
+def assert_no_ambiguous_yaml_stem(files: dict[str, str], target_path: str) -> None:
+    if target_path.endswith(".yaml"):
+        sibling = f"{target_path[:-5]}.yml"
+    elif target_path.endswith(".yml"):
+        sibling = f"{target_path[:-4]}.yaml"
+    else:
+        return
+    if sibling in files:
+        raise HaYamlError(f"Ambiguous YAML include: both {target_path} and {sibling} exist")
+
+
 def find_yaml_files(files: dict[str, str], directory: str) -> list[str]:
     prefix = f"{directory}/" if directory else ""
     matched: list[str] = []
-    for key in files:
+    seen_stems: dict[tuple[str, str], str] = {}
+    for key in sorted(files):
         if prefix and not key.startswith(prefix):
             continue
         rel = key[len(prefix):] if prefix else key
@@ -45,8 +57,16 @@ def find_yaml_files(files: dict[str, str], directory: str) -> list[str]:
         if any(part.startswith(".") for part in parts):
             continue
         if key.endswith(".yaml") or key.endswith(".yml"):
+            base = posixpath.basename(key)
+            stem = base[:-5] if base.endswith(".yaml") else base[:-4]
+            parent = posixpath.dirname(key)
+            stem_key = (parent, stem)
+            if stem_key in seen_stems:
+                raise HaYamlError(
+                    f"Ambiguous YAML include in {directory or '.'}: multiple files share stem '{stem}' ({seen_stems[stem_key]} and {key})"
+                )
+            seen_stems[stem_key] = key
             matched.append(key)
-    matched.sort()
     return matched
 
 
@@ -103,6 +123,7 @@ def load_yaml_file(
     def construct_include(loader: yaml.SafeLoader, node: yaml.Node) -> object:
         rel = require_scalar_str(loader, node, "!include")
         target = resolve_relative(current_dir, rel)
+        assert_no_ambiguous_yaml_stem(files, target)
         return load_yaml_file(files, target, next_visited, True)
 
     def construct_include_dir_list(loader: yaml.SafeLoader, node: yaml.Node) -> object:
@@ -132,10 +153,16 @@ def load_yaml_file(
         rel = require_scalar_str(loader, node, "!include_dir_named")
         target_dir = resolve_relative(current_dir, rel)
         result: dict[str, object] = {}
+        seen_names: dict[str, str] = {}
         for path in find_yaml_files(files, target_dir):
             loaded = load_yaml_file(files, path, next_visited, True)
             base = posixpath.basename(path)
             name = base[:-5] if base.endswith(".yaml") else base[:-4]
+            if name in seen_names:
+                raise HaYamlError(
+                    f"Ambiguous !include_dir_named stem '{name}': both {seen_names[name]} and {path} map to '{name}'"
+                )
+            seen_names[name] = path
             result[name] = loaded
         return result
 
@@ -149,7 +176,10 @@ def load_yaml_file(
                 continue
             if not isinstance(loaded, dict):
                 raise HaYamlError(f"!include_dir_merge_named target {path} is not a mapping")
-            result.update(loaded)
+            for key, val in loaded.items():
+                if key in result:
+                    raise HaYamlError(f"Ambiguous !include_dir_merge_named key '{key}' in {path}: duplicate key already defined")
+                result[key] = val
         return result
 
     def construct_secret(loader: yaml.SafeLoader, node: yaml.Node) -> object:
@@ -264,6 +294,7 @@ def inspect_domain_from_mapping(
 def inspect_backup(files: dict[str, str], domain: str, case_id: str) -> dict[str, object]:
     if "configuration.yaml" not in files:
         raise HaYamlError(f"Refused {case_id}: backup archive is missing configuration.yaml")
+    assert_no_ambiguous_yaml_stem(files, "configuration.yaml")
 
     config = load_yaml_file(files, "configuration.yaml", frozenset(), True)
     if config is None:
@@ -295,6 +326,7 @@ def inspect_backup(files: dict[str, str], domain: str, case_id: str) -> dict[str
         raise HaYamlError(
             f"Refused {case_id}: target file {target_file} is missing from the pre-write backup archive"
         )
+    assert_no_ambiguous_yaml_stem(files, target_file)
 
     stored_text = files[target_file]
     parsed_target = load_yaml_file(files, target_file, frozenset(), False)
