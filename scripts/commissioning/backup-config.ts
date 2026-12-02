@@ -36,10 +36,10 @@ const backupGenerateSchema = z.object({
 });
 
 const supervisorJobSchema = z.object({
-  uuid: z.string().min(1).optional(),
-  done: z.boolean().optional(),
+  uuid: z.string().min(1),
+  done: z.boolean(),
   reference: z.string().min(1).nullable().optional(),
-  errors: z.array(z.unknown()).optional(),
+  errors: z.array(z.unknown()),
 });
 
 const backupActionEventSchema = z.object({
@@ -51,6 +51,7 @@ const backupActionEventSchema = z.object({
 const backupInfoEntrySchema = z.object({
   backup_id: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+  date: z.string().min(1).optional(),
   agents: z.record(z.string(), z.unknown()).optional(),
   failed_agent_ids: z.array(z.string()).optional(),
   completed: z.boolean().optional(),
@@ -428,37 +429,70 @@ function assertBackupContentType(rawContentType: string, path: string, caseId: s
   }
 }
 
-async function downloadBackupArchive(client: LiveClient, backupId: string, agentId: string, caseId: string): Promise<Buffer> {
-  const path = `/api/backup/download/${encodeURIComponent(backupId)}?agent_id=${encodeURIComponent(agentId)}`;
+async function downloadBackupArchive(
+  client: LiveClient,
+  options: {
+    readonly backupId: string;
+    readonly agentId: string;
+    readonly deadline: number;
+    readonly timeoutMs: number;
+    readonly caseId: string;
+  },
+): Promise<Buffer> {
+  const path = `/api/backup/download/${encodeURIComponent(options.backupId)}?agent_id=${encodeURIComponent(options.agentId)}`;
   let lastStatus = 0;
   let lastError: Error | undefined;
   for (let attempt = 1; attempt <= DOWNLOAD_MAX_ATTEMPTS; attempt += 1) {
+    const remainingBefore = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
     try {
-      const response = await client.rest({ method: "GET", path });
+      const response = await client.rest({ method: "GET", path, timeoutMs: remainingBefore });
       lastStatus = response.status;
+      remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
       if (response.status >= 200 && response.status <= 299) {
-        assertBackupContentType(response.contentType, path, caseId);
+        assertBackupContentType(response.contentType, path, options.caseId);
         return response.body;
       }
       if ((response.status === 404 || response.status >= 500) && attempt < DOWNLOAD_MAX_ATTEMPTS) {
-        await delay(DOWNLOAD_RETRY_DELAY_MS * attempt);
+        const remainingBeforeRetry = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
+        const backoffMs = DOWNLOAD_RETRY_DELAY_MS * attempt;
+        if (backoffMs >= remainingBeforeRetry) {
+          throw new CommissioningError(
+            "UPSTREAM_ERROR",
+            `Refused ${options.caseId}: backup ${options.backupId} did not complete within ${String(options.timeoutMs)}ms`,
+          );
+        }
+        await delay(backoffMs);
         continue;
       }
       throw new CommissioningError(
         "UPSTREAM_ERROR",
-        `Refused ${caseId}: authenticated backup download ${path} returned HTTP ${String(response.status)}`,
+        `Refused ${options.caseId}: authenticated backup download ${path} returned HTTP ${String(response.status)}`,
       );
     } catch (error) {
       if (error instanceof CommissioningError) throw error;
+      if (Date.now() >= options.deadline) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Refused ${options.caseId}: backup ${options.backupId} did not complete within ${String(options.timeoutMs)}ms`,
+        );
+      }
       lastError = error instanceof Error ? error : new Error(String(error));
       if (attempt < DOWNLOAD_MAX_ATTEMPTS) {
-        await delay(DOWNLOAD_RETRY_DELAY_MS * attempt);
+        const remainingBeforeRetry = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
+        const backoffMs = DOWNLOAD_RETRY_DELAY_MS * attempt;
+        if (backoffMs >= remainingBeforeRetry) {
+          throw new CommissioningError(
+            "UPSTREAM_ERROR",
+            `Refused ${options.caseId}: backup ${options.backupId} did not complete within ${String(options.timeoutMs)}ms`,
+          );
+        }
+        await delay(backoffMs);
         continue;
       }
     }
   }
   const detail = lastError !== undefined ? lastError.message : `HTTP ${String(lastStatus)}`;
-  throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: authenticated backup download ${path} failed (${detail})`);
+  throw new CommissioningError("UPSTREAM_ERROR", `Refused ${options.caseId}: authenticated backup download ${path} failed (${detail})`);
 }
 
 export async function verifyStoredConfigByteIdentical(
@@ -578,22 +612,22 @@ async function resolveBackupIdFromJob(
     if (!parsed.success) {
       throw new CommissioningError(
         "UPSTREAM_ERROR",
-        `Refused ${options.caseId}: supervisor/api /jobs/${options.backupJobId} returned unexpected shape`,
+        `Refused ${options.caseId}: supervisor/api /jobs/${options.backupJobId} returned unexpected shape (requires uuid, done and errors)`,
       );
     }
-    if (parsed.data.uuid !== undefined && parsed.data.uuid !== options.backupJobId) {
+    if (parsed.data.uuid !== options.backupJobId) {
       throw new CommissioningError(
         "UPSTREAM_ERROR",
         `Refused ${options.caseId}: supervisor job uuid "${parsed.data.uuid}" does not match requested backup_job_id "${options.backupJobId}"`,
       );
     }
-    if (parsed.data.done === true) {
-      if ((parsed.data.errors?.length ?? 0) > 0) {
-        throw new CommissioningError(
-          "UPSTREAM_ERROR",
-          `Refused ${options.caseId}: backup job ${options.backupJobId} failed in Supervisor`,
-        );
-      }
+    if (parsed.data.errors.length > 0) {
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `Refused ${options.caseId}: backup job ${options.backupJobId} failed in Supervisor`,
+      );
+    }
+    if (parsed.data.done) {
       const reference = parsed.data.reference ?? undefined;
       if (reference === undefined) {
         throw new CommissioningError(
@@ -608,11 +642,13 @@ async function resolveBackupIdFromJob(
   }
 }
 
-async function waitForBackupCompletion(
+export async function waitForBackupCompletion(
   client: LiveClient,
   options: {
     readonly backupId: string;
     readonly agentId: string;
+    readonly runStartedAtMs: number;
+    readonly requireRowDate?: boolean;
     readonly deadline: number;
     readonly timeoutMs: number;
     readonly pollMs: number;
@@ -638,6 +674,21 @@ async function waitForBackupCompletion(
     if (!parsed.success) {
       throw new CommissioningError("UPSTREAM_ERROR", `Refused ${options.caseId}: backup/info returned unexpected shape`);
     }
+    if (
+      parsed.data.state !== "create_backup" &&
+      parsed.data.last_action_event?.manager_state === "create_backup" &&
+      parsed.data.last_action_event.state === "failed"
+    ) {
+      const reason = parsed.data.last_action_event.reason;
+      const detail = reason !== null && reason !== undefined && reason.length > 0 ? ` (${reason})` : "";
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `Refused ${options.caseId}: backup ${options.backupId} failed${detail}`,
+      );
+    }
+    const actionCompleted =
+      parsed.data.last_action_event?.manager_state !== "create_backup" ||
+      parsed.data.last_action_event.state === "completed";
     const entry = parsed.data.backups.find((row) => (row.backup_id ?? row.slug) === options.backupId);
     if (entry !== undefined) {
       if (entry.failed_agent_ids?.includes(options.agentId) === true) {
@@ -651,22 +702,38 @@ async function waitForBackupCompletion(
           ? entry.agents[options.agentId]
           : undefined;
       const agentReady = typeof agentRecord === "object" && agentRecord !== null && !Array.isArray(agentRecord);
-      const stateReady = parsed.data.state !== "create_backup";
+      const stateReady = parsed.data.state !== "create_backup" && actionCompleted;
       if (agentReady && stateReady && entry.completed !== false) {
+        if (entry.date === undefined) {
+          if (options.requireRowDate === true) {
+            throw new CommissioningError(
+              "UPSTREAM_ERROR",
+              `Refused ${options.caseId}: backup ${options.backupId} in backup/info is missing date metadata`,
+            );
+          }
+        } else {
+          const rowDateMs = Date.parse(entry.date);
+          if (!Number.isFinite(rowDateMs)) {
+            throw new CommissioningError(
+              "UPSTREAM_ERROR",
+              `Refused ${options.caseId}: backup ${options.backupId} date "${entry.date}" is not a valid timestamp`,
+            );
+          }
+          if (rowDateMs < options.runStartedAtMs) {
+            throw new CommissioningError(
+              "UNEXPECTED_STATE_CHANGE",
+              `Refused ${options.caseId}: backup ${options.backupId} in backup/info was created at ${entry.date}, before this run started`,
+            );
+          }
+          if (rowDateMs > Date.now()) {
+            throw new CommissioningError(
+              "UNEXPECTED_STATE_CHANGE",
+              `Refused ${options.caseId}: backup ${options.backupId} in backup/info is dated ${entry.date}, which is in the future`,
+            );
+          }
+        }
         return;
       }
-    }
-    if (
-      parsed.data.state !== "create_backup" &&
-      parsed.data.last_action_event?.manager_state === "create_backup" &&
-      parsed.data.last_action_event.state === "failed"
-    ) {
-      const reason = parsed.data.last_action_event.reason;
-      const detail = reason !== null && reason !== undefined && reason.length > 0 ? ` (${reason})` : "";
-      throw new CommissioningError(
-        "UPSTREAM_ERROR",
-        `Refused ${options.caseId}: backup ${options.backupId} failed${detail}`,
-      );
     }
     const remaining = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
     await delay(Math.min(options.pollMs, remaining));
@@ -719,13 +786,20 @@ export async function createAndLoadRunBackup(
   await waitForBackupCompletion(client, {
     backupId,
     agentId: options.agentId,
+    runStartedAtMs: options.runStartedAtMs,
+    requireRowDate: backupJobId !== undefined,
     deadline,
     timeoutMs,
     pollMs,
     caseId: "pre-write backup",
   });
-  remainingBeforeDeadline(deadline, timeoutMs, "pre-write backup", backupId);
-  const archive = await downloadBackupArchive(client, backupId, options.agentId, "pre-write backup");
+  const archive = await downloadBackupArchive(client, {
+    backupId,
+    agentId: options.agentId,
+    deadline,
+    timeoutMs,
+    caseId: "pre-write backup",
+  });
   const files = loadHomeAssistantBackupFiles(archive, {
     expectedBackupId: backupId,
     minCreatedAtMs: options.runStartedAtMs,

@@ -137,7 +137,7 @@ describe("attempt 14 backup completion regressions (item 6)", () => {
               backup_id: unrelatedBackupId,
               name: "unrelated existing backup",
               date: nowIso(),
-              agents: { "backup.local": { protected: false, size: 512 } },
+              agents: { "hassio.local": { protected: false, size: 512 } },
               failed_agent_ids: [],
             };
             if (backupInfoPolls === 1) {
@@ -175,7 +175,7 @@ describe("attempt 14 backup completion regressions (item 6)", () => {
                       backup_id: resolvedBackupId,
                       name: `ha-axi S8 pre-commissioning ${runId}`,
                       date: nowIso(),
-                      agents: { "backup.local": { protected: false, size: 1024 } },
+                      agents: { "hassio.local": { protected: false, size: 1024 } },
                       failed_agent_ids: [],
                     },
                   ],
@@ -197,7 +197,13 @@ describe("attempt 14 backup completion regressions (item 6)", () => {
     });
     servers.push(haosFake);
 
-    const haosConfig: CommissioningConfig = { origin: haosFake.origin, runId, allowWrites: true, cases: ["AC-029"] };
+    const haosConfig: CommissioningConfig = {
+      origin: haosFake.origin,
+      runId,
+      allowWrites: true,
+      backupAgentId: "hassio.local",
+      cases: ["AC-029"],
+    };
     const summary = await runCommissioning({
       config: haosConfig,
       token: TOKEN,
@@ -209,7 +215,7 @@ describe("attempt 14 backup completion regressions (item 6)", () => {
     });
     expect(summary.completedCases).toEqual(["AC-029"]);
     expect(supervisorEndpoints).toEqual([`/jobs/${jobId}`, `/jobs/${jobId}`]);
-    expect(haosFake.requests.some((req) => req.url.startsWith(`/api/backup/download/${resolvedBackupId}`))).toBe(true);
+    expect(haosFake.requests.some((req) => req.url === `/api/backup/download/${resolvedBackupId}?agent_id=hassio.local`)).toBe(true);
     expect(haosFake.requests.some((req) => req.url.startsWith(`/api/backup/download/${unrelatedBackupId}`))).toBe(false);
 
     const wrongJobFake = await startFakeHa({
@@ -244,7 +250,13 @@ describe("attempt 14 backup completion regressions (item 6)", () => {
     });
     servers.push(wrongJobFake);
 
-    const wrongJobConfig: CommissioningConfig = { origin: wrongJobFake.origin, runId, allowWrites: true, cases: ["AC-029"] };
+    const wrongJobConfig: CommissioningConfig = {
+      origin: wrongJobFake.origin,
+      runId,
+      allowWrites: true,
+      backupAgentId: "hassio.local",
+      cases: ["AC-029"],
+    };
     await expectCommissioningError(
       runCommissioning({
         config: wrongJobConfig,
@@ -510,6 +522,7 @@ describe("attempt 14 backup completion regressions (item 6)", () => {
                   backups: [
                     {
                       backup_id: delayedAgentId,
+                      date: nowIso(),
                       agents: {
                         "hassio.other": { protected: false, size: 1024 },
                         "backup.local": { protected: false, size: 1024 },
