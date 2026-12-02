@@ -91,9 +91,14 @@ function fullSuiteReason(file: string): string | undefined {
   return undefined;
 }
 
+function featureTestsFor(feature: string): readonly string[] | undefined {
+  return Object.hasOwn(FEATURE_TESTS, feature) ? FEATURE_TESTS[feature] : undefined;
+}
+
 export function selectTests(
   rawChangedFiles: readonly string[],
   availableTests: readonly string[],
+  relatedTests: readonly string[] = [],
 ): SelectionPlan {
   const changedFiles = [...new Set(rawChangedFiles.map(normalizePath).filter((file) => file.length > 0))].sort();
   if (changedFiles.length === 0) {
@@ -111,7 +116,7 @@ export function selectTests(
 
   const availableSet = new Set(availableTests);
   const commissioningTests = availableTests.filter((test) => /^test\/live-commissioning.*\.test\.ts$/.test(test));
-  const selected = new Set<string>();
+  const selected = new Set<string>(relatedTests.map(normalizePath).filter((test) => availableSet.has(test)));
 
   for (const file of changedFiles) {
     if (isDocsOnlyFile(file)) continue;
@@ -139,7 +144,7 @@ export function selectTests(
       if (feature === undefined) {
         return { mode: "full", reason: `unmapped feature file: ${file}`, changedFiles, tests: [...availableTests] };
       }
-      const mapped = FEATURE_TESTS[feature];
+      const mapped = featureTestsFor(feature);
       if (mapped === undefined) {
         return { mode: "full", reason: `unmapped feature file: ${file}`, changedFiles, tests: [...availableTests] };
       }
@@ -180,19 +185,41 @@ function gitLines(args: readonly string[], cwd: string): string[] {
   return output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
 }
 
-export function changedFilesSince(baseRef: string, cwd: string): { readonly ok: true; readonly files: string[] } | { readonly ok: false; readonly reason: string } {
+export function changedFilesSince(
+  baseRef: string,
+  cwd: string,
+): { readonly ok: true; readonly mergeBase: string; readonly files: string[] } | { readonly ok: false; readonly reason: string } {
   try {
     const mergeBase = execFileSync("git", ["merge-base", baseRef, "HEAD"], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
-    const diffed = gitLines(["diff", "--name-only", mergeBase], cwd);
+    const diffed = gitLines(["diff", "--name-only", "--no-renames", mergeBase], cwd);
     const untracked = gitLines(["ls-files", "--others", "--exclude-standard"], cwd);
-    return { ok: true, files: [...new Set([...diffed, ...untracked])].sort() };
+    return { ok: true, mergeBase, files: [...new Set([...diffed, ...untracked])].sort() };
   } catch {
     return { ok: false, reason: `unable to diff against ${baseRef}` };
   }
+}
+
+export function vitestChangedTests(
+  mergeBase: string,
+  cwd: string,
+): { readonly ok: true; readonly tests: string[] } | { readonly ok: false; readonly reason: string } {
+  const result = spawnSync("pnpm", ["exec", "vitest", "list", "--changed", mergeBase, "--filesOnly"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (result.error !== undefined || result.status !== 0) {
+    return { ok: false, reason: "vitest dependency discovery failed" };
+  }
+  const tests = result.stdout
+    .split(/\r?\n/)
+    .map((line) => normalizePath(line.trim()))
+    .filter((line) => line.length > 0);
+  return { ok: true, tests };
 }
 
 function parseArgs(argv: readonly string[]): { readonly baseRef: string; readonly dryRun: boolean; readonly cwd: string } {
@@ -226,13 +253,24 @@ function runPnpm(args: readonly string[], cwd: string): number {
   return result.status ?? 1;
 }
 
+function buildPlan(baseRef: string, cwd: string, availableTests: readonly string[]): SelectionPlan {
+  const diff = changedFilesSince(baseRef, cwd);
+  if (!diff.ok) {
+    return { mode: "full", reason: diff.reason, changedFiles: [], tests: availableTests };
+  }
+  const initial = selectTests(diff.files, availableTests);
+  if (initial.mode !== "selective") return initial;
+  const related = vitestChangedTests(diff.mergeBase, cwd);
+  if (!related.ok) {
+    return { mode: "full", reason: related.reason, changedFiles: initial.changedFiles, tests: availableTests };
+  }
+  return selectTests(diff.files, availableTests, related.tests);
+}
+
 function main(argv: readonly string[]): number {
   const { baseRef, dryRun, cwd } = parseArgs(argv);
   const availableTests = listTestFiles(cwd);
-  const diff = changedFilesSince(baseRef, cwd);
-  const plan: SelectionPlan = diff.ok
-    ? selectTests(diff.files, availableTests)
-    : { mode: "full", reason: diff.reason, changedFiles: [], tests: availableTests };
+  const plan = buildPlan(baseRef, cwd, availableTests);
 
   process.stdout.write(`test:selective [${plan.mode}] ${plan.reason}\n`);
   if (plan.mode === "none" || plan.mode === "docs-only") {

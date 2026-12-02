@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -47,11 +47,16 @@ function initGitFixture(): string {
   mkdirSync(join(dir, "src/features/dashboards"), { recursive: true });
   mkdirSync(join(dir, "src/core/transport"), { recursive: true });
   mkdirSync(join(dir, "test"), { recursive: true });
+  writeFileSync(join(dir, ".gitignore"), "node_modules\n");
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
+  writeFileSync(join(dir, "vitest.config.ts"), 'export default { test: { include: ["test/**/*.test.ts"] } };\n');
   writeFileSync(join(dir, "docs/guide.md"), "initial\n");
   writeFileSync(join(dir, "src/features/dashboards/commands.ts"), "export const x = 1;\n");
   writeFileSync(join(dir, "src/core/transport/rest.ts"), "export const y = 1;\n");
   writeFileSync(join(dir, "test/dashboards.test.ts"), "export {};\n");
+  writeFileSync(join(dir, "test/extra-importer.test.ts"), 'import { x } from "../src/features/dashboards/commands.ts";\nexport const seen = x;\n');
   writeFileSync(join(dir, "test/cli.test.ts"), "export {};\n");
+  symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"), "dir");
   git(["add", "."], dir);
   git(["commit", "-m", "init"], dir);
   git(["update-ref", "refs/remotes/origin/main", "HEAD"], dir);
@@ -98,6 +103,13 @@ describe("test:selective selection policy", () => {
     expect(plan.tests).toEqual(["test/dashboards.test.ts"]);
   });
 
+  it("unions Vitest dependency-graph matches with indirect feature tests", () => {
+    const available = [...ALL_TESTS, "test/extra-importer.test.ts"].sort();
+    const plan = selectTests(["src/features/dashboards/commands.ts"], available, ["test/extra-importer.test.ts"]);
+    expect(plan.mode).toBe("selective");
+    expect(plan.tests).toEqual(["test/dashboards.test.ts", "test/extra-importer.test.ts"]);
+  });
+
   it("adds CLI and Artium contract tests when a feature descriptor changes", () => {
     const plan = selectTests(["src/features/dashboards/feature.ts"], ALL_TESTS);
     expect(plan.mode).toBe("selective");
@@ -141,8 +153,11 @@ describe("test:selective selection policy", () => {
     "scripts/test-selective.ts",
     ".github/workflows/release-please.yml",
     "src/features/unknown/commands.ts",
+    "src/features/constructor/commands.ts",
+    "src/features/toString/commands.ts",
+    "src/features/__proto__/commands.ts",
     "test/deleted-suite.test.ts",
-  ])("falls back to the full suite for build, gate or unmapped file %s", (file) => {
+  ])("falls back to the full suite for build, gate, inherited-key or unmapped file %s", (file) => {
     const plan = selectTests([file], ALL_TESTS);
     expect(plan.mode).toBe("full");
     expect(plan.tests).toEqual(ALL_TESTS);
@@ -156,7 +171,7 @@ describe("test:selective selection policy", () => {
 });
 
 describe("test:selective CLI against a git repo", () => {
-  it("detects leaf, shared, docs-only and missing-base diffs", async () => {
+  it("detects leaf with transitive imports, shared, docs-only and missing-base diffs", async () => {
     const dir = initGitFixture();
 
     const clean = await runNode(["scripts/test-selective.ts", "--dry-run", "--cwd", dir]);
@@ -173,7 +188,7 @@ describe("test:selective CLI against a git repo", () => {
     const leaf = await runNode(["scripts/test-selective.ts", "--dry-run", "--cwd", dir]);
     expect(leaf.code).toBe(0);
     expect(leaf.stdout).toContain("test:selective [selective]");
-    expect(leaf.stdout).toContain("test/dashboards.test.ts");
+    expect(leaf.stdout).toContain("test:selective: running test/dashboards.test.ts test/extra-importer.test.ts");
 
     writeFileSync(join(dir, "src/core/transport/rest.ts"), "export const y = 2;\n");
     const shared = await runNode(["scripts/test-selective.ts", "--dry-run", "--cwd", dir]);
@@ -185,5 +200,15 @@ describe("test:selective CLI against a git repo", () => {
     expect(missingBase.code).toBe(0);
     expect(missingBase.stdout).toContain("test:selective [full]");
     expect(missingBase.stdout).toContain("unable to diff against origin/does-not-exist");
+  });
+
+  it("falls back to the full suite when a shared file is renamed into docs/", async () => {
+    const dir = initGitFixture();
+    git(["mv", "src/core/transport/rest.ts", "docs/rest.ts"], dir);
+
+    const renamed = await runNode(["scripts/test-selective.ts", "--dry-run", "--cwd", dir]);
+    expect(renamed.code).toBe(0);
+    expect(renamed.stdout).toContain("test:selective [full]");
+    expect(renamed.stdout).toContain("shared path changed: src/core/transport/rest.ts");
   });
 });

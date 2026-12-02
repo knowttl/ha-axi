@@ -29,7 +29,8 @@ After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run re
 
 ## Selective tests
 
-`pnpm run test:selective` inspects the git diff against `origin/main` (including staged, unstaged and untracked files) and runs `typecheck`, `lint` and only the offline Vitest files affected by the change.
+`pnpm run test:selective` inspects the git diff against `origin/main` (with rename detection disabled, including staged, unstaged and untracked files) and runs `typecheck`, `lint` and only the offline Vitest files affected by the change.
+Selective runs combine Vitest's module-graph discovery (`vitest list --changed`) with the explicit feature-to-test map for subprocess CLI tests so both direct imports and CLI-invoked features are covered.
 Docs-only diffs (`docs/`, `README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE`) skip `typecheck`, `lint` and tests and report why.
 Changes to shared or core paths (`src/cli.ts`, `src/core/`, `src/generated/`, `test/support/`, `test/fixtures/`, `test/rule-proofs/`, `package.json`, `pnpm-lock.yaml`, `vitest.config.ts`, `tsconfig*.json`, `eslint.config.ts`, `artium-inventory.json`, `axi-credential.schema.json`, build or gate scripts, or any unmapped file) fall back to the full offline Vitest suite.
 The live commissioning scripts are never executed against a live Home Assistant; changes to `scripts/live-commissioning.ts` or `scripts/commissioning/` run only the offline `test/live-commissioning*.test.ts` Vitest files.
