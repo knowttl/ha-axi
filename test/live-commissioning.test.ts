@@ -356,14 +356,174 @@ describe("live commissioning harness", () => {
     expect(mutateOnFail).toBe(true);
   });
 
-  it("exposes and routes all documented standalone S8 replay and write cases through the guarded runner", async () => {
+  it("exposes and routes documented standalone S8 replay and write checks including AC-012, AC-014, AC-018 P-017E, AC-010 notification guard, AC-029 target drift, and P-017D cleanup on failure", async () => {
+    const device: { id: string; name: string; labels: string[]; modified_at: number } = {
+      id: "disp_1",
+      name: "Disposable",
+      labels: [],
+      modified_at: 1700000000,
+    };
+    let floors: { floor_id: string; name: string }[] = [];
+    let areas: { area_id: string; name: string }[] = [];
+    let labels: { label_id: string; name: string }[] = [];
+    let helpers: { id: string; name: string }[] = [];
+    let entities: { entity_id: string; labels: string[] }[] = [];
+    const notifications: { notification_id: string; message: string }[] = [];
+    let failFirstDeviceUpdate = false;
+    let deviceUpdateCount = 0;
+    const ref: { server?: FakeHa } = {};
+
+    const entityUpdateFrameSchema = z.object({
+      type: z.literal("config/entity_registry/update"),
+      entity_id: z.string(),
+      labels: z.array(z.string()).optional(),
+      new_entity_id: z.string().optional(),
+    });
+    const nameFrameSchema = z.object({ name: z.string() });
+    const floorDeleteSchema = z.object({ floor_id: z.string() });
+    const areaDeleteSchema = z.object({ area_id: z.string() });
+    const helperDeleteSchema = z.object({ input_boolean_id: z.string() });
+
+    const fake = await startFakeHa({
+      token: TOKEN,
+      routes: {
+        "GET /api/states": {
+          status: 200,
+          json: [
+            { entity_id: "automation.morning", attributes: { id: "auto_1" } },
+            { entity_id: "script.night_mode", attributes: {} },
+          ],
+        },
+        "GET /api/config/automation/config/auto_1": { status: 200, json: { id: "auto_1", alias: "Morning" } },
+        "GET /api/config/script/config/night_mode": { status: 200, json: { alias: "Night mode", sequence: [] } },
+        "GET /api/config/script/config/ha_axi_probe_20261201_s8": {
+          status: 404,
+          text: "404: Not Found",
+          next: {
+            status: 404,
+            text: "404: Not Found",
+            next: { status: 200, json: { alias: "residual" } },
+          },
+        },
+        "POST /api/config/script/config/ha_axi_probe_20261201_s8": {
+          status: 500,
+          text: "timeout after write",
+        },
+      },
+      ws: {
+        "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
+        "trace/list": { frames: (id) => [{ id, type: "result", success: true, result: [{ run_id: "run_1" }] }] },
+        "trace/get": { frames: (id) => [{ id, type: "result", success: true, result: { run_id: "run_1" } }] },
+        "config/floor_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(floors) }] },
+        "config/floor_registry/create": {
+          frames: (id) => {
+            const parsed = nameFrameSchema.safeParse(ref.server?.messages.at(-1));
+            const item = { floor_id: "floor_1", name: parsed.success ? parsed.data.name : "floor" };
+            floors.push(item);
+            return [{ id, type: "result", success: true, result: structuredClone(item) }];
+          },
+        },
+        "config/floor_registry/update": { frames: (id) => [{ id, type: "result", success: true, result: floors[0] ?? null }] },
+        "config/floor_registry/delete": {
+          frames: (id) => {
+            const parsed = floorDeleteSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success) floors = floors.filter((row) => row.floor_id !== parsed.data.floor_id);
+            return [{ id, type: "result", success: true, result: null }];
+          },
+        },
+        "config/area_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(areas) }] },
+        "config/area_registry/create": {
+          frames: (id) => {
+            const parsed = nameFrameSchema.safeParse(ref.server?.messages.at(-1));
+            const item = { area_id: "area_1", name: parsed.success ? parsed.data.name : "area" };
+            areas.push(item);
+            return [{ id, type: "result", success: true, result: structuredClone(item) }];
+          },
+        },
+        "config/area_registry/update": { frames: (id) => [{ id, type: "result", success: true, result: areas[0] ?? null }] },
+        "config/area_registry/delete": {
+          frames: (id) => {
+            const parsed = areaDeleteSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success) areas = areas.filter((row) => row.area_id !== parsed.data.area_id);
+            return [{ id, type: "result", success: true, result: null }];
+          },
+        },
+        "config/label_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(labels) }] },
+        "config/label_registry/create": {
+          frames: (id) => {
+            const parsed = nameFrameSchema.safeParse(ref.server?.messages.at(-1));
+            const item = { label_id: `lbl_${String(labels.length + 1)}`, name: parsed.success ? parsed.data.name : "lbl" };
+            labels.push(item);
+            return [{ id, type: "result", success: true, result: structuredClone(item) }];
+          },
+        },
+        "config/label_registry/delete": {
+          frames: (id) => {
+            const parsed = labelDeleteFrameSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success) labels = labels.filter((row) => row.label_id !== parsed.data.label_id);
+            return [{ id, type: "result", success: true, result: null }];
+          },
+        },
+        "input_boolean/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(helpers) }] },
+        "input_boolean/create": {
+          frames: (id) => {
+            const parsed = nameFrameSchema.safeParse(ref.server?.messages.at(-1));
+            const item = { id: "probe_bool", name: parsed.success ? parsed.data.name : "probe_bool" };
+            helpers.push(item);
+            entities.push({ entity_id: `input_boolean.${item.id}`, labels: [] });
+            return [{ id, type: "result", success: true, result: structuredClone(item) }];
+          },
+        },
+        "input_boolean/delete": {
+          frames: (id) => {
+            const parsed = helperDeleteSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success) {
+              helpers = helpers.filter((row) => row.id !== parsed.data.input_boolean_id);
+              entities = entities.filter((row) => !row.entity_id.startsWith(`input_boolean.${parsed.data.input_boolean_id}`));
+            }
+            return [{ id, type: "result", success: true, result: null }];
+          },
+        },
+        "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(entities) }] },
+        "config/entity_registry/update": {
+          frames: (id) => {
+            const parsed = entityUpdateFrameSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success) {
+              const target = entities.find((row) => row.entity_id === parsed.data.entity_id);
+              if (target !== undefined) {
+                if (parsed.data.labels !== undefined) target.labels = [...parsed.data.labels];
+                if (parsed.data.new_entity_id !== undefined) target.entity_id = parsed.data.new_entity_id;
+              }
+            }
+            return [{ id, type: "result", success: true, result: entities[0] ?? null }];
+          },
+        },
+        "config/device_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [structuredClone(device)] }] },
+        "config/device_registry/update": {
+          frames: (id) => {
+            deviceUpdateCount += 1;
+            const parsed = deviceUpdateFrameSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success && parsed.data.device_id === device.id && parsed.data.labels !== undefined) {
+              device.labels = [...parsed.data.labels];
+              device.modified_at += 5;
+            }
+            if (failFirstDeviceUpdate && deviceUpdateCount === 1) {
+              return [{ id, type: "result", success: false, error: { code: "unknown_error", message: "write timed out after apply" } }];
+            }
+            return [{ id, type: "result", success: true, result: structuredClone(device) }];
+          },
+        },
+      },
+    });
+    ref.server = fake;
+    servers.push(fake);
+
     const allIds = buildS8Cases({
-      origin: "https://127.0.0.1:8123",
-      runId: "20261201_all",
+      origin: fake.origin,
+      runId: "20261201_s8",
       allowWrites: true,
       disposableDeviceId: "disp_1",
     }).map((item) => item.id);
-
     for (const expectedId of [
       "AC-001", "AC-002", "AC-003", "AC-004", "AC-005", "AC-006", "AC-031", "AC-007", "AC-009",
       "AC-012", "AC-014", "AC-015", "AC-016", "AC-019", "AC-021", "AC-023", "AC-025", "AC-027",
@@ -373,48 +533,44 @@ describe("live commissioning harness", () => {
       expect(allIds).toContain(expectedId);
     }
 
-    let labels: { label_id: string; name: string }[] = [];
-    const ref: { server?: FakeHa } = {};
-    const fake = await startFakeHa({
-      token: TOKEN,
-      routes: {},
-      ws: {
-        "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
-        "config/label_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(labels) }] },
-        "config/label_registry/create": {
-          frames: (id) => {
-            const parsed = labelCreateFrameSchema.safeParse(ref.server?.messages.at(-1));
-            const created = { label_id: "ac017_label", name: parsed.success ? parsed.data.name : "probe" };
-            labels.push(created);
-            return [{ id, type: "result", success: true, result: structuredClone(created) }];
-          },
-        },
-        "config/label_registry/update": { frames: (id) => [{ id, type: "result", success: true, result: labels[0] ?? null }] },
-        "config/label_registry/delete": {
-          frames: (id) => {
-            const parsed = labelDeleteFrameSchema.safeParse(ref.server?.messages.at(-1));
-            if (parsed.success) labels = labels.filter((entry) => entry.label_id !== parsed.data.label_id);
-            return [{ id, type: "result", success: true, result: null }];
-          },
-        },
-      },
-    });
-    ref.server = fake;
-    servers.push(fake);
-
     const dir = makeTempDir();
     const configPath = writeConfig(dir, {
       origin: fake.origin,
-      runId: "20261201_ac017",
+      runId: "20261201_s8",
       tokenEnv: "HA_COMMISSIONING_TOKEN",
+      disposableDeviceId: "disp_1",
       allowWrites: true,
-      cases: ["AC-017"],
+      cases: ["AC-012", "AC-014", "AC-018"],
     });
-    const run = await runNode(
-      ["scripts/live-commissioning.ts", "--config", configPath],
-      isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN }),
-    );
-    expect(run.code).toBe(0);
-    expect(summarySchema.parse(JSON.parse(run.stdout)).completedCases).toEqual(["AC-017"]);
+    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
+
+    const replayAndAc018 = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
+    expect(replayAndAc018.code).toBe(0);
+    expect(summarySchema.parse(JSON.parse(replayAndAc018.stdout)).completedCases).toEqual(["AC-012", "AC-014", "AC-018"]);
+    expect(fake.requests.some((req) => req.url === "/api/config/automation/config/auto_1")).toBe(true);
+    expect(fake.requests.some((req) => req.url === "/api/config/script/config/night_mode")).toBe(true);
+    expect(fake.messages.some((msg) => entityUpdateFrameSchema.safeParse(msg).success)).toBe(true);
+
+    notifications.push({ notification_id: "ha_axi_probe_20261201_s8", message: "preexisting" });
+    const ac010Conflict = await runNode(["scripts/live-commissioning.ts", "--config", configPath, "--cases", "AC-010"], env);
+    expect(ac010Conflict.code).toBe(1);
+    expect(ac010Conflict.stderr).toContain("UNEXPECTED_STATE_CHANGE");
+    expect(ac010Conflict.stderr).toContain("already exists before creation");
+    expect(fake.requests.some((req) => req.url.includes("persistent_notification"))).toBe(false);
+    notifications.length = 0;
+
+    const ac029Ambiguous = await runNode(["scripts/live-commissioning.ts", "--config", configPath, "--cases", "AC-029"], env);
+    expect(ac029Ambiguous.code).toBe(1);
+    expect(ac029Ambiguous.stderr).toContain("UNEXPECTED_STATE_CHANGE");
+    expect(ac029Ambiguous.stderr).toContain("script:ha_axi_probe_20261201_s8");
+    expect(ac029Ambiguous.stderr).toContain("returned HTTP 500");
+
+    failFirstDeviceUpdate = true;
+    deviceUpdateCount = 0;
+    const p017dCleanup = await runNode(["scripts/live-commissioning.ts", "--config", configPath, "--cases", "P-017D"], env);
+    expect(p017dCleanup.code).toBe(1);
+    expect(p017dCleanup.stderr).toContain("write timed out after apply");
+    expect(device.labels).toEqual([]);
+    expect(labels).toEqual([]);
   });
 });
