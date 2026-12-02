@@ -45,6 +45,7 @@
     "rule-proofs": "node scripts/rule-proofs.ts",
     "check:artium": "node scripts/artium.ts",
     "test": "vitest run",
+    "test:selective": "node scripts/test-selective.ts",
     "prepack": "pnpm run build"
   },
   "dependencies": {
