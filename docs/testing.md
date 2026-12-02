@@ -27,6 +27,13 @@ The gate prints `check passed` or `check failed` after the applicable steps fini
 
 After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run registry:generate` and commit the regenerated `src/generated/registry.ts`, `artium-inventory.json` and `axi-credential.schema.json`; never edit those three files by hand.
 
+## Selective tests
+
+`pnpm run test:selective` inspects the git diff against `origin/main` (including staged, unstaged and untracked files) and runs `typecheck`, `lint` and only the offline Vitest files affected by the change.
+Docs-only diffs (`docs/`, `README.md`, `AGENTS.md`, `CHANGELOG.md`, `LICENSE`) skip `typecheck`, `lint` and tests and report why.
+Changes to shared or core paths (`src/cli.ts`, `src/core/`, `src/generated/`, `test/support/`, `test/fixtures/`, `test/rule-proofs/`, `package.json`, `pnpm-lock.yaml`, `vitest.config.ts`, `tsconfig*.json`, `eslint.config.ts`, `artium-inventory.json`, `axi-credential.schema.json`, build or gate scripts, or any unmapped file) fall back to the full offline Vitest suite.
+The live commissioning scripts are never executed against a live Home Assistant; changes to `scripts/live-commissioning.ts` or `scripts/commissioning/` run only the offline `test/live-commissioning*.test.ts` Vitest files.
+
 ## Opt-in Artium check
 
 `pnpm run check:artium` runs `pnpm check` in a local artium-axi checkout when `ARTIUM_AXI_REPO` points to a directory containing both `package.json` and `tools/inventories/ha-axi.json` as regular files.
