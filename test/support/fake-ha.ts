@@ -19,6 +19,7 @@ export type Reply = {
   readonly until?: Promise<void>;
   readonly next?: Reply;
   readonly reset?: boolean;
+  readonly handle?: (request: Recorded) => Reply;
 };
 export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean };
 export type FakeHa = {
@@ -136,12 +137,13 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
       record(recorded);
       const agent = request.headers["user-agent"] ?? "";
       const pathname = new URL(recorded.url, "http://fake").pathname;
-      const route: Reply =
+      const matched: Reply =
         options.cloudflareBlocksAll === true || !agent.startsWith("ha-axi/")
           ? { status: 403, json: cloudflare }
           : request.headers.authorization === `Bearer ${options.token}`
             ? sequenced(lookup(options.routes, `${recorded.method} ${pathname}`) ?? { status: 404, text: "404: Not Found" }, served)
             : { status: 401, text: unauthorized.body };
+      const route: Reply = matched.handle === undefined ? matched : matched.handle(recorded);
       setTimeout(() => {
         void (route.until ?? Promise.resolve()).then(() => {
           if (route.reset === true) response.socket?.destroy();

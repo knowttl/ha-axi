@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request as requestHttp, type IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { z } from "zod";
 
@@ -13,11 +17,13 @@ export type CommissioningErrorCode =
 
 export class CommissioningError extends Error {
   readonly code: CommissioningErrorCode;
+  readonly wsErrorCode?: string;
 
-  constructor(code: CommissioningErrorCode, message: string) {
+  constructor(code: CommissioningErrorCode, message: string, wsErrorCode?: string) {
     super(message);
     this.name = "CommissioningError";
     this.code = code;
+    if (wsErrorCode !== undefined) this.wsErrorCode = wsErrorCode;
   }
 }
 
@@ -60,12 +66,20 @@ export type LiveClientOptions = {
   readonly userAgent?: string;
   readonly caFile?: string;
   readonly disposableDeviceIds?: ReadonlySet<string>;
+  readonly allowWrites?: boolean;
+};
+
+export type AxiCliResult = {
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
 };
 
 export type LiveClient = {
   readonly origin: string;
   rest(request: LiveRestRequest): Promise<LiveRestResponse>;
   ws(type: string, payload?: Readonly<Record<string, unknown>>, timeoutMs?: number): Promise<unknown>;
+  runAxi(args: readonly string[], runOptions?: { readonly input?: string; readonly readOnly?: boolean }): Promise<AxiCliResult>;
   readNotifications(): Promise<readonly Readonly<Record<string, unknown>>[]>;
   readRegistry(kind: RegistryKind): Promise<readonly Readonly<Record<string, unknown>>[]>;
   updateDeviceRegistry(deviceId: string | undefined, changes: Readonly<Record<string, unknown>>, probeId: string): Promise<unknown>;
@@ -88,6 +102,24 @@ export type CommissioningSummary = {
 const DEFAULT_USER_AGENT = "ha-axi/commissioning";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const CLI_ENTRY_PATH = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
+const ALL_WRITE_GRANTS: readonly string[] = [
+  "actions.call",
+  "states.set",
+  "events.fire",
+  "automations.write",
+  "automations.delete",
+  "scripts.write",
+  "scripts.delete",
+  "scenes.write",
+  "scenes.delete",
+  "registries.write",
+  "registries.delete",
+  "helpers.write",
+  "helpers.delete",
+  "dashboards.write",
+  "dashboards.delete",
+];
 
 const REGISTRY_LIST_TYPE: Readonly<Record<RegistryKind, string>> = {
   device: "config/device_registry/list",
@@ -163,6 +195,12 @@ export function disposableDevices(config: CommissioningConfig): ReadonlySet<stri
   if (config.disposableDeviceId !== undefined) ids.add(config.disposableDeviceId);
   for (const id of config.disposableDeviceIds ?? []) ids.add(id);
   return ids;
+}
+
+export function defaultDisposableDeviceId(config: CommissioningConfig): string | undefined {
+  if (config.disposableDeviceId !== undefined) return config.disposableDeviceId;
+  const list = config.disposableDeviceIds ?? [];
+  return list.length === 1 ? list[0] : undefined;
 }
 
 export function assertDisposableDevice(allowed: ReadonlySet<string>, deviceId: string | undefined, probeId: string): string {
@@ -263,6 +301,12 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
       }
     }
     const url = new URL(request.path, baseUrl);
+    if (url.origin !== baseUrl.origin) {
+      throw new CommissioningError(
+        "INVALID_CONFIG",
+        `Refused REST ${request.method} ${request.path}: resolved origin ${url.origin} does not match configured origin ${baseUrl.origin}`,
+      );
+    }
     const https = url.protocol === "https:";
     const body = request.body === undefined ? undefined : Buffer.isBuffer(request.body) ? request.body : Buffer.from(request.body, "utf8");
     const signal = AbortSignal.timeout(request.timeoutMs ?? DEFAULT_TIMEOUT_MS);
@@ -365,7 +409,14 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
             return;
           }
           if (result.data.success) finish({ ok: true, value: result.data.result });
-          else finish({ ok: false, error: new CommissioningError("UPSTREAM_ERROR", `WebSocket command ${type} failed (${result.data.error.code}): ${result.data.error.message}`) });
+          else finish({
+            ok: false,
+            error: new CommissioningError(
+              "UPSTREAM_ERROR",
+              `WebSocket command ${type} failed (${result.data.error.code}): ${result.data.error.message}`,
+              result.data.error.code,
+            ),
+          });
         }
       });
     });
@@ -398,7 +449,67 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
     return ws("config/device_registry/update", { device_id: verifiedId, ...changes });
   };
 
-  return { origin: options.origin, rest, ws, readNotifications, readRegistry, updateDeviceRegistry };
+  const runAxi = async (
+    args: readonly string[],
+    runOptions?: { readonly input?: string; readonly readOnly?: boolean },
+  ): Promise<AxiCliResult> => {
+    const activeToken = assertAuthenticatedToken(token, options.origin);
+    if (args[0] === "registries" && args[1] === "devices" && args[2] === "update") {
+      const targetId = args[3]?.startsWith("-") === true ? undefined : args[3];
+      assertDisposableDevice(allowedDevices, targetId, "registries devices update");
+    }
+    const home = mkdtempSync(join(tmpdir(), "ha-axi-commissioning-cli-"));
+    try {
+      const configDir = join(home, ".config", "ha-axi");
+      mkdirSync(configDir, { recursive: true, mode: 0o700 });
+      const profile = {
+        origin: baseUrl.origin,
+        ...(baseUrl.protocol === "http:" ? { allowInsecureHttp: true } : {}),
+        token: { env: "HA_AXI_TOKEN" },
+        writes: { allowWrites: options.allowWrites ?? false, operations: [...ALL_WRITE_GRANTS] },
+      };
+      writeFileSync(
+        join(configDir, "config.json"),
+        JSON.stringify({ version: 1, defaultProfile: "commissioning", profiles: { commissioning: profile } }),
+        { mode: 0o600 },
+      );
+      const inherited = Object.entries(process.env).filter(
+        ([key]) => !/^(?:HA_AXI_|XDG_|APPDATA$|LOCALAPPDATA$|USERPROFILE$|HOME$|NODE_EXTRA_CA_CERTS$|NODE_TLS_REJECT_UNAUTHORIZED$)/i.test(key),
+      );
+      const inheritedCa = process.env["NODE_EXTRA_CA_CERTS"];
+      const caPath = options.caFile ?? inheritedCa;
+      const env: NodeJS.ProcessEnv = {
+        ...Object.fromEntries(inherited),
+        HOME: home,
+        USERPROFILE: home,
+        APPDATA: join(home, "Roaming"),
+        LOCALAPPDATA: join(home, "Local"),
+        HA_AXI_TOKEN: activeToken,
+        ...(runOptions?.readOnly === true ? { HA_AXI_READ_ONLY: "true" } : {}),
+        ...(caPath === undefined ? {} : { NODE_EXTRA_CA_CERTS: caPath }),
+      };
+      return await new Promise<AxiCliResult>((resolve, reject) => {
+        const child = spawn(process.execPath, [CLI_ENTRY_PATH, ...args], { stdio: "pipe", env });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (chunk: Buffer) => {
+          stdout += chunk.toString("utf8");
+        });
+        child.stderr.on("data", (chunk: Buffer) => {
+          stderr += chunk.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", (code) => {
+          resolve({ code, stdout, stderr });
+        });
+        child.stdin.end(runOptions?.input);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+
+  return { origin: options.origin, rest, ws, runAxi, readNotifications, readRegistry, updateDeviceRegistry };
 }
 
 async function readTarget(client: LiveClient, target: TouchedTarget): Promise<unknown> {
@@ -425,10 +536,12 @@ export async function runCommissioning(options: {
   readonly caFile?: string;
 }): Promise<CommissioningSummary> {
   const allowedDevices = disposableDevices(options.config);
+  const selectedDisposableDevice = defaultDisposableDeviceId(options.config);
   const client = createLiveClient({
     origin: options.config.origin,
     token: options.token,
     disposableDeviceIds: allowedDevices,
+    allowWrites: options.config.allowWrites,
     ...(options.caFile === undefined ? {} : { caFile: options.caFile }),
   });
 
@@ -450,7 +563,7 @@ export async function runCommissioning(options: {
 
   for (const item of selected) {
     if (item.deviceRegistryUpdate !== undefined) {
-      const targetDevice = item.deviceRegistryUpdate.deviceId ?? options.config.disposableDeviceId;
+      const targetDevice = item.deviceRegistryUpdate.deviceId ?? selectedDisposableDevice;
       assertDisposableDevice(allowedDevices, targetDevice, item.deviceRegistryUpdate.probeId);
     }
   }
@@ -464,7 +577,7 @@ export async function runCommissioning(options: {
       uniqueTargets.set(targetKey(target), target);
     }
     if (item.deviceRegistryUpdate !== undefined) {
-      const targetDevice = item.deviceRegistryUpdate.deviceId ?? options.config.disposableDeviceId;
+      const targetDevice = item.deviceRegistryUpdate.deviceId ?? selectedDisposableDevice;
       if (targetDevice !== undefined) {
         const target: TouchedTarget = { kind: "device", id: targetDevice };
         uniqueTargets.set(targetKey(target), target);
@@ -508,7 +621,7 @@ export async function runCommissioning(options: {
     try {
       await item.run(client, {
         runId: options.config.runId,
-        ...(options.config.disposableDeviceId === undefined ? {} : { disposableDeviceId: options.config.disposableDeviceId }),
+        ...(selectedDisposableDevice === undefined ? {} : { disposableDeviceId: selectedDisposableDevice }),
       });
     } catch (error) {
       caseError = toError(error);
