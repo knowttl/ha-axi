@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { CommissioningError, createLiveClient } from "../scripts/commissioning/harness.ts";
+import { CommissioningError, createLiveClient, runCommissioning } from "../scripts/commissioning/harness.ts";
+import { buildS8Cases } from "../scripts/live-commissioning.ts";
 import { startFakeHa, type FakeHa } from "./support/fake-ha.ts";
 import { isolatedEnv, runNode } from "./support/run.ts";
 
@@ -13,6 +14,14 @@ const deviceUpdateFrameSchema = z.object({
   type: z.literal("config/device_registry/update"),
   device_id: z.string(),
   labels: z.array(z.string()).optional(),
+});
+const labelCreateFrameSchema = z.object({
+  type: z.literal("config/label_registry/create"),
+  name: z.string(),
+});
+const labelDeleteFrameSchema = z.object({
+  type: z.literal("config/label_registry/delete"),
+  label_id: z.string(),
 });
 const summarySchema = z.object({
   runId: z.string(),
@@ -203,14 +212,17 @@ describe("live commissioning harness", () => {
     expect(fake.messages).toHaveLength(0);
   });
 
-  it("runs P-017D against a disposable device, excludes modified_at from exact-restore, and catches real field drift", async () => {
+  it("runs P-017D against a disposable device, verifies readback and label cleanup, excludes device modified_at, and catches drift", async () => {
     const device: { id: string; name: string; labels: string[]; modified_at: number } = {
       id: "disposable_dev_1",
       name: "Disposable Test Device",
       labels: [],
       modified_at: 1700000000,
     };
+    let labels: { label_id: string; name: string }[] = [];
     let dropRestore = false;
+    let ignoreAssign = false;
+    let skipLabelDelete = false;
     const ref: { server?: FakeHa } = {};
 
     const server = await startFakeHa({
@@ -222,13 +234,30 @@ describe("live commissioning harness", () => {
       ws: {
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/device_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [structuredClone(device)] }] },
-        "config/label_registry/create": { frames: (id) => [{ id, type: "result", success: true, result: { label_id: "probe_label_1" } }] },
-        "config/label_registry/delete": { frames: (id) => [{ id, type: "result", success: true, result: null }] },
+        "config/label_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(labels) }] },
+        "config/label_registry/create": {
+          frames: (id) => {
+            const parsed = labelCreateFrameSchema.safeParse(ref.server?.messages.at(-1));
+            const created = { label_id: "probe_label_1", name: parsed.success ? parsed.data.name : "probe" };
+            labels.push(created);
+            return [{ id, type: "result", success: true, result: structuredClone(created) }];
+          },
+        },
+        "config/label_registry/delete": {
+          frames: (id) => {
+            const parsed = labelDeleteFrameSchema.safeParse(ref.server?.messages.at(-1));
+            if (!skipLabelDelete && parsed.success) {
+              labels = labels.filter((entry) => entry.label_id !== parsed.data.label_id);
+            }
+            return [{ id, type: "result", success: true, result: null }];
+          },
+        },
         "config/device_registry/update": {
           frames: (id) => {
             const parsed = deviceUpdateFrameSchema.safeParse(ref.server?.messages.at(-1));
             if (parsed.success && parsed.data.device_id === device.id && parsed.data.labels !== undefined) {
-              if (!dropRestore || parsed.data.labels.length > 0) {
+              const isAssign = parsed.data.labels.length > 0;
+              if ((!isAssign && !dropRestore) || (isAssign && !ignoreAssign)) {
                 device.labels = [...parsed.data.labels];
               }
               device.modified_at += 12.5;
@@ -250,31 +279,142 @@ describe("live commissioning harness", () => {
       allowWrites: true,
       cases: ["AC-001", "P-017D"],
     });
+    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: server.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
 
-    const passRun = await runNode(
-      ["scripts/live-commissioning.ts", "--config", configPath],
-      isolatedEnv(dir, {
-        NODE_EXTRA_CA_CERTS: server.caFile,
-        HA_COMMISSIONING_TOKEN: TOKEN,
-      }),
-    );
-
+    const passRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
     expect(passRun.code).toBe(0);
     const summary = summarySchema.parse(JSON.parse(passRun.stdout));
     expect(summary.completedCases).toEqual(["AC-001", "P-017D"]);
     expect(device.modified_at).toBe(1700000025);
     expect(device.labels).toEqual([]);
+    expect(labels).toEqual([]);
+
+    ignoreAssign = true;
+    const ignoredAssignRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath, "--cases", "P-017D"], env);
+    expect(ignoredAssignRun.code).toBe(1);
+    expect(ignoredAssignRun.stderr).toContain("did not take effect on readback");
+    ignoreAssign = false;
+
+    skipLabelDelete = true;
+    const leftoverLabelRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath, "--cases", "P-017D"], env);
+    expect(leftoverLabelRun.code).toBe(1);
+    expect(leftoverLabelRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
+    expect(leftoverLabelRun.stderr).toContain("ha_axi_probe_p017d_20261201_disp");
+    skipLabelDelete = false;
+    labels = [];
 
     dropRestore = true;
-    const driftRun = await runNode(
-      ["scripts/live-commissioning.ts", "--config", configPath, "--cases", "P-017D"],
-      isolatedEnv(dir, {
-        NODE_EXTRA_CA_CERTS: server.caFile,
-        HA_COMMISSIONING_TOKEN: TOKEN,
-      }),
-    );
+    const driftRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath, "--cases", "P-017D"], env);
     expect(driftRun.code).toBe(1);
     expect(driftRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
     expect(driftRun.stderr).toContain("device:disposable_dev_1");
+  });
+
+  it("verifies baseline after a failed case and catches modified_at drift outside device records", async () => {
+    const notifications: { notification_id: string; message: string; modified_at: number }[] = [
+      { notification_id: "existing", message: "ok", modified_at: 100 },
+    ];
+    let mutateOnFail = false;
+
+    const fake = await startFakeHa({
+      token: TOKEN,
+      routes: {},
+      ws: {
+        "persistent_notification/get": {
+          frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }],
+        },
+      },
+    });
+    servers.push(fake);
+
+    let caught: unknown;
+    try {
+      await runCommissioning({
+        config: { origin: fake.origin, runId: "20261201_fail", allowWrites: false },
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: [
+          {
+            id: "FAILING-CASE",
+            writes: false,
+            run: () => {
+              mutateOnFail = true;
+              notifications[0] = { notification_id: "existing", message: "ok", modified_at: 200 };
+              return Promise.reject(new CommissioningError("UPSTREAM_ERROR", "simulated timeout after write"));
+            },
+          },
+        ],
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(CommissioningError);
+    if (caught instanceof CommissioningError) {
+      expect(caught.code).toBe("UNEXPECTED_STATE_CHANGE");
+      expect(caught.message).toMatch(/existing.*simulated timeout after write/);
+    }
+    expect(mutateOnFail).toBe(true);
+  });
+
+  it("exposes and routes all documented standalone S8 replay and write cases through the guarded runner", async () => {
+    const allIds = buildS8Cases({
+      origin: "https://127.0.0.1:8123",
+      runId: "20261201_all",
+      allowWrites: true,
+      disposableDeviceId: "disp_1",
+    }).map((item) => item.id);
+
+    for (const expectedId of [
+      "AC-001", "AC-002", "AC-003", "AC-004", "AC-005", "AC-006", "AC-031", "AC-007", "AC-009",
+      "AC-012", "AC-014", "AC-015", "AC-016", "AC-019", "AC-021", "AC-023", "AC-025", "AC-027",
+      "AC-011", "AC-028", "AC-029", "AC-013", "AC-017", "AC-018", "AC-010", "AC-020", "AC-022",
+      "AC-030", "AC-024", "AC-025W",
+    ]) {
+      expect(allIds).toContain(expectedId);
+    }
+
+    let labels: { label_id: string; name: string }[] = [];
+    const ref: { server?: FakeHa } = {};
+    const fake = await startFakeHa({
+      token: TOKEN,
+      routes: {},
+      ws: {
+        "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+        "config/label_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(labels) }] },
+        "config/label_registry/create": {
+          frames: (id) => {
+            const parsed = labelCreateFrameSchema.safeParse(ref.server?.messages.at(-1));
+            const created = { label_id: "ac017_label", name: parsed.success ? parsed.data.name : "probe" };
+            labels.push(created);
+            return [{ id, type: "result", success: true, result: structuredClone(created) }];
+          },
+        },
+        "config/label_registry/update": { frames: (id) => [{ id, type: "result", success: true, result: labels[0] ?? null }] },
+        "config/label_registry/delete": {
+          frames: (id) => {
+            const parsed = labelDeleteFrameSchema.safeParse(ref.server?.messages.at(-1));
+            if (parsed.success) labels = labels.filter((entry) => entry.label_id !== parsed.data.label_id);
+            return [{ id, type: "result", success: true, result: null }];
+          },
+        },
+      },
+    });
+    ref.server = fake;
+    servers.push(fake);
+
+    const dir = makeTempDir();
+    const configPath = writeConfig(dir, {
+      origin: fake.origin,
+      runId: "20261201_ac017",
+      tokenEnv: "HA_COMMISSIONING_TOKEN",
+      allowWrites: true,
+      cases: ["AC-017"],
+    });
+    const run = await runNode(
+      ["scripts/live-commissioning.ts", "--config", configPath],
+      isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN }),
+    );
+    expect(run.code).toBe(0);
+    expect(summarySchema.parse(JSON.parse(run.stdout)).completedCases).toEqual(["AC-017"]);
   });
 });

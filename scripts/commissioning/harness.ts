@@ -180,24 +180,38 @@ function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-export function stripManagedFields(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((item) => stripManagedFields(item));
+function sortValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => sortValue(item));
   if (!isPlainRecord(value)) return value;
   const result: Record<string, unknown> = {};
   for (const key of Object.keys(value).sort()) {
-    if (key === "modified_at") continue;
-    result[key] = stripManagedFields(value[key]);
+    result[key] = sortValue(value[key]);
   }
   return result;
 }
 
-export function canonicalSnapshot(value: unknown): string {
-  return JSON.stringify(stripManagedFields(value));
+export function stripDeviceManagedFields(value: unknown): unknown {
+  if (!isPlainRecord(value)) return value;
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    if (key === "modified_at") continue;
+    result[key] = value[key];
+  }
+  return result;
+}
+
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(sortValue(value));
+}
+
+export function canonicalTargetSnapshot(value: unknown, target: TouchedTarget): string {
+  const normalized = target.kind === "device" ? stripDeviceManagedFields(value) : value;
+  return canonicalJson(normalized);
 }
 
 function notificationKey(entry: Readonly<Record<string, unknown>>): string {
   const id = entry["notification_id"];
-  return typeof id === "string" ? id : canonicalSnapshot(entry);
+  return typeof id === "string" ? id : canonicalJson(entry);
 }
 
 function sortNotifications(items: readonly Readonly<Record<string, unknown>>[]): readonly Readonly<Record<string, unknown>>[] {
@@ -208,8 +222,8 @@ function diffNotifications(
   before: readonly Readonly<Record<string, unknown>>[],
   after: readonly Readonly<Record<string, unknown>>[],
 ): string {
-  const beforeMap = new Map(before.map((item) => [notificationKey(item), canonicalSnapshot(item)]));
-  const afterMap = new Map(after.map((item) => [notificationKey(item), canonicalSnapshot(item)]));
+  const beforeMap = new Map(before.map((item) => [notificationKey(item), canonicalJson(item)]));
+  const afterMap = new Map(after.map((item) => [notificationKey(item), canonicalJson(item)]));
   const added = [...afterMap.keys()].filter((id) => !beforeMap.has(id));
   const removed = [...beforeMap.keys()].filter((id) => !afterMap.has(id));
   const changed = [...afterMap.entries()].filter(([id, snap]) => beforeMap.has(id) && beforeMap.get(id) !== snap).map(([id]) => id);
@@ -399,6 +413,11 @@ function targetKey(target: TouchedTarget): string {
   return `${target.kind}:${target.id}`;
 }
 
+function toError(value: unknown): Error {
+  if (value instanceof Error) return value;
+  return new Error(typeof value === "string" ? value : JSON.stringify(value));
+}
+
 export async function runCommissioning(options: {
   readonly config: CommissioningConfig;
   readonly token: string | undefined;
@@ -437,7 +456,7 @@ export async function runCommissioning(options: {
   }
 
   const baselineNotifications = await client.readNotifications();
-  const baselineNotificationsCanonical = canonicalSnapshot(baselineNotifications);
+  const baselineNotificationsCanonical = canonicalJson(baselineNotifications);
 
   const uniqueTargets = new Map<string, TouchedTarget>();
   for (const item of selected) {
@@ -456,37 +475,74 @@ export async function runCommissioning(options: {
   const baselineTargets = new Map<string, { readonly target: TouchedTarget; readonly snapshot: string }>();
   for (const [key, target] of uniqueTargets) {
     const initial = await readTarget(client, target);
-    baselineTargets.set(key, { target, snapshot: canonicalSnapshot(initial) });
+    baselineTargets.set(key, { target, snapshot: canonicalTargetSnapshot(initial, target) });
   }
+
+  const verifyBaseline = async (caseId: string): Promise<void> => {
+    const currentNotifications = await client.readNotifications();
+    if (canonicalJson(currentNotifications) !== baselineNotificationsCanonical) {
+      const details = diffNotifications(baselineNotifications, currentNotifications);
+      throw new CommissioningError(
+        "UNEXPECTED_STATE_CHANGE",
+        `Stopped after case ${caseId}: persistent notifications changed unexpectedly (${details})`,
+      );
+    }
+
+    for (const [key, baseline] of baselineTargets) {
+      const current = await readTarget(client, baseline.target);
+      if (canonicalTargetSnapshot(current, baseline.target) !== baseline.snapshot) {
+        throw new CommissioningError(
+          "UNEXPECTED_STATE_CHANGE",
+          `Stopped after case ${caseId}: touched object ${key} was not restored to its pre-write state`,
+        );
+      }
+    }
+  };
 
   const completedCases: string[] = [];
   for (const item of selected) {
     if (item.writes && !options.config.allowWrites) {
       throw new CommissioningError("INVALID_CONFIG", `Case ${item.id} performs writes, but allowWrites is false`);
     }
-    await item.run(client, {
-      runId: options.config.runId,
-      ...(options.config.disposableDeviceId === undefined ? {} : { disposableDeviceId: options.config.disposableDeviceId }),
-    });
-
-    const currentNotifications = await client.readNotifications();
-    if (canonicalSnapshot(currentNotifications) !== baselineNotificationsCanonical) {
-      const details = diffNotifications(baselineNotifications, currentNotifications);
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Stopped after case ${item.id}: persistent notifications changed unexpectedly (${details})`,
-      );
+    let caseError: Error | undefined;
+    try {
+      await item.run(client, {
+        runId: options.config.runId,
+        ...(options.config.disposableDeviceId === undefined ? {} : { disposableDeviceId: options.config.disposableDeviceId }),
+      });
+    } catch (error) {
+      caseError = toError(error);
     }
 
-    for (const [key, baseline] of baselineTargets) {
-      const current = await readTarget(client, baseline.target);
-      if (canonicalSnapshot(current) !== baseline.snapshot) {
-        throw new CommissioningError(
-          "UNEXPECTED_STATE_CHANGE",
-          `Stopped after case ${item.id}: touched object ${key} was not restored to its pre-write state`,
-        );
+    let driftError: CommissioningError | undefined;
+    let verifyError: Error | undefined;
+    try {
+      await verifyBaseline(item.id);
+    } catch (error) {
+      if (error instanceof CommissioningError && error.code === "UNEXPECTED_STATE_CHANGE") {
+        driftError = error;
+      } else {
+        verifyError = toError(error);
       }
     }
+
+    if (caseError !== undefined) {
+      if (driftError !== undefined) {
+        throw new CommissioningError(
+          "UNEXPECTED_STATE_CHANGE",
+          `${driftError.message}; original case failure: ${caseError.message}`,
+        );
+      }
+      if (verifyError !== undefined) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Case ${item.id} failed (${caseError.message}) and post-case baseline verification also failed (${verifyError.message})`,
+        );
+      }
+      throw caseError;
+    }
+    if (driftError !== undefined) throw driftError;
+    if (verifyError !== undefined) throw verifyError;
 
     completedCases.push(item.id);
   }
