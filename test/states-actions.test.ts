@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type FakeHa, loadFixture, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
+import { type FakeHa, gate, loadFixture, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { type VirtualClock, virtualClock } from "./support/virtual-clock.ts";
 
 const CANARY = "canary-states-actions-token-3b9";
 const FLAG = "input_boolean.ha_axi_probe_flag";
@@ -54,12 +55,12 @@ const journal = (): string[] =>
     : [];
 const statusHelp = (entryId: string): string => `Run \`ha-axi writes status ${entryId}\` to see the journal entry`;
 
-async function previewThenExecute(args: readonly string[], ha: FakeHa, input?: string) {
-  const first = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "true" }), input);
+async function previewThenExecute(args: readonly string[], ha: FakeHa, input?: string, clock?: VirtualClock) {
+  const first = await runCli(args, env(ha, { HA_AXI_READ_ONLY: "true", ...clock?.env }), input);
   expect(first.code).toBe(0);
   const previewOutput = record.parse(decode(first.stdout));
   const { confirm } = preview.parse(previewOutput);
-  const run = await runCli([...args, "--execute", "--confirm", confirm], env(ha), input);
+  const run = await runCli([...args, "--execute", "--confirm", confirm], env(ha, { ...clock?.env }), input);
   return { run, output: record.parse(decode(run.stdout)), previewOutput };
 }
 
@@ -261,19 +262,20 @@ describe("AC-010 actions call", () => {
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          setTimeout(() => { routes[path] = { json: flagState("on") }; }, 700);
+          routes[path] = { json: flagState("off"), next: { json: flagState("on") } };
           return [{ ...CALL_RESULT, id }];
         },
       },
     });
-    const first = await runCli(toggle, env(ha, { HA_AXI_READ_ONLY: "true" }), input);
+    const clock = virtualClock(home);
+    const first = await runCli(toggle, env(ha, { HA_AXI_READ_ONLY: "true", ...clock.env }), input);
     expect(calls(ha)).toEqual([]);
     expect(decode(first.stdout)).toMatchObject({
       target: `input_boolean.toggle on ${FLAG}`,
       changes: { before: [{ entity_id: FLAG, state: "off" }] },
     });
     const { confirm } = preview.parse(decode(first.stdout));
-    const run = await runCli([...toggle, "--execute", "--confirm", confirm], env(ha), input);
+    const run = await runCli([...toggle, "--execute", "--confirm", confirm], env(ha, { ...clock.env }), input);
     expect(run.code).toBe(0);
     const { entryId } = executed.parse(decode(run.stdout));
     expect(decode(run.stdout)).toEqual({
@@ -349,6 +351,7 @@ describe("AC-010 actions call", () => {
 
   it("keeps sampling a changing entity while another target's readback stalls", async () => {
     const other = "input_boolean.other";
+    const stalled = gate();
     const routes: Record<string, Reply> = {
       [`GET /api/states/${FLAG}`]: { json: flagState("off") },
       [`GET /api/states/${other}`]: { json: { ...flagState("off"), entity_id: other } },
@@ -356,13 +359,13 @@ describe("AC-010 actions call", () => {
     const ha = await serve(routes, {
       call_service: {
         frames: (id) => {
-          routes[`GET /api/states/${other}`] = { json: { ...flagState("on"), entity_id: other }, delayMs: 4_000 };
-          setTimeout(() => { routes[`GET /api/states/${FLAG}`] = { json: flagState("on") }; }, 700);
+          routes[`GET /api/states/${other}`] = { json: { ...flagState("on"), entity_id: other }, until: stalled.closed };
+          routes[`GET /api/states/${FLAG}`] = { json: flagState("off"), next: { json: flagState("on") } };
           return [{ ...CALL_RESULT, id }];
         },
       },
     });
-    const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify({ target: { entity_id: [FLAG, other] } }));
+    const { run, output } = await previewThenExecute(toggle, ha, JSON.stringify({ target: { entity_id: [FLAG, other] } }), virtualClock(home));
     expect(run.code).toBe(0);
     expect(output).toMatchObject({
       outcome: "executed_verified",

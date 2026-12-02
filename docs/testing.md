@@ -80,6 +80,11 @@ Live behaviour is observed only through opt-in `S8` commissioning, recorded sepa
 - Assert the exact result a caller sees, taken from the design contract or a sanitized fixture, never from what the code returns today.
 - Mock only the Home Assistant REST and WebSocket boundary, with recorded or schema-valid payloads from the evidence pack.
 - Give every test a timeout; the suite default is 15 seconds.
+- Never rely on real elapsed time for a window the CLI owns, such as confirmation expiry or the action readback window.
+  Run the CLI under `virtualClock` from `test/support/virtual-clock.ts`, which freezes `Date.now` and `performance.now` in the spawned process until the test calls `advance` with the promise of the spawned process, which rejects the wait if that process exits or the test finishes before acknowledging the jump.
+  Never advance the clock to end a window before the test has a signal that the CLI consumed the reply it must see; prefer a frozen clock that never advances.
+- Never use a fixed sleep, timer or poll to order the fake server against the CLI.
+  Wait on `FakeHa.requested`, hold a reply with `until` and a `gate`, or switch a route's reply after it is first served with `next`.
 - Keep the fewest tests that protect distinct observable failures; do not duplicate a scenario across levels, test paths with no production caller, enumerate unneeded combinations (exhaustive write-gate and permission matrices are the exception), or re-run tests that already run in the suite.
 
 Provenance: the block below is copied byte for byte from `knowttl/bstack`, `skills/verification/references/testing.md`, revision `4054b1028c8d7550f85163cb9b65d75bca23de02`.

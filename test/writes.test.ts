@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { decode } from "@toon-format/toon";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type FakeHa, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
+import { type FakeHa, gate, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { virtualClock } from "./support/virtual-clock.ts";
 
 const CANARY = 'canary"write/tok+5';
 const TOKEN = /^(\d+)\.[0-9a-f]{64}$/;
@@ -32,8 +32,9 @@ type Expected = { readonly exit: number; readonly result: string; readonly mutat
 
 const nowEpoch = (): number => Math.floor(Date.now() / 1000);
 
-const probeEnv = (home: string, ha: FakeHa, readOnly = false) =>
-  isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile, ...(readOnly ? { HA_AXI_READ_ONLY: "true" } : {}) });
+const probeEnv = (home: string, ha: FakeHa, readOnly = false, extra: Readonly<Record<string, string>> = {}) =>
+  isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile, ...(readOnly ? { HA_AXI_READ_ONLY: "true" } : {}), ...extra });
+const postRequest = (entity: string) => (request: { readonly method: string; readonly url: string }): boolean => request.method === "POST" && request.url === `/api/states/${entity}`;
 
 const setOn = ([entity = "", ...flags]: readonly string[], env: NodeJS.ProcessEnv) => runCli(["states", "set", entity, "on", ...flags], env);
 
@@ -157,7 +158,8 @@ describe("AC-026 crash recovery and outcomes", () => {
   }
 
   it("refuses to resend after the process is killed with only the intent journaled, even after expiry and drift", async () => {
-    const { fake, routes } = await serve({ json: ON, delayMs: 20_000 });
+    const held = gate();
+    const { fake, routes } = await serve({ json: ON, until: held.closed });
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const child = spawn(process.execPath, ["src/cli.ts", "states", "set", "sensor.probe", "on", "--execute", "--confirm", confirm, "--request-id", "req-1"], { env, stdio: "ignore" });
@@ -167,20 +169,12 @@ describe("AC-026 crash recovery and outcomes", () => {
         resolve(String(code ?? signal));
       });
     });
-    const polling = new AbortController();
-    const observed = async (): Promise<void> => {
-      const deadline = performance.now() + 5_000;
-      while (posts(fake, "sensor.probe") === 0) {
-        if (performance.now() >= deadline) throw new Error("states set did not send POST within 5 seconds");
-        await delay(20, undefined, { signal: polling.signal });
-      }
-    };
     try {
-      await Promise.race([observed(), exited.then((status) => { throw new Error(`states set exited before POST (${status})`); })]);
+      await Promise.race([fake.requested(postRequest("sensor.probe")), exited.then((status) => { throw new Error(`states set exited before POST (${status})`); })]);
     } finally {
-      polling.abort();
       child.kill("SIGKILL");
       await exited.catch(() => undefined);
+      held.open();
     }
     expect(await exited).toBe("SIGKILL");
     const [intent] = journal(home);
@@ -245,23 +239,31 @@ describe("AC-026 crash recovery and outcomes", () => {
 
   it("refuses a confirmation that expires during the before-state read", async () => {
     const { fake, routes } = await serve({ json: ON });
-    routes["GET /api/states/sensor.probe"] = { json: ON, delayMs: 5_000 };
-    const token = expectedToken(fake.origin, nowEpoch() - 296);
-    const run = await setOn(["sensor.probe", "--execute", "--confirm", token], probeEnv(home, fake));
+    const clock = virtualClock(home);
+    const read = gate();
+    routes["GET /api/states/sensor.probe"] = { json: ON, until: read.closed };
+    const token = expectedToken(fake.origin, clock.epochSeconds() - 296);
+    const running = setOn(["sensor.probe", "--execute", "--confirm", token], probeEnv(home, fake, false, clock.env));
+    await fake.requested((request) => request.method === "GET");
+    await clock.advance(5_000, running);
+    read.open();
+    const run = await running;
     expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "CONFIRMATION_EXPIRED"]);
     expect(fake.requests.map((request) => request.method)).toEqual(["GET"]);
     expect(journal(home)).toEqual([]);
   });
 
   it("records an outcome past a torn tail while another process holds the confirmation lock", async () => {
-    const { fake } = await serve({ json: ON, delayMs: 1_500 });
+    const post = gate();
+    const { fake } = await serve({ json: ON, until: post.closed });
     const env = probeEnv(home, fake);
     const confirm = await previewToken("sensor.probe", env);
     const run = setOn(["sensor.probe", "--execute", "--confirm", confirm], env);
-    await expect.poll(() => posts(fake, "sensor.probe"), { timeout: 5_000 }).toBe(1);
+    await fake.requested(postRequest("sensor.probe"));
     const [intent] = journal(home);
     writeFileSync(`${writeLog(home)}.lock`, String(process.pid));
     appendFileSync(writeLog(home), '\n{"kind":"outcome"');
+    post.open();
     const result = await run;
     expect([result.code, output.parse(decode(result.stdout))["outcome"]]).toEqual([0, "executed_verified"]);
     const status = await runCli(["writes", "status", intent?.entryId ?? ""], env);
