@@ -4,10 +4,12 @@ import { z } from "zod";
 import {
   CommissioningError,
   commissioningConfigSchema,
+  createLiveClient,
   runCommissioning,
   type AxiCliResult,
   type AxiCliRunner,
 } from "../scripts/commissioning/harness.ts";
+import { axiExecuteVerified, axiPreview } from "../scripts/commissioning/probes.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 
@@ -587,30 +589,39 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     expect(labels).toEqual([]);
   });
 
-  it("finding 7b: full-cycle AC-013 runs end-to-end through the default spawning CLI runner", async () => {
+  it("finding 7b: default spawning runner verifies create readback from fake state and arms cleanup on READBACK_MISMATCH", async () => {
     const runId = "20261201_f7b";
     const probeAuto = `ha_axi_probe_${runId}`;
     const autoPath = `/api/config/automation/config/${probeAuto}`;
+    const initialBody = JSON.stringify({ alias: probeAuto, triggers: [], conditions: [], actions: [] });
     let storedAuto: Record<string, unknown> | undefined;
+    let corruptReadback = false;
+    let postCount = 0;
+    let readbackGetCount = 0;
+    let deleteCount = 0;
 
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
         "GET /api/states": { status: 200, json: [] },
         [`GET ${autoPath}`]: {
-          handle: () =>
-            storedAuto === undefined
-              ? { status: 404, json: { message: "Resource not found" } }
-              : { status: 200, json: storedAuto },
+          handle: () => {
+            if (storedAuto === undefined) return { status: 404, json: { message: "Resource not found" } };
+            readbackGetCount += 1;
+            const payload = corruptReadback ? { ...storedAuto, alias: "corrupted-readback" } : storedAuto;
+            return { status: 200, json: payload };
+          },
         },
         [`POST ${autoPath}`]: {
           handle: (req) => {
+            postCount += 1;
             storedAuto = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
             return { status: 200, json: { result: "ok" } };
           },
         },
         [`DELETE ${autoPath}`]: {
           handle: () => {
+            deleteCount += 1;
             storedAuto = undefined;
             return { status: 200, json: { result: "ok" } };
           },
@@ -622,11 +633,23 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     });
     servers.push(fake);
 
+    const client = createLiveClient({ origin: fake.origin, token: TOKEN, caFile: fake.caFile, allowWrites: true });
+    const confirm = await axiPreview(client, ["automations", "create", probeAuto, "--stdin"], "AC-013", initialBody);
+    const created = await axiExecuteVerified(client, ["automations", "create", probeAuto, "--stdin"], confirm, "AC-013", initialBody);
+    expect(created.outcome).toBe("executed_verified");
+    expect(postCount).toBe(1);
+    expect(readbackGetCount).toBe(1);
+    expect(storedAuto).toEqual({ id: probeAuto, alias: probeAuto, triggers: [], conditions: [], actions: [] });
+
+    storedAuto = undefined;
+    corruptReadback = true;
     const config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
-    const summary = await runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) });
-    expect(summary.completedCases).toEqual(["AC-013"]);
-    expect(fake.requests.filter((req) => req.method === "POST" && req.url === autoPath)).toHaveLength(2);
-    expect(fake.requests.filter((req) => req.method === "DELETE" && req.url === autoPath)).toHaveLength(1);
+    await expect(
+      runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) }),
+    ).rejects.toMatchObject({ code: "UPSTREAM_ERROR", axiErrorCode: "READBACK_MISMATCH" });
+    expect(postCount).toBe(2);
+    expect(readbackGetCount).toBe(2);
+    expect(deleteCount).toBe(1);
     expect(storedAuto).toBeUndefined();
   });
 
