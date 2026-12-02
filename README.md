@@ -20,6 +20,7 @@ Unit `S4b` adds the [scripts and scenes commands](skills/ha-axi/SKILL.md#command
 Unit `S5` adds the [registries commands](skills/ha-axi/SKILL.md#commands) for listing the entity, device, area, floor and label registries, and the dedicated label, area and floor writes and entity and device updates.
 Unit `S6` adds the [helpers commands](skills/ha-axi/SKILL.md#commands) for listing helpers of all nine types and the dedicated `helpers create`, `update` and `delete` writes, with read-modify-write updates and `--clear-<field>`.
 Unit `S7` adds the [dashboards commands](skills/ha-axi/SKILL.md#commands) for listing dashboards, reading `views` and `strategy` configs and resources, and the dedicated `dashboards create`, `update`, `save` and `delete` writes, with a `--replace-strategy` guard on save.
+Unit `S8` (standalone half) is recorded in the [live commissioning record](docs/commissioning/s8-standalone-live.md); `P-017D` failed and the Artium half is still open.
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
