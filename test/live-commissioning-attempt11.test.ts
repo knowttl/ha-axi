@@ -153,6 +153,9 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: activeBackupId } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: activeBackupId, agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
@@ -295,6 +298,9 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_b2" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_b2", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
         "lovelace/dashboards/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(dashboards) }] },
         "lovelace/dashboards/delete": {
@@ -467,6 +473,9 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: activeBackupId } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: activeBackupId, agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
@@ -590,6 +599,9 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_i5" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_i5", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
@@ -697,6 +709,9 @@ describe("attempt 11 commissioning safety regressions (blockers 1-3, important 4
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_b2" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_b2", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
       },
     });

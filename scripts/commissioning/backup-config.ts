@@ -18,6 +18,8 @@ export const REQUIRED_PYYAML_VERSION = "6.0.3";
 const HA_YAML_SCRIPT = fileURLToPath(new URL("./ha_yaml.py", import.meta.url));
 const DOWNLOAD_MAX_ATTEMPTS = 3;
 const DOWNLOAD_RETRY_DELAY_MS = 25;
+const DEFAULT_BACKUP_WAIT_TIMEOUT_MS = 120_000;
+const DEFAULT_BACKUP_POLL_MS = 500;
 
 const ALLOWED_BACKUP_CONTENT_TYPES = new Set([
   "application/x-tar",
@@ -30,6 +32,19 @@ const ALLOWED_BACKUP_CONTENT_TYPES = new Set([
 const backupGenerateSchema = z.object({
   backup_id: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+});
+
+const backupInfoEntrySchema = z.object({
+  backup_id: z.string().min(1).optional(),
+  slug: z.string().min(1).optional(),
+  agents: z.record(z.string(), z.unknown()).optional(),
+  failed_agent_ids: z.array(z.string()).optional(),
+  completed: z.boolean().optional(),
+});
+
+const backupInfoSchema = z.object({
+  backups: z.array(backupInfoEntrySchema),
+  state: z.string().optional(),
 });
 
 const backupMetadataSchema = z.object({
@@ -500,12 +515,56 @@ export async function verifyStoredConfigByteIdentical(
   }
 }
 
+async function waitForBackupCompletion(
+  client: LiveClient,
+  options: {
+    readonly backupId: string;
+    readonly agentId: string;
+    readonly timeoutMs: number;
+    readonly pollMs: number;
+    readonly caseId: string;
+  },
+): Promise<void> {
+  const deadline = Date.now() + options.timeoutMs;
+  for (;;) {
+    const raw = await client.ws("backup/info");
+    const parsed = backupInfoSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new CommissioningError("UPSTREAM_ERROR", `Refused ${options.caseId}: backup/info returned unexpected shape`);
+    }
+    const entry = parsed.data.backups.find((row) => (row.backup_id ?? row.slug) === options.backupId);
+    if (entry !== undefined) {
+      if (entry.failed_agent_ids?.includes(options.agentId) === true) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Refused ${options.caseId}: backup ${options.backupId} failed on agent "${options.agentId}"`,
+        );
+      }
+      const agentReady = entry.agents === undefined || Object.prototype.hasOwnProperty.call(entry.agents, options.agentId);
+      const stateReady = parsed.data.state !== "create_backup";
+      if (agentReady && stateReady && entry.completed !== false) {
+        return;
+      }
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `Refused ${options.caseId}: backup ${options.backupId} did not complete within ${String(options.timeoutMs)}ms`,
+      );
+    }
+    await delay(Math.min(options.pollMs, remaining));
+  }
+}
+
 export async function createAndLoadRunBackup(
   client: LiveClient,
   options: {
     readonly runId: string;
     readonly agentId: string;
     readonly runStartedAtMs: number;
+    readonly waitTimeoutMs?: number;
+    readonly pollMs?: number;
   },
 ): Promise<{ readonly backupId: string; readonly files: ReadonlyMap<string, string> }> {
   const generated = await client.ws("backup/generate", {
@@ -518,6 +577,13 @@ export async function createAndLoadRunBackup(
   if (backupId === undefined) {
     throw new CommissioningError("UPSTREAM_ERROR", "Refused pre-write backup: backup/generate did not return a backup_id or slug");
   }
+  await waitForBackupCompletion(client, {
+    backupId,
+    agentId: options.agentId,
+    timeoutMs: options.waitTimeoutMs ?? DEFAULT_BACKUP_WAIT_TIMEOUT_MS,
+    pollMs: options.pollMs ?? DEFAULT_BACKUP_POLL_MS,
+    caseId: "pre-write backup",
+  });
   const archive = await downloadBackupArchive(client, backupId, options.agentId, "pre-write backup");
   const files = loadHomeAssistantBackupFiles(archive, {
     expectedBackupId: backupId,

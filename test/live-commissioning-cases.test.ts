@@ -685,6 +685,9 @@ describe("live commissioning case safety regressions", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_ac013" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_ac013", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },

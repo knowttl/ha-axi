@@ -210,6 +210,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
               async () => {
                 await expectAbsentRest(client, path, "AC-029", "after delete");
                 await expectEntityAbsent(client, [`script.${attemptScript}`], "AC-029", "after delete", {
+                  domain: "script",
                   platform: "script",
                   uniqueIds: [attemptScript],
                 });
@@ -327,7 +328,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
                   [`automation.${slugifyObjectId(attemptAutomation)}`, `automation.${slugifyObjectId(`${attemptAutomation} updated`)}`],
                   "AC-013",
                   "after delete",
-                  { platform: "automation", uniqueIds: [attemptAutomation] },
+                  { domain: "automation", platform: "automation", uniqueIds: [attemptAutomation] },
                   { domain: "automation", id: attemptAutomation },
                 );
               },
@@ -891,7 +892,7 @@ export function buildS8WriteCases(config: CommissioningConfig, runId: string): r
                   [`scene.${slugifyObjectId(attemptScene)}`, `scene.${slugifyObjectId(`${attemptScene} updated`)}`],
                   "AC-030",
                   "after delete",
-                  { platform: "scene", uniqueIds: [attemptScene] },
+                  { domain: "scene", platform: "homeassistant", uniqueIds: [attemptScene] },
                   { domain: "scene", id: attemptScene },
                 );
               },

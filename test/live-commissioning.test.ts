@@ -414,6 +414,9 @@ describe("live commissioning harness", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_s8" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_s8", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
         "trace/list": { frames: (id) => [{ id, type: "result", success: true, result: [{ run_id: "run_1" }] }] },
         "trace/get": { frames: (id) => [{ id, type: "result", success: true, result: { run_id: "run_1" } }] },

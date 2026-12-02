@@ -567,6 +567,8 @@ export async function runCommissioning(options: {
   readonly pythonBin?: string;
   readonly postCleanupWaitMs?: number;
   readonly postCleanupPollMs?: number;
+  readonly backupWaitTimeoutMs?: number;
+  readonly backupPollMs?: number;
 }): Promise<CommissioningSummary> {
   const runStartedAtMs = Date.now();
   const parsedConfig = commissioningConfigSchema.safeParse(options.config);
@@ -663,6 +665,8 @@ export async function runCommissioning(options: {
       runId: config.runId,
       agentId: config.backupAgentId ?? "backup.local",
       runStartedAtMs,
+      ...(options.backupWaitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.backupWaitTimeoutMs }),
+      ...(options.backupPollMs === undefined ? {} : { pollMs: options.backupPollMs }),
     });
     backupFiles = backup.files;
   }

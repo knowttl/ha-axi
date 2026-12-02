@@ -137,11 +137,14 @@ export async function assertEventHasNoListeners(client: LiveClient, eventType: s
   if (!parsed.success) {
     throw new CommissioningError("UPSTREAM_ERROR", `${caseId} GET /api/events returned unexpected shape`);
   }
-  const found = parsed.data.find((entry) => entry.event === eventType && entry.listener_count > 0);
-  if (found !== undefined) {
+  const matching = parsed.data.filter(
+    (entry) => (entry.event === eventType || entry.event === "*") && entry.listener_count > 0,
+  );
+  if (matching.length > 0) {
+    const detail = matching.map((entry) => `"${entry.event}" (${String(entry.listener_count)})`).join(", ");
     throw new CommissioningError(
       "UNEXPECTED_STATE_CHANGE",
-      `Refused ${caseId}: event type "${eventType}" has ${String(found.listener_count)} active listener(s)`,
+      `Refused ${caseId}: event type "${eventType}" has active listener(s): ${detail}`,
     );
   }
 }
@@ -729,7 +732,7 @@ export async function expectEntityAbsent(
   entityIds: readonly string[],
   caseId: string,
   phase: string,
-  identity?: { readonly platform: string; readonly uniqueIds: readonly string[] },
+  identity?: { readonly domain?: string; readonly platform: string; readonly uniqueIds: readonly string[] },
   attributeIdMatch?: { readonly domain: string; readonly id: string },
 ): Promise<void> {
   const targetSet = new Set(entityIds.filter((id) => id.length > 0));
@@ -742,6 +745,7 @@ export async function expectEntityAbsent(
     }
     if (
       identity !== undefined &&
+      (identity.domain === undefined || entityId.startsWith(`${identity.domain}.`)) &&
       row["platform"] === identity.platform &&
       typeof row["unique_id"] === "string" &&
       uniqueSet.has(row["unique_id"])
@@ -797,6 +801,7 @@ export async function expectHelperIdentitiesAbsent(
     uniqueIds.add(options.id);
   }
   await expectEntityAbsent(client, [...candidateEntityIds], caseId, phase, {
+    domain: type,
     platform: type,
     uniqueIds: [...uniqueIds],
   });

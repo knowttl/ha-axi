@@ -143,6 +143,9 @@ describe("attempt 12 commissioning safety regressions (items 1-6)", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_i1" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_i1", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(notifications) }] },
         "config/device_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(devices) }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(entities) }] },
@@ -365,6 +368,9 @@ describe("attempt 12 commissioning safety regressions (items 1-6)", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_i2" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_i2", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
@@ -454,6 +460,9 @@ describe("attempt 12 commissioning safety regressions (items 1-6)", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_i4" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_i4", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
@@ -561,6 +570,11 @@ describe("attempt 12 commissioning safety regressions (items 1-6)", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_created_by_harness" } }] },
+        "backup/info": {
+          frames: (id) => [
+            { id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_created_by_harness", agents: { "backup.local": {} } }] } },
+          ],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
     });

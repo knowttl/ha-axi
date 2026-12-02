@@ -82,6 +82,9 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_f1" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_f1", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       },
@@ -120,6 +123,9 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
       routes: {},
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_f4" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_f4", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "lovelace/dashboards/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(dashboards) }] },
         "lovelace/dashboards/delete": {
@@ -220,6 +226,19 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
         "backup/generate": {
           frames: (id) => [
             { id, type: "result", success: true, result: activeBackupId === undefined ? {} : { backup_id: activeBackupId } },
+          ],
+        },
+        "backup/info": {
+          frames: (id) => [
+            {
+              id,
+              type: "result",
+              success: true,
+              result: {
+                state: "idle",
+                backups: activeBackupId === undefined ? [] : [{ backup_id: activeBackupId, agents: { "backup.local": {} } }],
+              },
+            },
           ],
         },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
@@ -445,6 +464,9 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
       },
       ws: {
         "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: "bkp_f4" } }] },
+        "backup/info": {
+          frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: "bkp_f4", agents: { "backup.local": {} } }] } }],
+        },
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
         "input_boolean/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(helpers) }] },
         "input_boolean/create": {
