@@ -37,9 +37,11 @@ No write was sent before the backup reported `completed`.
 
 ## Result summary
 
-Every case below passed.
+Standalone commissioning did not fully pass.
+Every case passed except `P-017D` (the device registry update), which is recorded as failed, and the run broke the stop-on-unexpected-change rule once (see [unexpected change](#unexpected-change-and-the-stop-rule)).
 No defect was found in `ha-axi`, so this change carries no source change and no new offline test.
-Every probe change was cleaned up or restored, and the restore was verified by reading the state back (see [cleanup verification](#cleanup-verification)).
+Every created probe object was deleted and verified absent, and every existing object was verified unchanged except for two exceptions that are not exactly restored: the `Sun` device's `modified_at` timestamp, and the failed-login notification, whose prior state was never read (see [cleanup verification](#cleanup-verification)).
+The `AC-018` case is failed as a whole because it includes `P-017D`.
 
 ## Read-only replay
 
@@ -76,8 +78,9 @@ Each case checked the absence of its target before creating it, and every create
 | `AC-029` | `P-024` | pass | `scripts create`, `get`, `update`, `delete`, then `NOT_FOUND`. |
 | `AC-013` | none | pass | `automations create`, a repeated create refused with `ALREADY_EXISTS`, `update`, a stale preview refused with `CONFIRMATION_MISMATCH`, `delete`, then `NOT_FOUND`. |
 | `AC-017` | none | pass | `registries labels create`, `update`, `delete`. |
-| `AC-018` | `P-017`, `P-017E`, `P-017D` | pass | Floor and area create, update and delete. An entity label assignment and removal plus a rename on a temporary `input_boolean`. A device label assignment and removal, see the note below. |
-| `AC-010` | none | pass | `actions call` with an entity target (`input_boolean.toggle`, state `off` to `on` verified), non-entity targets (`persistent_notification.create` and `dismiss`, `executed_unverified`), an unchanged-state target with `--return-response` (`weather.get_forecasts`, response data returned). |
+| `AC-018` | `P-017`, `P-017E` | pass | Floor and area create, update and delete (`P-017`). An entity label assignment and removal plus a rename on a temporary `input_boolean`, then the helper and label deleted (`P-017E`). |
+| `AC-018` | `P-017D` | **fail** | The device label assignment and removal on the existing `Sun` service device read back correctly, and its labels were restored to the original empty list. The registry's own `modified_at` timestamp changed and cannot be restored, so the existing object was not restored exactly. The probe stays failed and pending until it is run against a disposable test device. |
+| `AC-010` | none | pass | `actions call` with an entity target (`input_boolean.toggle` on the temporary `input_boolean.ha_axi_probe_flag_<run>`, created for the case with `helpers create`, state `off` to `on` verified), non-entity targets (`persistent_notification.create` and `dismiss` of the notification `ha_axi_probe_<run>`, `executed_unverified`), an unchanged-state target with `--return-response` (`weather.get_forecasts`, response data returned, no state change). Cleanup readback: the toggled helper was deleted (`helpers delete`, `executed_verified`), `states get input_boolean.ha_axi_probe_flag_<run>` then returned `NOT_FOUND`, `helpers list` matched the pre-write list, and the persistent notification list held no `ha_axi_probe_<run>` entry. |
 | `AC-020` | `P-019B` | pass | All nine helper types: create with an icon, read-modify-write `update` that kept the icon and the omitted fields, `--clear-icon` that removed it, `delete` and an absence check. |
 | `AC-022` | `P-021B` | pass | `dashboards create`, metadata `update` of the title, `save` of views, `save` of a strategy, `STRATEGY_OVERWRITE_REFUSED` without `--replace-strategy`, a stale preview refused with `CONFIRMATION_MISMATCH`, `save --replace-strategy` with readback, `delete`. |
 | `AC-030` | `P-014`, `P-025` | pass | `scenes create`, `get`, `update`, `delete`, then `NOT_FOUND`, targeting a temporary `input_boolean`. |
@@ -87,8 +90,21 @@ Notes on deviations from the pack's replay procedure:
 
 - The procedure describes raw writes passing a preview and `--execute --confirm` gate. The amended design removed that gate and the `api.raw.write` and `ws.raw.write` grants, so raw writes were sent directly and only `HA_AXI_READ_ONLY=true` refuses them.
 - The scene probes ran on the live instance with owner approval instead of a disposable container. The instance had no scenes at all, so no unrelated scene could be assigned an ID, and the pre-write backup covers the scene storage.
-- The device registry probe (`P-017D`) used the instance's built-in `Sun` service device instead of a disposable test device. Its labels were set to one temporary label and then back to the original empty list. A field-by-field comparison with the pre-probe record found it identical except for the registry's own `modified_at` timestamp, which Home Assistant sets on every update and cannot be restored.
-- The unauthenticated reachability check made by the operator before the first `ha-axi` call created Home Assistant's built-in failed-login notification. It was dismissed through `actions call persistent_notification.dismiss`, and the persistent notification list is empty again.
+- The device registry probe (`P-017D`) used the instance's built-in `Sun` service device instead of a disposable test device, and is recorded as failed. Its labels were set to one temporary label and then back to the original empty list, and a field-by-field comparison with the pre-probe record found every field equal except the registry's own `modified_at` timestamp. Home Assistant sets that timestamp on every update, so the existing object cannot be restored exactly. The task required exact restoration and an immediate stop for an unrestorable change. The probe is only restorable on a disposable device, and the run continued past it into the repository build comparison instead of stopping.
+
+## Unexpected change and the stop rule
+
+An unauthenticated reachability check (`GET /api/` without a token, returning `401`) was sent while a local routing problem was being worked around.
+It was sent about 20 seconds before the backup completed, and Home Assistant recorded the failed login as a persistent notification with ID `http-login` (created 2026-12-02T00:50:05Z).
+This was an unintended live state change, and the run did not stop for it:
+
+- The failed-login warning appeared in the `AC-003` log output, and was not recognised as the run's own side effect at that point.
+- The notification itself was identified as the run's own change when the persistent notification list was read during the `AC-010` case.
+- The backup, the whole read-only replay and every write case through `AC-010` ran after the change was made, and the dashboard, raw write, scene and device cases and the repository build comparison ran after it was identified.
+- Recovery happened only at the end of the run: the notification was dismissed with `actions call persistent_notification.dismiss`, then the persistent notification list read back as empty.
+- The list was not read before the check, so an earlier `http-login` notification that the check may have replaced cannot be ruled out, and the prior state is not proven restored.
+
+The change is benign, but the run did not meet the stop-on-unexpected-change requirement.
 
 ## Write journal
 
@@ -104,9 +120,11 @@ The repo build then completed write cycles for two helper types (`timer`, `input
 
 ## Cleanup verification
 
-After the last probe, these were compared with the pre-write read of the same commands: the entity, device, area, floor and label registries, helpers, dashboards, scripts, scenes, automations and the full entity ID list.
-All were identical.
+After the last probe, these were compared with the pre-write read of the same commands: the entity, device, area, floor and label registries (list output), helpers, dashboards, scripts, scenes, automations and the full entity ID list.
+All of those lists were identical, but list output does not carry the `modified_at` timestamp, so it does not show the `Sun` device residue recorded under `P-017D`.
+A list comparison also does not show an entity's state, so state-changing cases were checked by their own readbacks, such as the `AC-010` cleanup above.
 No `ha_axi_probe_*` object remains.
+The failed-login notification was dismissed and its prior state is unproven, as described above.
 The temporary token file, local profile, route workaround and scratch outputs were removed from the commissioning machine.
 
 ## Observations (not defects)
@@ -117,6 +135,7 @@ The temporary token file, local profile, route workaround and scratch outputs we
 
 ## What remains for the Artium half
 
+- Re-run `P-017D` against a disposable test device, because the existing device's `modified_at` cannot be restored.
 - Publish a release and re-sync the `artium-axi` inventory so Artium pins a version with `S2` to `S7`.
 - Live `CRED-008`: `doctor` and a preview under `HA_AXI_READ_ONLY=true` through Artium's HTTPS path, which needs an HTTPS origin for the instance because hosted Artium refuses `http://`.
 - The Artium dispatch proof for the dedicated writes: execution refused under `HA_AXI_READ_ONLY=true` and on a wrong grant, and authorized execution with the exact grant.

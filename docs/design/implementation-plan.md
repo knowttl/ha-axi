@@ -151,13 +151,15 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Actual size is 210 net hand-written source lines against the ~400 estimate, plus 349 net TypeScript test lines.
   **What `S8` needs:** explicit owner approval for live writes, a dedicated administrator Long-Lived Access Token through a SecretRef, a disposable Home Assistant container for the scene config writes (`P-014`, `P-025`) and the device registry update (`P-017D`), and a published release that includes `S2` to `S7` for the Artium re-sync and dispatch proof.
   No live Home Assistant was contacted in `S7`.
-- **`S8` standalone as built:** the standalone half of `S8` ran against one live instance (Core `2026.11.3`) with the published `@knowttl/ha-axi@0.1.0-alpha.6` and the repository build, and every case passed.
+- **`S8` standalone as built:** the standalone half of `S8` ran against one live instance (Core `2026.11.3`) with the published `@knowttl/ha-axi@0.1.0-alpha.6` and the repository build, and every case passed except `P-017D`, which failed because the existing `Sun` device's `modified_at` timestamp changed and cannot be restored.
   The [live commissioning record](../commissioning/s8-standalone-live.md) lists each case, the backup taken before the first write and the verified cleanup.
-  The read-only replay passed `AC-001` to `AC-007`, `AC-009`, `AC-012`, `AC-014`, `AC-016`, `AC-019`, `AC-021`, `AC-023`, `AC-025`, `AC-027` and `AC-031`, and the self-cleaning writes passed `AC-010`, `AC-013`, `AC-017`, `AC-020` and `AC-022` and closed `P-010`, `P-026`, `P-024`, `P-014`, `P-025`, `P-017`, `P-017E`, `P-017D`, `P-019B`, `P-021B`, `P-022W` and `P-023W`.
-  The scene probes and the device registry probe ran on the live instance with owner approval instead of a disposable container, using an instance with no scenes and the built-in `Sun` service device, whose labels were restored.
+  The read-only replay passed `AC-001` to `AC-007`, `AC-009`, `AC-012`, `AC-014`, `AC-016`, `AC-019`, `AC-021`, `AC-023`, `AC-025`, `AC-027` and `AC-031`, and the self-cleaning writes passed `AC-010`, `AC-013`, `AC-017`, `AC-020` and `AC-022` and closed `P-010`, `P-026`, `P-024`, `P-014`, `P-025`, `P-017`, `P-017E`, `P-019B`, `P-021B`, `P-022W` and `P-023W`.
+  The scene probes ran on the live instance with owner approval instead of a disposable container, using an instance with no scenes.
+  The device registry probe `P-017D` ran on the built-in `Sun` service device and stays failed and pending until it runs on a disposable device.
+  An unauthenticated reachability check created a failed-login notification before the backup, and the run did not stop for it; the record documents the timeline.
   The raw write probes ran without a preview gate, because the amended design removed it.
   No defect was found, so `S8` changed no source file.
-  **What remains for the Artium half:** a published release and the `artium-axi` inventory re-sync, live `CRED-008` through an HTTPS origin, the Artium dispatch proof for the dedicated writes, and a re-run of the write cycles through Artium.
+  **What remains:** `P-017D` on a disposable device, and for the Artium half: a published release and the `artium-axi` inventory re-sync, live `CRED-008` through an HTTPS origin, the Artium dispatch proof for the dedicated writes, and a re-run of the write cycles through Artium.
 
 ## Compact unit overview
 
