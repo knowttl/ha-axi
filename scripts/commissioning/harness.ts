@@ -60,13 +60,9 @@ export type TouchedTarget =
   | { readonly kind: RegistryKind; readonly id: string }
   | { readonly kind: "custom"; readonly id: string; readonly read: (client: LiveClient) => Promise<unknown> };
 
-export type LiveClientOptions = {
-  readonly origin: string;
-  readonly token: string | undefined;
-  readonly userAgent?: string;
-  readonly caFile?: string;
-  readonly disposableDeviceIds?: ReadonlySet<string>;
-  readonly allowWrites?: boolean;
+export type AxiCliRunOptions = {
+  readonly input?: string;
+  readonly readOnly?: boolean;
 };
 
 export type AxiCliResult = {
@@ -75,11 +71,26 @@ export type AxiCliResult = {
   readonly stderr: string;
 };
 
+export type AxiCliRunner = (
+  args: readonly string[],
+  runOptions?: AxiCliRunOptions,
+) => Promise<AxiCliResult>;
+
+export type LiveClientOptions = {
+  readonly origin: string;
+  readonly token: string | undefined;
+  readonly userAgent?: string;
+  readonly caFile?: string;
+  readonly disposableDeviceIds?: ReadonlySet<string>;
+  readonly allowWrites?: boolean;
+  readonly runAxi?: AxiCliRunner;
+};
+
 export type LiveClient = {
   readonly origin: string;
   rest(request: LiveRestRequest): Promise<LiveRestResponse>;
   ws(type: string, payload?: Readonly<Record<string, unknown>>, timeoutMs?: number): Promise<unknown>;
-  runAxi(args: readonly string[], runOptions?: { readonly input?: string; readonly readOnly?: boolean }): Promise<AxiCliResult>;
+  runAxi(args: readonly string[], runOptions?: AxiCliRunOptions): Promise<AxiCliResult>;
   readNotifications(): Promise<readonly Readonly<Record<string, unknown>>[]>;
   readRegistry(kind: RegistryKind): Promise<readonly Readonly<Record<string, unknown>>[]>;
   updateDeviceRegistry(deviceId: string | undefined, changes: Readonly<Record<string, unknown>>, probeId: string): Promise<unknown>;
@@ -451,12 +462,15 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
 
   const runAxi = async (
     args: readonly string[],
-    runOptions?: { readonly input?: string; readonly readOnly?: boolean },
+    runOptions?: AxiCliRunOptions,
   ): Promise<AxiCliResult> => {
     const activeToken = assertAuthenticatedToken(token, options.origin);
     if (args[0] === "registries" && args[1] === "devices" && args[2] === "update") {
       const targetId = args[3]?.startsWith("-") === true ? undefined : args[3];
       assertDisposableDevice(allowedDevices, targetId, "registries devices update");
+    }
+    if (options.runAxi !== undefined) {
+      return options.runAxi(args, runOptions);
     }
     const home = mkdtempSync(join(tmpdir(), "ha-axi-commissioning-cli-"));
     try {
@@ -534,6 +548,7 @@ export async function runCommissioning(options: {
   readonly token: string | undefined;
   readonly cases: readonly CommissioningCase[];
   readonly caFile?: string;
+  readonly runAxi?: AxiCliRunner;
 }): Promise<CommissioningSummary> {
   const allowedDevices = disposableDevices(options.config);
   const selectedDisposableDevice = defaultDisposableDeviceId(options.config);
@@ -543,6 +558,7 @@ export async function runCommissioning(options: {
     disposableDeviceIds: allowedDevices,
     allowWrites: options.config.allowWrites,
     ...(options.caFile === undefined ? {} : { caFile: options.caFile }),
+    ...(options.runAxi === undefined ? {} : { runAxi: options.runAxi }),
   });
 
   let selected: readonly CommissioningCase[];

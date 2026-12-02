@@ -1,9 +1,17 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { decode, encode } from "@toon-format/toon";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createLiveClient } from "../scripts/commissioning/harness.ts";
+import {
+  CommissioningError,
+  createLiveClient,
+  runCommissioning,
+  type AxiCliResult,
+  type AxiCliRunner,
+} from "../scripts/commissioning/harness.ts";
+import { buildS8Cases } from "../scripts/live-commissioning.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runNode } from "./support/run.ts";
 
@@ -258,13 +266,11 @@ async function startDashboardFake(options: {
   readonly initialDashboards?: readonly Record<string, unknown>[];
 } = {}): Promise<{
   readonly fake: FakeHa;
-  readonly getDashboards: () => readonly Record<string, unknown>[];
+  readonly dashboards: Record<string, unknown>[];
   readonly configs: Map<string, Record<string, unknown>>;
-  readonly getSaveCount: () => number;
 }> {
-  let dashboards: Record<string, unknown>[] = (options.initialDashboards ?? []).map((row) => structuredClone(row));
+  const dashboards: Record<string, unknown>[] = (options.initialDashboards ?? []).map((row) => structuredClone(row));
   const configs = new Map<string, Record<string, unknown>>();
-  let saveCount = 0;
   const ref: { server?: FakeHa } = {};
 
   const fake = await startFakeHa({
@@ -273,36 +279,12 @@ async function startDashboardFake(options: {
     ws: {
       "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       "lovelace/dashboards/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(dashboards) }] },
-      "lovelace/dashboards/create": {
-        frames: (id) => {
-          const msg = recordSchema.parse(ref.server?.messages.at(-1));
-          const urlPath = typeof msg["url_path"] === "string" ? msg["url_path"] : "";
-          const row: Record<string, unknown> = {
-            id: urlPath.replaceAll("-", "_"),
-            url_path: urlPath,
-            title: msg["title"],
-            mode: "storage",
-            require_admin: msg["require_admin"] ?? false,
-            show_in_sidebar: msg["show_in_sidebar"] ?? true,
-          };
-          dashboards.push(row);
-          return [{ id, type: "result", success: true, result: structuredClone(row) }];
-        },
-      },
-      "lovelace/dashboards/update": {
-        frames: (id) => {
-          const msg = recordSchema.parse(ref.server?.messages.at(-1));
-          const targetId = msg["dashboard_id"];
-          dashboards = dashboards.map((row) => (row["id"] === targetId ? { ...row, title: msg["title"] } : row));
-          return [{ id, type: "result", success: true, result: dashboards.find((row) => row["id"] === targetId) ?? null }];
-        },
-      },
       "lovelace/dashboards/delete": {
         frames: (id) => {
           const msg = recordSchema.parse(ref.server?.messages.at(-1));
           const targetId = msg["dashboard_id"];
-          const removed = dashboards.find((row) => row["id"] === targetId);
-          dashboards = dashboards.filter((row) => row["id"] !== targetId);
+          const index = dashboards.findIndex((row) => row["id"] === targetId);
+          const removed = index === -1 ? undefined : dashboards.splice(index, 1)[0];
           if (options.leaveConfigOnDelete !== true && removed !== undefined && typeof removed["url_path"] === "string") {
             configs.delete(removed["url_path"]);
           }
@@ -320,20 +302,151 @@ async function startDashboardFake(options: {
           return [{ id, type: "result", success: false, error: { code: "config_not_found", message: "No config found." } }];
         },
       },
-      "lovelace/config/save": {
-        frames: (id) => {
-          saveCount += 1;
-          const msg = recordSchema.parse(ref.server?.messages.at(-1));
-          const urlPath = typeof msg["url_path"] === "string" ? msg["url_path"] : "";
-          configs.set(urlPath, recordSchema.parse(msg["config"]));
-          return [{ id, type: "result", success: true, result: null }];
-        },
-      },
     },
   });
   ref.server = fake;
   servers.push(fake);
-  return { fake, getDashboards: () => dashboards, configs, getSaveCount: () => saveCount };
+  return { fake, dashboards, configs };
+}
+
+function toonOk(payload: unknown): AxiCliResult {
+  return { code: 0, stdout: encode(payload), stderr: "" };
+}
+
+function toonError(code: string, message: string): AxiCliResult {
+  return { code: 1, stdout: encode({ error: { code, message } }), stderr: "" };
+}
+
+async function expectCommissioningError(promise: Promise<unknown>, code: string, messageFragment: string): Promise<void> {
+  await expect(promise).rejects.toSatisfy(
+    (error: unknown) =>
+      error instanceof CommissioningError &&
+      error.code === code &&
+      error.message.includes(messageFragment),
+  );
+}
+
+function createScriptedAc013Runner(options: {
+  readonly onCreate: (body: Record<string, unknown>) => void;
+  readonly onUpdate: (body: Record<string, unknown>) => void;
+  readonly onDelete: () => void;
+  readonly duplicateCreateResult?: AxiCliResult;
+  readonly staleUpdateResult?: AxiCliResult;
+  readonly postDeleteGetResult?: AxiCliResult;
+}): { readonly runAxi: AxiCliRunner; readonly calls: (readonly string[])[] } {
+  const calls: (readonly string[])[] = [];
+  let created = false;
+  let updatePreviews = 0;
+
+  const runAxi: AxiCliRunner = (args, runOptions) => {
+    calls.push([...args]);
+    const isExecute = args.includes("--execute");
+    if (args[0] === "automations" && args[1] === "create") {
+      if (created && !isExecute) {
+        return Promise.resolve(options.duplicateCreateResult ?? toonError("ALREADY_EXISTS", "Automation already exists"));
+      }
+      if (!isExecute) {
+        return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-create" }));
+      }
+      created = true;
+      options.onCreate(recordSchema.parse(JSON.parse(runOptions?.input ?? "{}")));
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    if (args[0] === "automations" && args[1] === "update") {
+      if (!isExecute) {
+        updatePreviews += 1;
+        return Promise.resolve(toonOk({ outcome: "preview", confirm: updatePreviews === 1 ? "confirm-stale" : "confirm-update" }));
+      }
+      if (args.includes("confirm-stale")) {
+        return Promise.resolve(options.staleUpdateResult ?? toonError("CONFIRMATION_MISMATCH", "Stale confirmation digest"));
+      }
+      options.onUpdate(recordSchema.parse(JSON.parse(runOptions?.input ?? "{}")));
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    if (args[0] === "automations" && args[1] === "delete") {
+      if (!isExecute) {
+        return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-delete" }));
+      }
+      created = false;
+      options.onDelete();
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    if (args[0] === "automations" && args[1] === "get") {
+      return Promise.resolve(options.postDeleteGetResult ?? toonError("NOT_FOUND", "Automation not found"));
+    }
+    return Promise.resolve(toonError("UNEXPECTED_COMMAND", args.join(" ")));
+  };
+
+  return { runAxi, calls };
+}
+
+function createScriptedAc022Runner(options: {
+  readonly urlPath: string;
+  readonly onCreate: (row: Record<string, unknown>) => void;
+  readonly onSave: (config: Record<string, unknown>) => void;
+  readonly onDelete: () => void;
+  readonly strategyRefusalResult?: AxiCliResult;
+  readonly staleRefusalResult?: AxiCliResult;
+  readonly readbackResult?: AxiCliResult;
+}): { readonly runAxi: AxiCliRunner; readonly calls: (readonly string[])[] } {
+  const calls: (readonly string[])[] = [];
+  const canonicalId = options.urlPath.replaceAll("-", "_");
+  let hasStrategy = false;
+  let replacePreviews = 0;
+
+  const runAxi: AxiCliRunner = (args, runOptions) => {
+    calls.push([...args]);
+    const isExecute = args.includes("--execute");
+    const replaceStrategy = args.includes("--replace-strategy");
+    if (args[0] === "dashboards" && args[1] === "create") {
+      if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-create" }));
+      const body = recordSchema.parse(JSON.parse(runOptions?.input ?? "{}"));
+      options.onCreate({
+        id: canonicalId,
+        url_path: options.urlPath,
+        title: body["title"],
+        mode: "storage",
+        require_admin: body["require_admin"] ?? false,
+        show_in_sidebar: body["show_in_sidebar"] ?? true,
+      });
+      return Promise.resolve(toonOk({ outcome: "executed_verified", details: { dashboard_id: canonicalId, url_path: options.urlPath } }));
+    }
+    if (args[0] === "dashboards" && args[1] === "update") {
+      if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-update" }));
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    if (args[0] === "dashboards" && args[1] === "save") {
+      const body = recordSchema.parse(JSON.parse(runOptions?.input ?? "{}"));
+      if (!isExecute) {
+        if (hasStrategy && !replaceStrategy) {
+          return Promise.resolve(options.strategyRefusalResult ?? toonError("STRATEGY_OVERWRITE_REFUSED", "Pass --replace-strategy"));
+        }
+        if (replaceStrategy) {
+          replacePreviews += 1;
+          const confirm = replacePreviews === 1 ? "confirm-stale" : replacePreviews === 2 ? "confirm-swap" : "confirm-replace";
+          return Promise.resolve(toonOk({ outcome: "preview", confirm }));
+        }
+        return Promise.resolve(toonOk({ outcome: "preview", confirm: body["strategy"] !== undefined ? "confirm-strategy" : "confirm-views" }));
+      }
+      if (args.includes("confirm-stale")) {
+        return Promise.resolve(options.staleRefusalResult ?? toonError("CONFIRMATION_MISMATCH", "Stale confirmation digest"));
+      }
+      hasStrategy = body["strategy"] !== undefined;
+      options.onSave(body);
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    if (args[0] === "dashboards" && args[1] === "get") {
+      return Promise.resolve(options.readbackResult ?? toonOk({ kind: "views" }));
+    }
+    if (args[0] === "dashboards" && args[1] === "delete") {
+      if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-delete" }));
+      options.onDelete();
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    return Promise.resolve(toonError("UNEXPECTED_COMMAND", args.join(" ")));
+  };
+
+  return { runAxi, calls };
 }
 
 afterEach(async () => {
@@ -463,11 +576,11 @@ describe("live commissioning case safety regressions", () => {
     expect(leftoverEntityRun.stderr).toContain("input_boolean.ha_axi_probe_p017e_20261201_p017e_renamed");
   });
 
-  it("AC-013 runs duplicate-create and stale-confirmation refusals through the guarded CLI path", async () => {
+  it("AC-013 issues the exact guarded CLI sequence and fails when any refusal code is missing or wrong", async () => {
     const probeId = "ha_axi_probe_20261201_ac013";
     const path = `/api/config/automation/config/${probeId}`;
     let stored: Record<string, unknown> | undefined;
-    let postCount = 0;
+    let restDeleteCount = 0;
 
     const fake = await startFakeHa({
       token: TOKEN,
@@ -479,15 +592,9 @@ describe("live commissioning case safety regressions", () => {
               ? { status: 404, json: { message: "Resource not found" } }
               : { status: 200, json: stored },
         },
-        [`POST ${path}`]: {
-          handle: (req) => {
-            postCount += 1;
-            stored = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
-            return { status: 200, json: { result: "ok" } };
-          },
-        },
         [`DELETE ${path}`]: {
           handle: () => {
+            restDeleteCount += 1;
             stored = undefined;
             return { status: 200, json: { result: "ok" } };
           },
@@ -499,40 +606,232 @@ describe("live commissioning case safety regressions", () => {
     });
     servers.push(fake);
 
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
+    const config = {
       origin: fake.origin,
       runId: "20261201_ac013",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-013"],
-    });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
+    };
 
-    const run = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(run.code).toBe(0);
-    expect(summarySchema.parse(JSON.parse(run.stdout)).completedCases).toEqual(["AC-013"]);
-    expect(postCount).toBe(2);
+    const happy = createScriptedAc013Runner({
+      onCreate: (body) => {
+        stored = body;
+      },
+      onUpdate: (body) => {
+        stored = body;
+      },
+      onDelete: () => {
+        stored = undefined;
+      },
+    });
+    const summary = await runCommissioning({
+      config,
+      token: TOKEN,
+      caFile: fake.caFile,
+      cases: buildS8Cases(config),
+      runAxi: happy.runAxi,
+    });
+    expect(summary.completedCases).toEqual(["AC-013"]);
     expect(stored).toBeUndefined();
+    expect(happy.calls).toEqual([
+      ["automations", "create", probeId, "--stdin"],
+      ["automations", "create", probeId, "--stdin", "--execute", "--confirm", "confirm-create"],
+      ["automations", "create", probeId, "--stdin"],
+      ["automations", "update", probeId, "--stdin"],
+      ["automations", "update", probeId, "--stdin"],
+      ["automations", "update", probeId, "--stdin", "--execute", "--confirm", "confirm-update"],
+      ["automations", "update", probeId, "--stdin", "--execute", "--confirm", "confirm-stale"],
+      ["automations", "delete", probeId],
+      ["automations", "delete", probeId, "--execute", "--confirm", "confirm-delete"],
+      ["automations", "get", probeId],
+    ]);
+
+    const missingDuplicateRefusal = createScriptedAc013Runner({
+      onCreate: (body) => {
+        stored = body;
+      },
+      onUpdate: (body) => {
+        stored = body;
+      },
+      onDelete: () => {
+        stored = undefined;
+      },
+      duplicateCreateResult: toonOk({ outcome: "preview", confirm: "unexpected" }),
+    });
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: missingDuplicateRefusal.runAxi,
+      }),
+      "UPSTREAM_ERROR",
+      "ALREADY_EXISTS",
+    );
+    expect(restDeleteCount).toBe(1);
+    expect(stored).toBeUndefined();
+
+    const wrongStaleRefusal = createScriptedAc013Runner({
+      onCreate: (body) => {
+        stored = body;
+      },
+      onUpdate: (body) => {
+        stored = body;
+      },
+      onDelete: () => {
+        stored = undefined;
+      },
+      staleUpdateResult: toonError("WRONG_CODE", "wrong error"),
+    });
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: wrongStaleRefusal.runAxi,
+      }),
+      "UPSTREAM_ERROR",
+      "CONFIRMATION_MISMATCH",
+    );
+    expect(restDeleteCount).toBe(2);
+    expect(stored).toBeUndefined();
+
+    const missingNotFound = createScriptedAc013Runner({
+      onCreate: (body) => {
+        stored = body;
+      },
+      onUpdate: (body) => {
+        stored = body;
+      },
+      onDelete: () => {
+        stored = undefined;
+      },
+      postDeleteGetResult: toonOk({ id: probeId }),
+    });
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: missingNotFound.runAxi,
+      }),
+      "UPSTREAM_ERROR",
+      "NOT_FOUND",
+    );
   });
 
-  it("AC-022 runs strategy-overwrite refusal, stale-confirmation refusal, and approved replacement readback through the guarded CLI path", async () => {
-    const { fake, getDashboards, configs, getSaveCount } = await startDashboardFake();
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
+  it("AC-022 issues the exact guarded CLI sequence and fails when any refusal code is missing or wrong", async () => {
+    const urlPath = "ha-axi-probe-20261201ac022";
+    const { fake, dashboards, configs } = await startDashboardFake();
+
+    const config = {
       origin: fake.origin,
       runId: "20261201_ac022",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-022"],
-    });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
+    };
 
-    const passRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(passRun.code).toBe(0);
-    expect(summarySchema.parse(JSON.parse(passRun.stdout)).completedCases).toEqual(["AC-022"]);
-    expect(getSaveCount()).toBe(4);
-    expect(getDashboards()).toEqual([]);
+    const happy = createScriptedAc022Runner({
+      urlPath,
+      onCreate: (row) => {
+        dashboards.push(row);
+      },
+      onSave: (saved) => {
+        configs.set(urlPath, saved);
+      },
+      onDelete: () => {
+        dashboards.length = 0;
+        configs.delete(urlPath);
+      },
+    });
+    const summary = await runCommissioning({
+      config,
+      token: TOKEN,
+      caFile: fake.caFile,
+      cases: buildS8Cases(config),
+      runAxi: happy.runAxi,
+    });
+    expect(summary.completedCases).toEqual(["AC-022"]);
+    expect(dashboards).toEqual([]);
+    expect(configs.size).toBe(0);
+    expect(happy.calls).toEqual([
+      ["dashboards", "create", "--stdin"],
+      ["dashboards", "create", "--stdin", "--execute", "--confirm", "confirm-create"],
+      ["dashboards", "update", "--url-path", urlPath, "--stdin"],
+      ["dashboards", "update", "--url-path", urlPath, "--stdin", "--execute", "--confirm", "confirm-update"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--execute", "--confirm", "confirm-views"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--execute", "--confirm", "confirm-strategy"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--replace-strategy"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--replace-strategy"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--replace-strategy", "--execute", "--confirm", "confirm-swap"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--replace-strategy", "--execute", "--confirm", "confirm-stale"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--replace-strategy"],
+      ["dashboards", "save", "--url-path", urlPath, "--stdin", "--replace-strategy", "--execute", "--confirm", "confirm-replace"],
+      ["dashboards", "get", "--url-path", urlPath],
+      ["dashboards", "delete", "--url-path", urlPath],
+      ["dashboards", "delete", "--url-path", urlPath, "--execute", "--confirm", "confirm-delete"],
+    ]);
+
+    const missingStrategyRefusal = createScriptedAc022Runner({
+      urlPath,
+      onCreate: (row) => {
+        dashboards.push(row);
+      },
+      onSave: (saved) => {
+        configs.set(urlPath, saved);
+      },
+      onDelete: () => {
+        dashboards.length = 0;
+        configs.delete(urlPath);
+      },
+      strategyRefusalResult: toonOk({ outcome: "preview", confirm: "unexpected" }),
+    });
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: missingStrategyRefusal.runAxi,
+      }),
+      "UPSTREAM_ERROR",
+      "STRATEGY_OVERWRITE_REFUSED",
+    );
+    expect(dashboards).toEqual([]);
+    expect(configs.size).toBe(0);
+
+    const wrongStaleRefusal = createScriptedAc022Runner({
+      urlPath,
+      onCreate: (row) => {
+        dashboards.push(row);
+      },
+      onSave: (saved) => {
+        configs.set(urlPath, saved);
+      },
+      onDelete: () => {
+        dashboards.length = 0;
+        configs.delete(urlPath);
+      },
+      staleRefusalResult: toonError("WRONG_CODE", "wrong error"),
+    });
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: wrongStaleRefusal.runAxi,
+      }),
+      "UPSTREAM_ERROR",
+      "CONFIRMATION_MISMATCH",
+    );
+    expect(dashboards).toEqual([]);
     expect(configs.size).toBe(0);
   });
 
@@ -557,21 +856,61 @@ describe("live commissioning case safety regressions", () => {
   });
 
   it("AC-022 catches leftover saved dashboard config after delete", async () => {
-    const { fake } = await startDashboardFake({ leaveConfigOnDelete: true });
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
+    const urlPath = "ha-axi-probe-20261201ac022";
+    const { fake, dashboards, configs } = await startDashboardFake({ leaveConfigOnDelete: true });
+
+    const config = {
       origin: fake.origin,
       runId: "20261201_ac022",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-022"],
+    };
+    const scripted = createScriptedAc022Runner({
+      urlPath,
+      onCreate: (row) => {
+        dashboards.push(row);
+      },
+      onSave: (saved) => {
+        configs.set(urlPath, saved);
+      },
+      onDelete: () => {
+        dashboards.length = 0;
+      },
     });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
 
-    const leftoverConfigRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(leftoverConfigRun.code).toBe(1);
-    expect(leftoverConfigRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
-    expect(leftoverConfigRun.stderr).toContain("dashboard config");
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi: scripted.runAxi,
+      }),
+      "UNEXPECTED_STATE_CHANGE",
+      "dashboard config",
+    );
+  });
+
+  it("spawns the real CLI through runAxi for a duplicate-create refusal smoke check", async () => {
+    const probeId = "ha_axi_probe_spawn_smoke";
+    const path = `/api/config/automation/config/${probeId}`;
+    const fake = await startFakeHa({
+      token: TOKEN,
+      routes: {
+        [`GET ${path}`]: { status: 200, json: { id: probeId, alias: probeId, triggers: [], conditions: [], actions: [] } },
+      },
+      ws: {},
+    });
+    servers.push(fake);
+
+    const client = createLiveClient({ origin: fake.origin, token: TOKEN, caFile: fake.caFile, allowWrites: true });
+    const result = await client.runAxi(["automations", "create", probeId, "--stdin"], {
+      input: JSON.stringify({ alias: probeId, triggers: [], conditions: [], actions: [] }),
+    });
+    expect(result.code).not.toBe(0);
+    const parsed = z.object({ error: z.object({ code: z.string() }) }).parse(decode(result.stdout));
+    expect(parsed.error.code).toBe("ALREADY_EXISTS");
+    expect(fake.requests.some((req) => req.method === "GET" && req.url === path)).toBe(true);
   });
 
   it("refuses cross-origin REST paths and handles disposableDeviceIds selection", async () => {
