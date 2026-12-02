@@ -133,9 +133,18 @@ The temporary token file, local profile, route workaround and scratch outputs we
 - `dashboards get --url-path <deleted path>` returns `NOT_FOUND` with the message `has no saved config`, because Home Assistant answers `config_not_found` for both a missing dashboard and one with no saved config.
 - `AC-012` and `AC-014` cannot show the YAML-only `NOT_EDITABLE` branch live on an instance whose automations and scripts are all UI-defined, and `AC-004`, `AC-019` and `AC-031` cannot show both their empty and populated states on one instance, so those branches rely on the offline fixtures.
 
+## Open items for the standalone half
+
+The standalone half is not complete and is not claimed complete.
+Two items need an owner decision, because neither can be fixed from the existing run:
+
+- `P-017D` cannot pass on the existing `Sun` device, because Home Assistant sets `modified_at` on every device registry update and exposes no way to restore it. A passing result needs a disposable test device, which `ha-axi` cannot create and which this instance does not have. The owner either provisions a disposable device for a new run, or explicitly changes the completion criteria for `P-017D`.
+- The failed-login notification was dismissed after its prior state went unread, so its exact restoration cannot be proven and the stop rule was not met. The owner either accepts the notification as it now stands (empty list), or authorizes a new compliant run, which must read the persistent notification list before any request, avoid unauthenticated requests, and stop at the first unexpected change.
+
+A new compliant run also needs a new credential and a new backup, because the token from this run was deleted.
+
 ## What remains for the Artium half
 
-- Re-run `P-017D` against a disposable test device, because the existing device's `modified_at` cannot be restored.
 - Publish a release and re-sync the `artium-axi` inventory so Artium pins a version with `S2` to `S7`.
 - Live `CRED-008`: `doctor` and a preview under `HA_AXI_READ_ONLY=true` through Artium's HTTPS path, which needs an HTTPS origin for the instance because hosted Artium refuses `http://`.
 - The Artium dispatch proof for the dedicated writes: execution refused under `HA_AXI_READ_ONLY=true` and on a wrong grant, and authorized execution with the exact grant.

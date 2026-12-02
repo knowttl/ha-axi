@@ -159,7 +159,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   An unauthenticated reachability check created a failed-login notification before the backup, and the run did not stop for it; the record documents the timeline.
   The raw write probes ran without a preview gate, because the amended design removed it.
   No defect was found, so `S8` changed no source file.
-  **What remains:** `P-017D` on a disposable device, and for the Artium half: a published release and the `artium-axi` inventory re-sync, live `CRED-008` through an HTTPS origin, the Artium dispatch proof for the dedicated writes, and a re-run of the write cycles through Artium.
+  **What remains:** an owner decision on `P-017D` (a disposable device, or a changed completion criterion) and on the failed-login notification state, which leave the standalone half open, and for the Artium half: a published release and the `artium-axi` inventory re-sync, live `CRED-008` through an HTTPS origin, the Artium dispatch proof for the dedicated writes, and a re-run of the write cycles through Artium.
 
 ## Compact unit overview
 
