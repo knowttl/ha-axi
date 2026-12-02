@@ -1,24 +1,106 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { z } from "zod";
 import { CommissioningError, type CommissioningConfig, type LiveClient } from "./harness.ts";
 
+export type StoredConfigDomain = "automation" | "scene" | "script";
+
+export type BackupStoredConfigSnapshot = {
+  readonly domain: StoredConfigDomain;
+  readonly targetFile: string;
+  readonly entryIds: readonly string[];
+  readonly storedText: string;
+};
+
+const HA_YAML_SCRIPT = fileURLToPath(new URL("./ha_yaml.py", import.meta.url));
+const DOWNLOAD_MAX_ATTEMPTS = 3;
+const DOWNLOAD_RETRY_DELAY_MS = 25;
+
+const ALLOWED_BACKUP_CONTENT_TYPES = new Set([
+  "application/x-tar",
+  "application/tar",
+  "application/gzip",
+  "application/x-gzip",
+  "application/octet-stream",
+]);
+
 const backupMetadataSchema = z.object({
+  slug: z.string().min(1).optional(),
+  backup_id: z.string().min(1).optional(),
+  date: z.string().min(1),
   protected: z.boolean().optional(),
 });
+
+const inspectResultSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    targetFile: z.string().min(1),
+    entryIds: z.array(z.string()),
+    storedText: z.string(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    error: z.string().min(1),
+  }),
+]);
+
+const dumpResultSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    dumped: z.string(),
+  }),
+  z.object({
+    ok: z.literal(false),
+    error: z.string().min(1),
+  }),
+]);
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
 
 function isGzip(buffer: Buffer): boolean {
   return buffer.byteLength >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
 }
 
+function gunzipSafe(buffer: Buffer, label: string): Buffer {
+  try {
+    return gunzipSync(buffer);
+  } catch {
+    throw new CommissioningError("UPSTREAM_ERROR", `Invalid gzip stream in ${label}`);
+  }
+}
+
 function readOctal(buffer: Buffer, start: number, length: number): number {
   const raw = buffer.subarray(start, start + length).toString("ascii").replace(/\0.*$/, "").trim();
   if (raw.length === 0) return 0;
+  if (!/^[0-7]+$/.test(raw)) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Invalid tar header octal value: ${raw}`);
+  }
   const parsed = Number.parseInt(raw, 8);
   if (!Number.isFinite(parsed) || parsed < 0) {
     throw new CommissioningError("UPSTREAM_ERROR", `Invalid tar header octal value: ${raw}`);
   }
   return parsed;
+}
+
+function verifyTarChecksum(buffer: Buffer, offset: number): void {
+  const rawChecksum = buffer.subarray(offset + 148, offset + 156).toString("ascii").replace(/\0.*$/, "").trim();
+  if (rawChecksum.length === 0 || !/^[0-7]+$/.test(rawChecksum)) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Invalid tar header checksum field");
+  }
+  const stored = Number.parseInt(rawChecksum, 8);
+  let computed = 0;
+  for (let i = 0; i < 512; i += 1) {
+    computed += i >= 148 && i < 156 ? 0x20 : (buffer[offset + i] ?? 0);
+  }
+  if (stored !== computed) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Tar header checksum mismatch");
+  }
 }
 
 function readTarString(buffer: Buffer, start: number, length: number): string {
@@ -47,7 +129,19 @@ function parsePaxPath(payload: Buffer): string | undefined {
   return undefined;
 }
 
+function normalizeTarPath(raw: string): string {
+  return raw.replace(/^\.\//, "").replace(/^\/+/, "");
+}
+
+function normalizeConfigPath(raw: string): string {
+  const normalized = normalizeTarPath(raw);
+  return normalized.startsWith("data/") ? normalized.slice("data/".length) : normalized;
+}
+
 export function parseTar(buffer: Buffer): ReadonlyMap<string, Buffer> {
+  if (buffer.byteLength < 512) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Backup archive is too small to be a valid tar archive");
+  }
   const entries = new Map<string, Buffer>();
   let offset = 0;
   let pendingLongName: string | undefined;
@@ -55,6 +149,7 @@ export function parseTar(buffer: Buffer): ReadonlyMap<string, Buffer> {
 
   while (offset + 512 <= buffer.byteLength) {
     if (isZeroBlock(buffer, offset)) break;
+    verifyTarChecksum(buffer, offset);
     const namePart = readTarString(buffer, offset, 100);
     const size = readOctal(buffer, offset + 124, 12);
     const typeFlag = readTarString(buffer, offset + 156, 1);
@@ -83,371 +178,277 @@ export function parseTar(buffer: Buffer): ReadonlyMap<string, Buffer> {
       entries.set(normalizeTarPath(rawName), content);
     }
   }
+  if (entries.size === 0) {
+    throw new CommissioningError("UPSTREAM_ERROR", "Backup tar archive contained no file entries");
+  }
   return entries;
 }
 
-function normalizeTarPath(raw: string): string {
-  return raw.replace(/^\.\//, "").replace(/^\/+/, "");
-}
+export type BackupValidationOptions = {
+  readonly expectedBackupId?: string;
+  readonly minCreatedAtMs?: number;
+  readonly caseId?: string;
+};
 
-function normalizeConfigPath(raw: string): string {
-  const normalized = normalizeTarPath(raw);
-  return normalized.startsWith("data/") ? normalized.slice("data/".length) : normalized;
-}
-
-export function loadHomeAssistantBackupFiles(archive: Buffer): ReadonlyMap<string, string> {
-  const topBuffer = isGzip(archive) ? gunzipSync(archive) : archive;
+export function loadHomeAssistantBackupFiles(
+  archive: Buffer,
+  options: BackupValidationOptions = {},
+): ReadonlyMap<string, string> {
+  const label = options.caseId ?? "backup";
+  const topBuffer = isGzip(archive) ? gunzipSafe(archive, `${label} outer archive`) : archive;
   const topEntries = parseTar(topBuffer);
 
   const backupJsonRaw = topEntries.get("backup.json");
-  if (backupJsonRaw !== undefined) {
-    let parsedJson: unknown;
-    try {
-      parsedJson = JSON.parse(backupJsonRaw.toString("utf8"));
-    } catch {
-      throw new CommissioningError("UPSTREAM_ERROR", "Backup archive backup.json is not valid JSON");
-    }
-    const meta = backupMetadataSchema.safeParse(parsedJson);
-    if (meta.success && meta.data.protected === true) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        "Refused: pre-write backup archive is encrypted and cannot be inspected read-only",
-      );
-    }
+  if (backupJsonRaw === undefined) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${label}: backup archive is missing backup.json`);
+  }
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(backupJsonRaw.toString("utf8"));
+  } catch {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${label}: backup archive backup.json is not valid JSON`);
+  }
+  const meta = backupMetadataSchema.safeParse(parsedJson);
+  if (!meta.success) {
+    throw new CommissioningError(
+      "UPSTREAM_ERROR",
+      `Refused ${label}: backup archive backup.json is missing required metadata (date / slug)`,
+    );
+  }
+  if (meta.data.protected === true) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `Refused ${label}: pre-write backup archive is encrypted and cannot be inspected read-only`,
+    );
+  }
+  const archiveBackupId = meta.data.slug ?? meta.data.backup_id;
+  if (archiveBackupId === undefined) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${label}: backup archive backup.json has no backup ID`);
+  }
+  if (options.expectedBackupId !== undefined && archiveBackupId !== options.expectedBackupId) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `Refused ${label}: backup archive ID "${archiveBackupId}" does not match configured backupId "${options.expectedBackupId}"`,
+    );
+  }
+  const createdMs = Date.parse(meta.data.date);
+  if (!Number.isFinite(createdMs)) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${label}: backup archive date "${meta.data.date}" is not a valid timestamp`);
+  }
+  if (options.minCreatedAtMs !== undefined && createdMs < options.minCreatedAtMs) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `Refused ${label}: backup "${archiveBackupId}" was created at ${meta.data.date}, before this run started`,
+    );
   }
 
   const innerRaw = topEntries.get("homeassistant.tar.gz") ?? topEntries.get("homeassistant.tar");
-  const targetEntries =
-    innerRaw !== undefined ? parseTar(isGzip(innerRaw) ? gunzipSync(innerRaw) : innerRaw) : topEntries;
+  if (innerRaw === undefined) {
+    throw new CommissioningError(
+      "UPSTREAM_ERROR",
+      `Refused ${label}: backup archive is missing homeassistant.tar.gz or homeassistant.tar`,
+    );
+  }
+  const innerBuffer = isGzip(innerRaw) ? gunzipSafe(innerRaw, `${label} inner homeassistant archive`) : innerRaw;
+  const targetEntries = parseTar(innerBuffer);
 
   const files = new Map<string, string>();
   for (const [key, value] of targetEntries) {
     files.set(normalizeConfigPath(key), value.toString("utf8"));
   }
+  if (!files.has("configuration.yaml")) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${label}: backup archive is missing configuration.yaml`);
+  }
   return files;
 }
 
-function stripYamlComment(line: string): string {
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-    } else if (ch === '"' && !inSingle && line[i - 1] !== "\\") {
-      inDouble = !inDouble;
-    } else if (ch === "#" && !inSingle && !inDouble && (i === 0 || /\s/.test(line[i - 1] ?? ""))) {
-      return line.slice(0, i);
-    }
+function runHaYamlPython(payload: Readonly<Record<string, unknown>>, caseId: string): unknown {
+  let stdout: string;
+  try {
+    stdout = execFileSync("python3", [HA_YAML_SCRIPT], {
+      input: JSON.stringify(payload),
+      encoding: "utf8",
+      maxBuffer: 16 * 1024 * 1024,
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: failed to invoke YAML inspector: ${detail}`);
   }
-  return line;
-}
-
-function leadingSpaces(line: string): number {
-  let count = 0;
-  while (count < line.length && line[count] === " ") count += 1;
-  return count;
-}
-
-function isNonEmptyIdScalar(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed === "null" || trimmed === "~" || trimmed === '""' || trimmed === "''") {
-    return false;
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: YAML inspector returned non-JSON output`);
   }
-  if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
-    return trimmed.slice(1, -1).trim().length > 0;
+}
+
+export function dumpHaYaml(data: unknown, caseId = "YAML dump"): string {
+  const raw = runHaYamlPython({ mode: "dump", data }, caseId);
+  const parsed = dumpResultSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: unexpected response from YAML dumper`);
   }
-  return true;
+  if (!parsed.data.ok) {
+    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", parsed.data.error);
+  }
+  return parsed.data.dumped;
 }
 
-function startsBlockScalar(value: string): boolean {
-  const trimmed = value.trim();
-  return /^[|>][+-]?\d*$/.test(trimmed);
-}
-
-function parseJsonItemIds(
-  parsed: unknown,
-  domain: "automation" | "scene",
-  filePath: string,
+export function inspectStoredCollectionFromFiles(
+  files: ReadonlyMap<string, string>,
+  domain: StoredConfigDomain,
   caseId: string,
-  singleItem: boolean,
-): void {
-  let items: readonly unknown[];
-  if (singleItem) {
-    items = [parsed];
-  } else {
-    const parsedList = z.array(z.unknown()).safeParse(parsed);
-    if (!parsedList.success) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} file ${filePath} is not a list`,
-      );
-    }
-    items = parsedList.data;
+): BackupStoredConfigSnapshot {
+  const filesRecord: Record<string, string> = {};
+  for (const [key, value] of files) {
+    filesRecord[key] = value;
   }
-  for (let i = 0; i < items.length; i += 1) {
-    const entry = items[i];
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} in ${filePath} (entry #${String(i + 1)}) is not a mapping`,
-      );
-    }
-    const record = z.record(z.string(), z.unknown()).parse(entry);
-    const id = record["id"];
-    const valid = (typeof id === "string" && id.trim().length > 0) || (typeof id === "number" && Number.isFinite(id));
-    if (!valid) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} in ${filePath} (entry #${String(i + 1)}) lacks an id; upsert would rewrite it with a generated UUID`,
-      );
-    }
+  const raw = runHaYamlPython({ mode: "inspect", files: filesRecord, domain, caseId }, caseId);
+  const parsed = inspectResultSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: unexpected response from YAML inspector`);
+  }
+  if (!parsed.data.ok) {
+    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", parsed.data.error);
+  }
+  return {
+    domain,
+    targetFile: parsed.data.targetFile,
+    entryIds: parsed.data.entryIds,
+    storedText: parsed.data.storedText,
+  };
+}
+
+function assertBackupContentType(rawContentType: string, path: string, caseId: string): void {
+  const mime = (rawContentType.split(";")[0] ?? "").trim().toLowerCase();
+  if (!ALLOWED_BACKUP_CONTENT_TYPES.has(mime)) {
+    throw new CommissioningError(
+      "UPSTREAM_ERROR",
+      `Refused ${caseId}: backup download ${path} returned unexpected content-type "${rawContentType || "(missing)"}"`,
+    );
   }
 }
 
-function checkYamlMappingHasId(lines: readonly string[], baseIndent: number): boolean {
-  let blockScalarIndent: number | undefined;
-  for (const rawLine of lines) {
-    const cleaned = stripYamlComment(rawLine).replace(/\s+$/, "");
-    if (cleaned.trim().length === 0) continue;
-    const indent = leadingSpaces(cleaned);
-    if (blockScalarIndent !== undefined) {
-      if (indent > blockScalarIndent) continue;
-      blockScalarIndent = undefined;
-    }
-    if (indent !== baseIndent) continue;
-    const match = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(cleaned.slice(indent));
-    if (match === null) continue;
-    const key = match[1] ?? "";
-    const rest = match[2] ?? "";
-    if (startsBlockScalar(rest)) {
-      blockScalarIndent = indent;
-      continue;
-    }
-    if (key === "id" && isNonEmptyIdScalar(rest)) {
-      return true;
+async function downloadBackupArchive(client: LiveClient, backupId: string, agentId: string, caseId: string): Promise<Buffer> {
+  const path = `/api/backup/download/${encodeURIComponent(backupId)}?agent_id=${encodeURIComponent(agentId)}`;
+  let lastStatus = 0;
+  let lastError: Error | undefined;
+  for (let attempt = 1; attempt <= DOWNLOAD_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await client.rest({ method: "GET", path });
+      lastStatus = response.status;
+      if (response.status >= 200 && response.status <= 299) {
+        assertBackupContentType(response.contentType, path, caseId);
+        return response.body;
+      }
+      if ((response.status === 404 || response.status >= 500) && attempt < DOWNLOAD_MAX_ATTEMPTS) {
+        await delay(DOWNLOAD_RETRY_DELAY_MS * attempt);
+        continue;
+      }
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `Refused ${caseId}: authenticated backup download ${path} returned HTTP ${String(response.status)}`,
+      );
+    } catch (error) {
+      if (error instanceof CommissioningError) throw error;
+      lastError = error instanceof Error ? error : new Error(String(error));
+      if (attempt < DOWNLOAD_MAX_ATTEMPTS) {
+        await delay(DOWNLOAD_RETRY_DELAY_MS * attempt);
+        continue;
+      }
     }
   }
-  return false;
+  const detail = lastError !== undefined ? lastError.message : `HTTP ${String(lastStatus)}`;
+  throw new CommissioningError("UPSTREAM_ERROR", `Refused ${caseId}: authenticated backup download ${path} failed (${detail})`);
 }
 
-export function verifyYamlCollectionHasIds(
-  content: string,
-  domain: "automation" | "scene",
-  filePath: string,
+export async function verifyStoredConfigByteIdentical(
+  client: LiveClient,
+  snapshot: BackupStoredConfigSnapshot,
   caseId: string,
-  singleItem = false,
-): void {
-  const lines = content.replaceAll("\r\n", "\n").split("\n");
-  const meaningful = lines
-    .map((line) => stripYamlComment(line).replace(/\s+$/, ""))
-    .filter((line) => line.trim().length > 0 && line.trim() !== "---" && line.trim() !== "...");
+  phase: string,
+): Promise<void> {
+  if (snapshot.domain === "script") {
+    const entries: Record<string, unknown> = {};
+    for (const key of snapshot.entryIds) {
+      const path = `/api/config/script/config/${encodeURIComponent(key)}`;
+      const response = await client.rest({ method: "GET", path });
+      if (response.status !== 200) {
+        throw new CommissioningError(
+          "UNEXPECTED_STATE_CHANGE",
+          `Refused ${caseId} (${phase}): could not read existing script "${key}" from ${path} (HTTP ${String(response.status)}) for byte-identical verification`,
+        );
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(response.text);
+      } catch {
+        throw new CommissioningError(
+          "UNEXPECTED_STATE_CHANGE",
+          `Refused ${caseId} (${phase}): ${path} did not return valid JSON for byte-identical verification`,
+        );
+      }
+      entries[key] = parsed;
+    }
+    const dumped = dumpHaYaml(entries, caseId);
+    if (dumped !== snapshot.storedText) {
+      throw new CommissioningError(
+        "UNEXPECTED_STATE_CHANGE",
+        `Refused ${caseId} (${phase}): ${snapshot.targetFile} content reported by API does not match pre-write backup byte-for-byte`,
+      );
+    }
+    return;
+  }
 
-  if (meaningful.length === 0) return;
-
-  const trimmedAll = meaningful.join("\n").trim();
-  if (trimmedAll === "[]" || trimmedAll === "null" || trimmedAll === "~") return;
-  if (trimmedAll.startsWith("[") || trimmedAll.startsWith("{")) {
+  const entries: unknown[] = [];
+  for (const id of snapshot.entryIds) {
+    const path = `/api/config/${snapshot.domain}/config/${encodeURIComponent(id)}`;
+    const response = await client.rest({ method: "GET", path });
+    if (response.status !== 200) {
+      throw new CommissioningError(
+        "UNEXPECTED_STATE_CHANGE",
+        `Refused ${caseId} (${phase}): could not read existing ${snapshot.domain} "${id}" from ${path} (HTTP ${String(response.status)}) for byte-identical verification`,
+      );
+    }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(trimmedAll);
+      parsed = JSON.parse(response.text);
     } catch {
       throw new CommissioningError(
         "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} file ${filePath} uses flow YAML that could not be verified`,
+        `Refused ${caseId} (${phase}): ${path} did not return valid JSON for byte-identical verification`,
       );
     }
-    parseJsonItemIds(parsed, domain, filePath, caseId, singleItem);
-    return;
+    entries.push(parsed);
   }
-
-  if (singleItem) {
-    const firstIndent = leadingSpaces(meaningful[0] ?? "");
-    if (!checkYamlMappingHasId(meaningful, firstIndent)) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} in ${filePath} lacks an id; upsert would rewrite it with a generated UUID`,
-      );
-    }
-    return;
-  }
-
-  const listIndent = leadingSpaces(meaningful[0] ?? "");
-  const items: string[][] = [];
-  let current: string[] | undefined;
-  let blockScalarIndent: number | undefined;
-
-  for (const line of meaningful) {
-    const indent = leadingSpaces(line);
-    if (blockScalarIndent !== undefined) {
-      if (indent > blockScalarIndent) {
-        current?.push(line);
-        continue;
-      }
-      blockScalarIndent = undefined;
-    }
-    const body = line.slice(indent);
-    if (indent === listIndent && (body === "-" || body.startsWith("- "))) {
-      current = [line];
-      items.push(current);
-      const afterDash = body.slice(1).trim();
-      const keyMatch = /^[A-Za-z0-9_-]+\s*:(.*)$/.exec(afterDash);
-      if (keyMatch !== null && startsBlockScalar(keyMatch[1] ?? "")) {
-        blockScalarIndent = indent + 2;
-      }
-      continue;
-    }
-    if (current === undefined) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} file ${filePath} is not a verifiable YAML list`,
-      );
-    }
-    current.push(line);
-    const keyMatch = /^[A-Za-z0-9_-]+\s*:(.*)$/.exec(body);
-    if (keyMatch !== null && startsBlockScalar(keyMatch[1] ?? "")) {
-      blockScalarIndent = indent;
-    }
-  }
-
-  for (let i = 0; i < items.length; i += 1) {
-    const itemLines = items[i] ?? [];
-    const first = itemLines[0] ?? "";
-    const afterDash = first.slice(listIndent + 1);
-    const normalizedLines: string[] = [];
-    let itemIndent: number | undefined;
-    if (afterDash.trim().length > 0) {
-      const innerOffset = listIndent + 1 + leadingSpaces(afterDash);
-      itemIndent = innerOffset;
-      normalizedLines.push(`${" ".repeat(innerOffset)}${afterDash.trimStart()}`);
-    }
-    for (let j = 1; j < itemLines.length; j += 1) {
-      const next = itemLines[j] ?? "";
-      if (itemIndent === undefined) itemIndent = leadingSpaces(next);
-      normalizedLines.push(next);
-    }
-    const effectiveIndent = itemIndent ?? listIndent + 2;
-    if (!checkYamlMappingHasId(normalizedLines, effectiveIndent)) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: stored ${domain} in ${filePath} (entry #${String(i + 1)}) lacks an id; upsert would rewrite it with a generated UUID`,
-      );
-    }
-  }
-}
-
-type IncludeTarget =
-  | { readonly kind: "list_file"; readonly path: string }
-  | { readonly kind: "dir_merge_list"; readonly dir: string }
-  | { readonly kind: "dir_list"; readonly dir: string }
-  | { readonly kind: "inline"; readonly content: string };
-
-function parseDomainSourcesFromConfiguration(
-  configurationYaml: string,
-  domain: "automation" | "scene",
-  caseId: string,
-): readonly IncludeTarget[] {
-  const lines = configurationYaml.replaceAll("\r\n", "\n").split("\n");
-  const targets: IncludeTarget[] = [];
-
-  for (let i = 0; i < lines.length; i += 1) {
-    const cleaned = stripYamlComment(lines[i] ?? "").replace(/\s+$/, "");
-    if (cleaned.trim().length === 0 || leadingSpaces(cleaned) !== 0) continue;
-    const keyMatch = /^([A-Za-z0-9_-]+(?:\s+[A-Za-z0-9_-]+)?)\s*:(.*)$/.exec(cleaned);
-    if (keyMatch === null) continue;
-    const rawKey = keyMatch[1] ?? "";
-    const rest = (keyMatch[2] ?? "").trim();
-    if (rawKey !== domain && !rawKey.startsWith(`${domain} `)) continue;
-
-    if (rest.startsWith("!include ")) {
-      targets.push({ kind: "list_file", path: normalizeConfigPath(rest.slice("!include ".length).trim()) });
-      continue;
-    }
-    if (rest.startsWith("!include_dir_merge_list ")) {
-      targets.push({ kind: "dir_merge_list", dir: normalizeConfigPath(rest.slice("!include_dir_merge_list ".length).trim()).replace(/\/+$/, "") });
-      continue;
-    }
-    if (rest.startsWith("!include_dir_list ")) {
-      targets.push({ kind: "dir_list", dir: normalizeConfigPath(rest.slice("!include_dir_list ".length).trim()).replace(/\/+$/, "") });
-      continue;
-    }
-    if (rest.startsWith("!")) {
-      throw new CommissioningError(
-        "UNEXPECTED_STATE_CHANGE",
-        `Refused ${caseId}: configuration.yaml uses unsupported include directive "${rest}" for ${rawKey}`,
-      );
-    }
-    if (rest.length > 0) {
-      targets.push({ kind: "inline", content: rest });
-      continue;
-    }
-
-    const blockLines: string[] = [];
-    let j = i + 1;
-    while (j < lines.length) {
-      const nextRaw = lines[j] ?? "";
-      const nextClean = stripYamlComment(nextRaw).replace(/\s+$/, "");
-      if (nextClean.trim().length > 0 && leadingSpaces(nextClean) === 0) break;
-      blockLines.push(nextRaw);
-      j += 1;
-    }
-    i = j - 1;
-    targets.push({ kind: "inline", content: blockLines.join("\n") });
-  }
-
-  return targets;
-}
-
-export function inspectStoredCollectionIds(
-  files: ReadonlyMap<string, string>,
-  domain: "automation" | "scene",
-  caseId: string,
-): void {
-  const defaultFile = `${domain}s.yaml`;
-  const configYaml = files.get("configuration.yaml");
-  const sources = configYaml !== undefined ? parseDomainSourcesFromConfiguration(configYaml, domain, caseId) : [];
-
-  const inspectedFiles = new Set<string>();
-  for (const source of sources) {
-    if (source.kind === "inline") {
-      verifyYamlCollectionHasIds(source.content, domain, `configuration.yaml (${domain})`, caseId);
-      continue;
-    }
-    if (source.kind === "list_file") {
-      inspectedFiles.add(source.path);
-      const content = files.get(source.path);
-      if (content === undefined) {
-        throw new CommissioningError(
-          "UNEXPECTED_STATE_CHANGE",
-          `Refused ${caseId}: configuration.yaml references ${source.path} for ${domain}, but it was not found in the backup archive`,
-        );
-      }
-      verifyYamlCollectionHasIds(content, domain, source.path, caseId);
-      continue;
-    }
-    const prefix = `${source.dir}/`;
-    const matched = [...files.keys()].filter((key) => key.startsWith(prefix) && (key.endsWith(".yaml") || key.endsWith(".yml"))).sort();
-    for (const filePath of matched) {
-      inspectedFiles.add(filePath);
-      const content = files.get(filePath) ?? "";
-      verifyYamlCollectionHasIds(content, domain, filePath, caseId, source.kind === "dir_list");
-    }
-  }
-
-  if (!inspectedFiles.has(defaultFile)) {
-    const defaultContent = files.get(defaultFile);
-    if (defaultContent !== undefined) {
-      verifyYamlCollectionHasIds(defaultContent, domain, defaultFile, caseId);
-    }
+  const dumped = dumpHaYaml(entries, caseId);
+  if (dumped !== snapshot.storedText) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `Refused ${caseId} (${phase}): ${snapshot.targetFile} content reported by API does not match pre-write backup byte-for-byte`,
+    );
   }
 }
 
 export async function verifyStoredConfigIdsFromBackup(
   client: LiveClient,
   config: CommissioningConfig,
-  domain: "automation" | "scene",
+  domain: StoredConfigDomain,
   caseId: string,
-): Promise<void> {
+): Promise<BackupStoredConfigSnapshot> {
+  if (config.runStartedAt === undefined) {
+    throw new CommissioningError(
+      "INVALID_CONFIG",
+      `Refused ${caseId}: runStartedAt is required to verify that the pre-write backup was created after this run started`,
+    );
+  }
+  const minCreatedAtMs = Date.parse(config.runStartedAt);
+  if (!Number.isFinite(minCreatedAtMs)) {
+    throw new CommissioningError(
+      "INVALID_CONFIG",
+      `Refused ${caseId}: runStartedAt "${config.runStartedAt}" is not a valid ISO-8601 timestamp`,
+    );
+  }
+
   let archive: Buffer;
   if (config.backupArchivePath !== undefined) {
     try {
@@ -460,15 +461,7 @@ export async function verifyStoredConfigIdsFromBackup(
     }
   } else if (config.backupId !== undefined) {
     const agentId = config.backupAgentId ?? "backup.local";
-    const path = `/api/backup/download/${encodeURIComponent(config.backupId)}?agent_id=${encodeURIComponent(agentId)}`;
-    const response = await client.rest({ method: "GET", path });
-    if (response.status < 200 || response.status > 299) {
-      throw new CommissioningError(
-        "UPSTREAM_ERROR",
-        `Refused ${caseId}: authenticated backup download ${path} returned HTTP ${String(response.status)}`,
-      );
-    }
-    archive = response.body;
+    archive = await downloadBackupArchive(client, config.backupId, agentId, caseId);
   } else {
     throw new CommissioningError(
       "INVALID_CONFIG",
@@ -476,6 +469,12 @@ export async function verifyStoredConfigIdsFromBackup(
     );
   }
 
-  const files = loadHomeAssistantBackupFiles(archive);
-  inspectStoredCollectionIds(files, domain, caseId);
+  const files = loadHomeAssistantBackupFiles(archive, {
+    ...(config.backupId === undefined ? {} : { expectedBackupId: config.backupId }),
+    minCreatedAtMs,
+    caseId,
+  });
+  const snapshot = inspectStoredCollectionFromFiles(files, domain, caseId);
+  await verifyStoredConfigByteIdentical(client, snapshot, caseId, "before write");
+  return snapshot;
 }

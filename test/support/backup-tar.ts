@@ -29,22 +29,42 @@ function buildTar(entries: Readonly<Record<string, Buffer>>): Buffer {
   return Buffer.concat(parts);
 }
 
-export function buildHaBackupTar(dataFiles: Readonly<Record<string, string>>): Buffer {
+export const TEST_RUN_STARTED_AT = "2026-12-02T00:50:00Z";
+export const TEST_BACKUP_DATE = "2026-12-02T00:55:00Z";
+
+export type BackupTarOptions = {
+  readonly slug?: string;
+  readonly date?: string;
+  readonly protected?: boolean;
+};
+
+export function buildHaBackupTar(dataFiles: Readonly<Record<string, string>>, options: BackupTarOptions = {}): Buffer {
   const innerEntries: Record<string, Buffer> = {};
   for (const [name, text] of Object.entries(dataFiles)) {
     innerEntries[`data/${name}`] = Buffer.from(text, "utf8");
   }
   const innerTarGz = gzipSync(buildTar(innerEntries));
   return buildTar({
-    "backup.json": Buffer.from(JSON.stringify({ slug: "test_backup", protected: false }), "utf8"),
+    "backup.json": Buffer.from(
+      JSON.stringify({
+        slug: options.slug ?? "test_backup",
+        date: options.date ?? TEST_BACKUP_DATE,
+        protected: options.protected ?? false,
+      }),
+      "utf8",
+    ),
     "homeassistant.tar.gz": innerTarGz,
   });
 }
 
-export function buildEmptyValidBackupTar(): Buffer {
-  return buildHaBackupTar({
-    "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\n",
-    "automations.yaml": "[]\n",
-    "scenes.yaml": "[]\n",
-  });
+export function buildEmptyValidBackupTar(slug = "test_backup", date = TEST_BACKUP_DATE): Buffer {
+  return buildHaBackupTar(
+    {
+      "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\nscript: !include scripts.yaml\n",
+      "automations.yaml": "[]\n",
+      "scenes.yaml": "[]\n",
+      "scripts.yaml": "{}\n",
+    },
+    { slug, date },
+  );
 }

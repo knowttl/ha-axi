@@ -88,30 +88,220 @@ export function makeProbeDashboardUrlPath(runId: string): string {
   return `ha-axi-probe-${slug}-${nonce}`;
 }
 
+const CLEANUP_MAX_READ_ATTEMPTS = 3;
+const CLEANUP_RETRY_DELAY_MS = 25;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+export function combineCaseErrors(
+  caseId: string,
+  primaryError: Error | undefined,
+  cleanupError: Error | undefined,
+  verifyError: Error | undefined,
+): void {
+  const errors = [
+    primaryError === undefined ? undefined : { label: "original error", error: primaryError },
+    cleanupError === undefined ? undefined : { label: "cleanup uncertainty", error: cleanupError },
+    verifyError === undefined ? undefined : { label: "post-cleanup verification failed", error: verifyError },
+  ].filter((item): item is { readonly label: string; readonly error: Error } => item !== undefined);
+
+  if (errors.length === 0) return;
+  if (errors.length === 1) {
+    const only = errors[0];
+    if (only !== undefined) throw only.error;
+    return;
+  }
+  const hasDrift = errors.some(
+    (entry) => entry.error instanceof CommissioningError && entry.error.code === "UNEXPECTED_STATE_CHANGE",
+  );
+  const code = hasDrift
+    ? "UNEXPECTED_STATE_CHANGE"
+    : primaryError instanceof CommissioningError
+      ? primaryError.code
+      : "UPSTREAM_ERROR";
+  const detail = errors.map((entry) => `${entry.label}: ${entry.error.message}`).join("; ");
+  throw new CommissioningError(code, `${caseId} failed with uncertain or incomplete cleanup (${detail})`);
+}
+
+export async function assertRestResourceOwned(
+  client: LiveClient,
+  path: string,
+  isOwned: (record: Readonly<Record<string, unknown>>) => boolean,
+  caseId: string,
+  operation: string,
+): Promise<Readonly<Record<string, unknown>>> {
+  const read = await client.rest({ method: "GET", path });
+  if (read.status !== 200) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on ${path}: expected owned resource (HTTP 200), got HTTP ${String(read.status)}`,
+    );
+  }
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(read.text);
+  } catch {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on ${path}: current object is not valid JSON`,
+    );
+  }
+  const parsed = z.record(z.string(), z.unknown()).safeParse(parsedJson);
+  if (!parsed.success || !isOwned(parsed.data)) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on ${path}: object no longer carries this attempt's ownership marker`,
+    );
+  }
+  return parsed.data;
+}
+
+export async function assertDashboardOwned(
+  client: LiveClient,
+  urlPath: string,
+  attemptMarker: string,
+  caseId: string,
+  operation: string,
+  createdId?: string,
+  createdUrlPath?: string,
+): Promise<Readonly<Record<string, unknown>>> {
+  const rows = recordArraySchema.parse(await client.ws("lovelace/dashboards/list"));
+  const found = rows.find((row) => matchesDashboardRow(row, urlPath, createdId, createdUrlPath));
+  if (found === undefined || typeof found["title"] !== "string" || !found["title"].includes(attemptMarker)) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on dashboard ${createdUrlPath ?? urlPath}: object no longer carries this attempt's ownership marker`,
+    );
+  }
+  return found;
+}
+
+export async function assertNotificationOwned(
+  client: LiveClient,
+  notificationId: string,
+  attemptMarker: string,
+  caseId: string,
+  operation: string,
+): Promise<void> {
+  const notifications = await client.readNotifications();
+  const found = notifications.find((entry) => entry["notification_id"] === notificationId);
+  if (found === undefined || found["message"] !== attemptMarker) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on notification ${notificationId}: object no longer carries this attempt's ownership marker`,
+    );
+  }
+}
+
+export async function assertHelperOwned(
+  client: LiveClient,
+  type: HelperType,
+  helperId: string,
+  expectedNames: readonly string[],
+  caseId: string,
+  operation: string,
+): Promise<void> {
+  const rows = recordArraySchema.parse(await client.ws(`${type}/list`));
+  const found = rows.find((row) => row["id"] === helperId);
+  if (found === undefined || typeof found["name"] !== "string" || !expectedNames.includes(found["name"])) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on ${type} ${helperId}: object no longer carries this attempt's name marker`,
+    );
+  }
+}
+
+export async function assertRegistryOwned(
+  client: LiveClient,
+  kind: "label" | "area" | "floor",
+  id: string,
+  expectedName: string,
+  caseId: string,
+  operation: string,
+): Promise<void> {
+  const rows = await client.readRegistry(kind);
+  const idKey = `${kind}_id`;
+  const found = rows.find((row) => row[idKey] === id);
+  if (found === undefined || found["name"] !== expectedName) {
+    throw new CommissioningError(
+      "UNEXPECTED_STATE_CHANGE",
+      `${caseId} refused ${operation} on ${kind} ${id}: object no longer carries this attempt's name marker`,
+    );
+  }
+}
+
 export async function cleanupRestResourceIfOwned(
   client: LiveClient,
   path: string,
   isOwned: (record: Readonly<Record<string, unknown>>) => boolean,
   caseId: string,
-): Promise<{ readonly owned: boolean; readonly deleted: boolean }> {
-  const read = await client.rest({ method: "GET", path });
-  if (read.status === 404) return { owned: false, deleted: false };
-  if (read.status !== 200) return { owned: false, deleted: false };
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(read.text);
-  } catch {
-    return { owned: false, deleted: false };
+  options?: { readonly retryTransient404?: boolean },
+): Promise<{ readonly owned: boolean; readonly deleted: boolean; readonly foreignPresent: boolean }> {
+  let lastStatus = 0;
+  let lastError: Error | undefined;
+  for (let attempt = 1; attempt <= CLEANUP_MAX_READ_ATTEMPTS; attempt += 1) {
+    try {
+      const read = await client.rest({ method: "GET", path });
+      lastStatus = read.status;
+      if (read.status === 404) {
+        if (options?.retryTransient404 === true && attempt < CLEANUP_MAX_READ_ATTEMPTS) {
+          await delay(CLEANUP_RETRY_DELAY_MS * attempt);
+          continue;
+        }
+        return { owned: false, deleted: false, foreignPresent: false };
+      }
+      if (read.status === 200) {
+        let parsedJson: unknown;
+        try {
+          parsedJson = JSON.parse(read.text);
+        } catch {
+          throw new CommissioningError(
+            "UPSTREAM_ERROR",
+            `${caseId} cleanup ownership check GET ${path} returned non-JSON body (cleanup outcome uncertain)`,
+          );
+        }
+        const parsed = z.record(z.string(), z.unknown()).safeParse(parsedJson);
+        if (!parsed.success) {
+          throw new CommissioningError(
+            "UPSTREAM_ERROR",
+            `${caseId} cleanup ownership check GET ${path} returned unexpected JSON shape (cleanup outcome uncertain)`,
+          );
+        }
+        if (!isOwned(parsed.data)) {
+          return { owned: false, deleted: false, foreignPresent: true };
+        }
+        const del = await client.rest({ method: "DELETE", path });
+        if (del.status !== 404 && (del.status < 200 || del.status > 299)) {
+          throw new CommissioningError("UPSTREAM_ERROR", `${caseId} cleanup DELETE ${path} returned HTTP ${String(del.status)}`);
+        }
+        return { owned: true, deleted: true, foreignPresent: false };
+      }
+      if (attempt < CLEANUP_MAX_READ_ATTEMPTS) {
+        await delay(CLEANUP_RETRY_DELAY_MS * attempt);
+        continue;
+      }
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `${caseId} cleanup ownership check GET ${path} returned HTTP ${String(read.status)} (cleanup outcome uncertain)`,
+      );
+    } catch (error) {
+      if (error instanceof CommissioningError) throw error;
+      lastError = toError(error);
+      if (attempt < CLEANUP_MAX_READ_ATTEMPTS) {
+        await delay(CLEANUP_RETRY_DELAY_MS * attempt);
+        continue;
+      }
+    }
   }
-  const parsed = z.record(z.string(), z.unknown()).safeParse(parsedJson);
-  if (!parsed.success || !isOwned(parsed.data)) {
-    return { owned: false, deleted: false };
-  }
-  const del = await client.rest({ method: "DELETE", path });
-  if (del.status !== 404 && (del.status < 200 || del.status > 299)) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} cleanup DELETE ${path} returned HTTP ${String(del.status)}`);
-  }
-  return { owned: true, deleted: true };
+  const detail = lastError !== undefined ? lastError.message : `HTTP ${String(lastStatus)}`;
+  throw new CommissioningError(
+    "UPSTREAM_ERROR",
+    `${caseId} cleanup ownership check GET ${path} failed (${detail}; cleanup outcome uncertain)`,
+  );
 }
 
 export async function cleanupRegistryByExactName(
@@ -410,6 +600,34 @@ export function dashboardTarget(urlPath: string): TouchedTarget {
   };
 }
 
+export function dashboardPrefixTarget(runId: string, labelUrlPath?: string): TouchedTarget {
+  const slug = runId.replaceAll("_", "-");
+  const urlPrefix = `ha-axi-probe-${slug}`;
+  const idPrefix = `ha_axi_probe_${runId}`;
+  return {
+    kind: "custom",
+    id: `dashboard:${labelUrlPath ?? makeProbeDashboardUrlPath(runId)}`,
+    read: async (client) => {
+      const raw = await client.ws("lovelace/dashboards/list");
+      const rows = recordArraySchema
+        .parse(raw)
+        .filter((row) => {
+          const rowId = typeof row["id"] === "string" ? row["id"] : "";
+          const rowPath = typeof row["url_path"] === "string" ? row["url_path"] : "";
+          return (
+            rowId === idPrefix ||
+            rowId.startsWith(`${idPrefix}_`) ||
+            rowPath === urlPrefix ||
+            rowPath.startsWith(`${urlPrefix}-`) ||
+            rowPath.startsWith(`${idPrefix}_`)
+          );
+        })
+        .sort((left, right) => recordKey(left, ["id", "url_path"]).localeCompare(recordKey(right, ["id", "url_path"])));
+      return { rows };
+    },
+  };
+}
+
 export function restResourceTarget(id: string, path: string): TouchedTarget {
   return {
     kind: "custom",
@@ -611,13 +829,23 @@ export async function runDeviceLabelProbe(client: LiveClient, deviceId: string |
       if (cleanupError === undefined) cleanupError = toError(error);
     }
   }
-  if (primaryError !== undefined) throw primaryError;
-  if (cleanupError !== undefined) throw cleanupError;
-
-  const labelsAfterDelete = await client.readRegistry("label");
-  if (labelsAfterDelete.some((row) => (createdLabelId !== undefined && row["label_id"] === createdLabelId) || row["name"] === attemptLabelName || row["name"] === probeName)) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `P-017D probe label ${attemptLabelName} remained present after delete`);
+  let verifyError: Error | undefined;
+  try {
+    const labelsAfterDelete = await client.readRegistry("label");
+    if (
+      labelsAfterDelete.some(
+        (row) =>
+          (createdLabelId !== undefined && row["label_id"] === createdLabelId) ||
+          row["name"] === attemptLabelName ||
+          row["name"] === probeName,
+      )
+    ) {
+      throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `P-017D probe label ${attemptLabelName} remained present after delete`);
+    }
+  } catch (error) {
+    verifyError = toError(error);
   }
+  combineCaseErrors("P-017D", primaryError, cleanupError, verifyError);
 }
 
 export async function runEntityRegistryProbe(client: LiveClient, helperName: string, labelName: string): Promise<void> {
@@ -687,19 +915,22 @@ export async function runEntityRegistryProbe(client: LiveClient, helperName: str
       if (cleanupError === undefined) cleanupError = toError(error);
     }
   }
-  if (primaryError !== undefined) throw primaryError;
-  if (cleanupError !== undefined) throw cleanupError;
-
-  await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName, attemptHelperName], "AC-018", "after delete", {
-    ...(helperId === undefined ? {} : { id: helperId }),
-    extraEntityIds: [
-      expectedEntityId,
-      expectedRenamedEntityId,
-      attemptExpectedEntityId,
-      attemptExpectedRenamedEntityId,
-      entityId,
-      renamedEntityId,
-    ],
-  });
-  await expectRegistryNameAbsent(client, "label", attemptLabelName, "AC-018", "after delete", labelId);
+  let verifyError: Error | undefined;
+  try {
+    await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName, attemptHelperName], "AC-018", "after delete", {
+      ...(helperId === undefined ? {} : { id: helperId }),
+      extraEntityIds: [
+        expectedEntityId,
+        expectedRenamedEntityId,
+        attemptExpectedEntityId,
+        attemptExpectedRenamedEntityId,
+        entityId,
+        renamedEntityId,
+      ],
+    });
+    await expectRegistryNameAbsent(client, "label", attemptLabelName, "AC-018", "after delete", labelId);
+  } catch (error) {
+    verifyError = toError(error);
+  }
+  combineCaseErrors("AC-018", primaryError, cleanupError, verifyError);
 }

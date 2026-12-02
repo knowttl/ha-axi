@@ -12,7 +12,7 @@ import {
   type AxiCliRunner,
 } from "../scripts/commissioning/harness.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
-import { buildEmptyValidBackupTar } from "./support/backup-tar.ts";
+import { TEST_RUN_STARTED_AT, buildEmptyValidBackupTar } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runNode } from "./support/run.ts";
 
@@ -667,15 +667,15 @@ describe("live commissioning case safety regressions", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_ac013": { status: 200, body: buildEmptyValidBackupTar() },
+        "GET /api/backup/download/bkp_ac013": { status: 200, body: buildEmptyValidBackupTar("bkp_ac013") },
         "GET /api/states": { status: 200, json: [] },
-        [`GET ${path}`]: {
+        [`GET ${path}*`]: {
           handle: () =>
             stored === undefined
               ? { status: 404, json: { message: "Resource not found" } }
               : { status: 200, json: stored },
         },
-        [`DELETE ${path}`]: {
+        [`DELETE ${path}*`]: {
           handle: () => {
             restDeleteCount += 1;
             stored = undefined;
@@ -693,6 +693,7 @@ describe("live commissioning case safety regressions", () => {
       origin: fake.origin,
       runId: "20261201_ac013",
       backupId: "bkp_ac013",
+      runStartedAt: TEST_RUN_STARTED_AT,
       allowWrites: true,
       cases: ["AC-013"],
     };
@@ -717,17 +718,19 @@ describe("live commissioning case safety regressions", () => {
     });
     expect(summary.completedCases).toEqual(["AC-013"]);
     expect(stored).toBeUndefined();
+    const attemptId = happy.calls[0]?.[2] ?? "";
+    expect(attemptId.startsWith(`${probeId}_`)).toBe(true);
     expect(happy.calls).toEqual([
-      ["automations", "create", probeId, "--stdin"],
-      ["automations", "create", probeId, "--stdin", "--execute", "--confirm", "confirm-create"],
-      ["automations", "create", probeId, "--stdin"],
-      ["automations", "update", probeId, "--stdin"],
-      ["automations", "update", probeId, "--stdin"],
-      ["automations", "update", probeId, "--stdin", "--execute", "--confirm", "confirm-update"],
-      ["automations", "update", probeId, "--stdin", "--execute", "--confirm", "confirm-stale"],
-      ["automations", "delete", probeId],
-      ["automations", "delete", probeId, "--execute", "--confirm", "confirm-delete"],
-      ["automations", "get", probeId],
+      ["automations", "create", attemptId, "--stdin"],
+      ["automations", "create", attemptId, "--stdin", "--execute", "--confirm", "confirm-create"],
+      ["automations", "create", attemptId, "--stdin"],
+      ["automations", "update", attemptId, "--stdin"],
+      ["automations", "update", attemptId, "--stdin"],
+      ["automations", "update", attemptId, "--stdin", "--execute", "--confirm", "confirm-update"],
+      ["automations", "update", attemptId, "--stdin", "--execute", "--confirm", "confirm-stale"],
+      ["automations", "delete", attemptId],
+      ["automations", "delete", attemptId, "--execute", "--confirm", "confirm-delete"],
+      ["automations", "get", attemptId],
     ]);
 
     const missingDuplicateRefusal = createScriptedAc013Runner({

@@ -11,7 +11,7 @@ import {
 } from "../scripts/commissioning/harness.ts";
 import { axiExecuteVerified, axiPreview } from "../scripts/commissioning/probes.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
-import { buildEmptyValidBackupTar } from "./support/backup-tar.ts";
+import { TEST_RUN_STARTED_AT, buildEmptyValidBackupTar } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 
 const TOKEN = "test-live-commissioning-regressions-token";
@@ -63,15 +63,15 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar() },
+        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar("bkp_f1a") },
         "GET /api/states": { status: 200, json: [] },
-        [`GET ${path}`]: {
+        [`GET ${path}*`]: {
           handle: () =>
             stored === undefined
               ? { status: 404, json: { message: "Resource not found" } }
               : { status: 200, json: stored },
         },
-        [`DELETE ${path}`]: {
+        [`DELETE ${path}*`]: {
           handle: () => {
             restDeleteCount += 1;
             stored = undefined;
@@ -85,7 +85,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     });
     servers.push(fake);
 
-    const config = { origin: fake.origin, runId, backupId: "bkp_f1a", allowWrites: true, cases: ["AC-013"] };
+    const config = { origin: fake.origin, runId, backupId: "bkp_f1a", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
 
     const mismatchRunner: AxiCliRunner = (args, runOptions) => {
       if (args[0] === "automations" && args[1] === "create" && !args.includes("--execute")) {
@@ -405,7 +405,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar() },
+        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar("bkp_f4") },
         "GET /api/states": {
           status: 200,
           json: [
@@ -413,10 +413,10 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
             { entity_id: "scene.legacy_without_id", state: "scening", attributes: { friendly_name: "Legacy Scene" } },
           ],
         },
-        [`GET /api/config/automation/config/ha_axi_probe_${runId}`]: { status: 404, text: "404: Not Found" },
-        [`GET /api/config/scene/config/ha_axi_probe_${runId}`]: { status: 404, text: "404: Not Found" },
-        [`POST /api/config/scene/config/ha_axi_probe_${runId}`]: { status: 200, json: { result: "ok" } },
-        [`DELETE /api/config/scene/config/ha_axi_probe_${runId}`]: { status: 200, json: { result: "ok" } },
+        [`GET /api/config/automation/config/ha_axi_probe_${runId}*`]: { status: 404, text: "404: Not Found" },
+        [`GET /api/config/scene/config/ha_axi_probe_${runId}*`]: { status: 404, text: "404: Not Found" },
+        [`POST /api/config/scene/config/ha_axi_probe_${runId}*`]: { status: 200, json: { result: "ok" } },
+        [`DELETE /api/config/scene/config/ha_axi_probe_${runId}*`]: { status: 200, json: { result: "ok" } },
       },
       ws: {
         "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
@@ -425,7 +425,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     servers.push(fake);
 
     const ac013Calls: (readonly string[])[] = [];
-    const ac013Config = { origin: fake.origin, runId, backupId: "bkp_f4", allowWrites: true, cases: ["AC-013"] };
+    const ac013Config = { origin: fake.origin, runId, backupId: "bkp_f4", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({
         config: ac013Config,
@@ -441,7 +441,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     expect(ac013Calls).toHaveLength(0);
     expect(fake.requests.filter((req) => req.method !== "GET")).toHaveLength(0);
 
-    const ac030Config = { origin: fake.origin, runId, backupId: "bkp_f4", allowWrites: true, cases: ["AC-030"] };
+    const ac030Config = { origin: fake.origin, runId, backupId: "bkp_f4", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-030"] };
     await expect(
       runCommissioning({ config: ac030Config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(ac030Config) }),
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
@@ -637,9 +637,9 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar() },
+        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar("bkp_f1a") },
         "GET /api/states": { status: 200, json: [] },
-        [`GET ${autoPath}`]: {
+        [`GET ${autoPath}*`]: {
           handle: () => {
             if (storedAuto === undefined) return { status: 404, json: { message: "Resource not found" } };
             readbackGetCount += 1;
@@ -647,14 +647,14 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
             return { status: 200, json: payload };
           },
         },
-        [`POST ${autoPath}`]: {
+        [`POST ${autoPath}*`]: {
           handle: (req) => {
             postCount += 1;
             storedAuto = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
             return { status: 200, json: { result: "ok" } };
           },
         },
-        [`DELETE ${autoPath}`]: {
+        [`DELETE ${autoPath}*`]: {
           handle: () => {
             deleteCount += 1;
             storedAuto = undefined;
@@ -678,7 +678,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
 
     storedAuto = undefined;
     corruptReadback = true;
-    const config = { origin: fake.origin, runId, backupId: "bkp_f1a", allowWrites: true, cases: ["AC-013"] };
+    const config = { origin: fake.origin, runId, backupId: "bkp_f1a", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) }),
     ).rejects.toMatchObject({ code: "UPSTREAM_ERROR", axiErrorCode: "READBACK_MISMATCH" });

@@ -52,6 +52,7 @@ export const commissioningConfigSchema = z.object({
   backupId: z.string().min(1).optional(),
   backupAgentId: z.string().min(1).optional(),
   backupArchivePath: z.string().min(1).optional(),
+  runStartedAt: z.string().min(1).optional(),
   allowWrites: z.boolean().default(false),
   cases: z.array(z.string().min(1)).optional(),
 });

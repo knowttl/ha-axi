@@ -7,7 +7,7 @@ import {
   type AxiCliRunner,
 } from "../scripts/commissioning/harness.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
-import { buildEmptyValidBackupTar, buildHaBackupTar } from "./support/backup-tar.ts";
+import { TEST_RUN_STARTED_AT, buildEmptyValidBackupTar, buildHaBackupTar } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 
 const TOKEN = "test-attempt9-regressions-token";
@@ -64,15 +64,15 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f1": { status: 200, body: buildEmptyValidBackupTar() },
+        "GET /api/backup/download/bkp_f1": { status: 200, body: buildEmptyValidBackupTar("bkp_f1") },
         "GET /api/states": { status: 200, json: [] },
-        [`GET ${path}`]: {
+        [`GET ${path}*`]: {
           handle: () =>
             stored === undefined
               ? { status: 404, json: { message: "Resource not found" } }
               : { status: 200, json: stored },
         },
-        [`DELETE ${path}`]: {
+        [`DELETE ${path}*`]: {
           handle: () => {
             deleteCount += 1;
             stored = undefined;
@@ -86,7 +86,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     });
     servers.push(fake);
 
-    const config = { origin: fake.origin, runId, backupId: "bkp_f1", allowWrites: true, cases: ["AC-013"] };
+    const config = { origin: fake.origin, runId, backupId: "bkp_f1", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
     const get500Runner: AxiCliRunner = (args) => {
       if (args[0] === "automations" && args[1] === "create" && !args.includes("--execute")) {
         return Promise.resolve(toonOk({ outcome: "preview", confirm: "confirm-create" }));
@@ -154,17 +154,23 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     const probeScenePath = `/api/config/scene/config/ha_axi_probe_${runId}`;
     let storedScene: Record<string, unknown> | undefined;
 
-    const badBackup = buildHaBackupTar({
-      "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\n",
-      "automations.yaml": "- alias: Unreloaded automation without id\n  triggers: []\n  actions: []\n",
-      "scenes.yaml": "- name: Unreloaded scene without id\n  entities: {}\n",
-    });
-    const goodBackup = buildHaBackupTar({
-      "configuration.yaml": "automation: !include automations.yaml\nautomation extra: !include_dir_merge_list automations\nscene: !include scenes.yaml\n",
-      "automations.yaml": "- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
-      "automations/extra.yaml": "- id: extra_auto_1\n  alias: Extra\n  triggers: []\n  actions: []\n",
-      "scenes.yaml": "- id: '1700000000002'\n  name: Evening\n  entities: {}\n",
-    });
+    const badBackup = buildHaBackupTar(
+      {
+        "configuration.yaml": "automation: !include automations.yaml\nscene: !include scenes.yaml\n",
+        "automations.yaml": "- alias: Unreloaded automation without id\n  triggers: []\n  actions: []\n",
+        "scenes.yaml": "- name: Unreloaded scene without id\n  entities: {}\n",
+      },
+      { slug: "bkp_idless" },
+    );
+    const goodBackup = buildHaBackupTar(
+      {
+        "configuration.yaml": "automation: !include automations.yaml\nautomation extra: !include_dir_merge_list automations\nscene: !include scenes.yaml\n",
+        "automations.yaml": "- id: '1700000000001'\n  alias: Morning\n  triggers: []\n  actions: []\n",
+        "automations/extra.yaml": "- id: extra_auto_1\n  alias: Extra\n  triggers: []\n  actions: []\n",
+        "scenes.yaml": "- id: '1700000000002'\n  name: Evening\n  entities: {}\n",
+      },
+      { slug: "bkp_valid" },
+    );
 
     const fake = await startFakeHa({
       token: TOKEN,
@@ -172,17 +178,21 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
         "GET /api/backup/download/bkp_idless": { status: 200, body: badBackup },
         "GET /api/backup/download/bkp_valid": { status: 200, body: goodBackup },
         "GET /api/states": { status: 200, json: [] },
-        [`GET /api/config/automation/config/ha_axi_probe_${runId}`]: { status: 404, text: "404: Not Found" },
-        [`GET ${probeScenePath}`]: {
+        "GET /api/config/scene/config/1700000000002": {
+          status: 200,
+          json: { id: "1700000000002", name: "Evening", entities: {} },
+        },
+        [`GET /api/config/automation/config/ha_axi_probe_${runId}*`]: { status: 404, text: "404: Not Found" },
+        [`GET ${probeScenePath}*`]: {
           handle: () => (storedScene === undefined ? { status: 404, text: "404: Not Found" } : { status: 200, json: storedScene }),
         },
-        [`POST ${probeScenePath}`]: {
+        [`POST ${probeScenePath}*`]: {
           handle: (req) => {
             storedScene = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
             return { status: 200, json: { result: "ok" } };
           },
         },
-        [`DELETE ${probeScenePath}`]: {
+        [`DELETE ${probeScenePath}*`]: {
           handle: () => {
             storedScene = undefined;
             return { status: 200, json: { result: "ok" } };
@@ -196,7 +206,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     servers.push(fake);
 
     const ac013Calls: (readonly string[])[] = [];
-    const badAc013 = { origin: fake.origin, runId, backupId: "bkp_idless", allowWrites: true, cases: ["AC-013"] };
+    const badAc013 = { origin: fake.origin, runId, backupId: "bkp_idless", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({
         config: badAc013,
@@ -211,23 +221,23 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
     expect(ac013Calls).toHaveLength(0);
 
-    const badAc030 = { origin: fake.origin, runId, backupId: "bkp_idless", allowWrites: true, cases: ["AC-030"] };
+    const badAc030 = { origin: fake.origin, runId, backupId: "bkp_idless", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-030"] };
     await expect(
       runCommissioning({ config: badAc030, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(badAc030) }),
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
 
-    const noBackupAc013 = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
+    const noBackupAc013 = { origin: fake.origin, runId, runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({ config: noBackupAc013, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(noBackupAc013) }),
     ).rejects.toMatchObject({ code: "INVALID_CONFIG" });
     expect(fake.requests.filter((req) => req.method !== "GET")).toHaveLength(0);
 
-    const goodAc030 = { origin: fake.origin, runId, backupId: "bkp_valid", allowWrites: true, cases: ["AC-030"] };
+    const goodAc030 = { origin: fake.origin, runId, backupId: "bkp_valid", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: ["AC-030"] };
     const summary = await runCommissioning({ config: goodAc030, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(goodAc030) });
     expect(summary.completedCases).toEqual(["AC-030"]);
     expect(storedScene).toBeUndefined();
-    expect(fake.requests.some((req) => req.method === "POST" && req.url === probeScenePath)).toBe(true);
-    expect(fake.requests.some((req) => req.method === "DELETE" && req.url === probeScenePath)).toBe(true);
+    expect(fake.requests.some((req) => req.method === "POST" && req.url.startsWith(`${probeScenePath}_`))).toBe(true);
+    expect(fake.requests.some((req) => req.method === "DELETE" && req.url.startsWith(`${probeScenePath}_`))).toBe(true);
   });
 
   it("finding 3: AC-020 requires registry resolution before mutation, uses slugified entity preflight, and catches residual updated runtime entity when IDs differ", async () => {
@@ -353,52 +363,52 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
-        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar() },
+        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar("bkp_f4") },
         "GET /api/states": {
           handle: () => ({ status: 200, json: entities.map((row) => ({ entity_id: row.entity_id, state: "off", attributes: {} })) }),
         },
-        [`GET ${sensorPath}`]: {
+        [`GET ${sensorPath}*`]: {
           handle: () => (storedState === undefined ? { status: 404, text: "404: Not Found" } : { status: 200, json: storedState }),
         },
-        [`POST ${sensorPath}`]: {
+        [`POST ${sensorPath}*`]: {
           handle: (req) => {
             storedState = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
             return { reset: true };
           },
         },
-        [`DELETE ${sensorPath}`]: {
+        [`DELETE ${sensorPath}*`]: {
           handle: () => {
             deletes.state += 1;
             storedState = undefined;
             return { status: 200, json: {} };
           },
         },
-        [`GET ${scriptPath}`]: {
+        [`GET ${scriptPath}*`]: {
           handle: () => (storedScript === undefined ? { status: 404, text: "404: Not Found" } : { status: 200, json: storedScript }),
         },
-        [`POST ${scriptPath}`]: {
+        [`POST ${scriptPath}*`]: {
           handle: (req) => {
             storedScript = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
             return { reset: true };
           },
         },
-        [`DELETE ${scriptPath}`]: {
+        [`DELETE ${scriptPath}*`]: {
           handle: () => {
             deletes.script += 1;
             storedScript = undefined;
             return { status: 200, json: { result: "ok" } };
           },
         },
-        [`GET ${scenePath}`]: {
+        [`GET ${scenePath}*`]: {
           handle: () => (storedScene === undefined ? { status: 404, text: "404: Not Found" } : { status: 200, json: storedScene }),
         },
-        [`POST ${scenePath}`]: {
+        [`POST ${scenePath}*`]: {
           handle: (req) => {
             storedScene = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
             return { reset: true };
           },
         },
-        [`DELETE ${scenePath}`]: {
+        [`DELETE ${scenePath}*`]: {
           handle: () => {
             deletes.scene += 1;
             storedScene = undefined;
@@ -436,7 +446,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
     servers.push(fake);
 
     for (const caseId of ["AC-011", "AC-029", "AC-030", "AC-010"] as const) {
-      const config = { origin: fake.origin, runId, backupId: "bkp_f4", allowWrites: true, cases: [caseId] };
+      const config = { origin: fake.origin, runId, backupId: "bkp_f4", runStartedAt: TEST_RUN_STARTED_AT, allowWrites: true, cases: [caseId] };
       await expect(
         runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) }),
       ).rejects.toThrow();
@@ -664,7 +674,16 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
             },
           },
           "config/device_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: [structuredClone(device)] }] },
-          "config/device_registry/update": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(device) }] },
+          "config/device_registry/update": {
+            frames: (id) => {
+              const msg = recordSchema.parse(pRef.server?.messages.at(-1));
+              if (Array.isArray(msg["labels"])) {
+                device.labels = msg["labels"].filter((entry): entry is string => typeof entry === "string");
+                device.modified_at += 1;
+              }
+              return [{ id, type: "result", success: true, result: structuredClone(device) }];
+            },
+          },
         },
       });
       pRef.server = pFake;
@@ -679,7 +698,7 @@ describe("attempt 9 commissioning safety regressions (findings 1-6)", () => {
       };
       await expect(
         runCommissioning({ config: ac018Config, token: TOKEN, caFile: pFake.caFile, cases: buildS8Cases(ac018Config) }),
-      ).rejects.toMatchObject({ code: "UPSTREAM_ERROR" });
+      ).rejects.toThrow(/P-017E entity rename\/label-clear/);
       expect(pHelpers).toEqual([]);
       expect(pLabels).toEqual([]);
     }

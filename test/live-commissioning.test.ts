@@ -6,6 +6,7 @@ import { z } from "zod";
 import { CommissioningError, createLiveClient, runCommissioning } from "../scripts/commissioning/harness.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
 import { startFakeHa, type FakeHa } from "./support/fake-ha.ts";
+import { TEST_RUN_STARTED_AT, buildEmptyValidBackupTar } from "./support/backup-tar.ts";
 import { isolatedEnv, runNode } from "./support/run.ts";
 
 const TOKEN = "test-live-commissioning-token";
@@ -394,9 +395,10 @@ describe("live commissioning harness", () => {
             { entity_id: "script.night_mode", attributes: {} },
           ],
         },
+        "GET /api/backup/download/bkp_s8": { status: 200, body: buildEmptyValidBackupTar("bkp_s8") },
         "GET /api/config/automation/config/auto_1": { status: 200, json: { id: "auto_1", alias: "Morning" } },
         "GET /api/config/script/config/night_mode": { status: 200, json: { alias: "Night mode", sequence: [] } },
-        "GET /api/config/script/config/ha_axi_probe_20261201_s8": {
+        "GET /api/config/script/config/ha_axi_probe_20261201_s8*": {
           status: 404,
           text: "404: Not Found",
           next: {
@@ -405,7 +407,7 @@ describe("live commissioning harness", () => {
             next: { status: 200, json: { alias: "residual" } },
           },
         },
-        "POST /api/config/script/config/ha_axi_probe_20261201_s8": {
+        "POST /api/config/script/config/ha_axi_probe_20261201_s8*": {
           status: 500,
           text: "timeout after write",
         },
@@ -539,6 +541,8 @@ describe("live commissioning harness", () => {
       runId: "20261201_s8",
       tokenEnv: "HA_COMMISSIONING_TOKEN",
       disposableDeviceId: "disp_1",
+      backupId: "bkp_s8",
+      runStartedAt: TEST_RUN_STARTED_AT,
       allowWrites: true,
       cases: ["AC-012", "AC-014", "AC-018"],
     });
