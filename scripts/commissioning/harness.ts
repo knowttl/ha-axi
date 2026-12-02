@@ -4,7 +4,7 @@ import { request as requestHttp, type IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { z } from "zod";
 
@@ -103,31 +103,6 @@ const DEFAULT_USER_AGENT = "ha-axi/commissioning";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CLI_ENTRY_PATH = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-
-type InProcessCli = (
-  args: readonly string[],
-  options: {
-    readonly host: {
-      readonly platform: NodeJS.Platform;
-      readonly env: Readonly<Record<string, string | undefined>>;
-      readonly home: string;
-    };
-    readonly input?: string;
-  },
-) => Promise<AxiCliResult>;
-
-const cliModuleSchema = z.object({
-  executeCli: z.custom<InProcessCli>((value) => typeof value === "function"),
-});
-
-let cachedInProcessCli: Promise<InProcessCli> | undefined;
-
-function loadInProcessCli(): Promise<InProcessCli> {
-  if (cachedInProcessCli === undefined) {
-    cachedInProcessCli = import(pathToFileURL(CLI_ENTRY_PATH).href).then((mod: unknown) => cliModuleSchema.parse(mod).executeCli);
-  }
-  return cachedInProcessCli;
-}
 const ALL_WRITE_GRANTS: readonly string[] = [
   "actions.call",
   "states.set",
@@ -513,13 +488,6 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
         ...(runOptions?.readOnly === true ? { HA_AXI_READ_ONLY: "true" } : {}),
         ...(caPath === undefined ? {} : { NODE_EXTRA_CA_CERTS: caPath }),
       };
-      if (caPath === inheritedCa) {
-        const executeCli = await loadInProcessCli();
-        return await executeCli(args, {
-          host: { platform: process.platform, env, home },
-          input: runOptions?.input ?? "",
-        });
-      }
       return await new Promise<AxiCliResult>((resolve, reject) => {
         const child = spawn(process.execPath, [CLI_ENTRY_PATH, ...args], { stdio: "pipe", env });
         let stdout = "";

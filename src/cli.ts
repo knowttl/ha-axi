@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { buffer } from "node:stream/consumers";
-import { fileURLToPath } from "node:url";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import { AxiError } from "./core/credentials/errors.ts";
-import { currentHost, type Host } from "./core/credentials/paths.ts";
+import { currentHost } from "./core/credentials/paths.ts";
 import { PrivateFiles } from "./core/credentials/private-file.ts";
 import { Redactor } from "./core/credentials/redact.ts";
 import { errorOutput, type Handler, refusedFlag, render } from "./core/output/command.ts";
@@ -53,16 +52,15 @@ function help(): string {
   });
 }
 
-export type CliResult = { readonly code: number; readonly stdout: string; readonly stderr: string };
-export type CliOptions = { readonly host?: Host; readonly input?: string };
-
-export async function executeCli(args: readonly string[], options: CliOptions = {}): Promise<CliResult> {
+async function main(args: readonly string[]): Promise<number> {
   const [first, ...rest] = args;
   if (rest.length === 0 && (first === "help" || first === "--help" || first === "-h")) {
-    return { code: 0, stdout: `${help()}\n`, stderr: "" };
+    process.stdout.write(`${help()}\n`);
+    return 0;
   }
   if (rest.length === 0 && first === "--version") {
-    return { code: 0, stdout: `ha-axi ${version()}\n`, stderr: "" };
+    process.stdout.write(`ha-axi ${version()}\n`);
+    return 0;
   }
   const redactor = new Redactor();
   const name = Object.keys(handlers).find((key) => key.split(" ").every((word, index) => args[index] === word));
@@ -74,35 +72,17 @@ export async function executeCli(args: readonly string[], options: CliOptions = 
       if (flag !== undefined) throw refusedFlag(flag);
       throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
     }
-    const stdinInput = options.input;
-    const stdin = stdinInput === undefined ? () => buffer(process.stdin) : () => Promise.resolve(Buffer.from(stdinInput, "utf8"));
-    const context = { host: options.host ?? currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin };
-    return { code: 0, stdout: render(await handler(args.slice(name === undefined ? 0 : name.split(" ").length), context), redactor), stderr: "" };
+    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: () => buffer(process.stdin) };
+    process.stdout.write(render(await handler(args.slice(name === undefined ? 0 : name.split(" ").length), context), redactor));
+    return 0;
   } catch (error) {
     if (!(error instanceof AxiError)) {
-      return { code: 1, stdout: "", stderr: "Unexpected error\n" };
+      process.stderr.write("Unexpected error\n");
+      return 1;
     }
-    return { code: error.exitCode, stdout: render(errorOutput(error), redactor), stderr: "" };
+    process.stdout.write(render(errorOutput(error), redactor));
+    return error.exitCode;
   }
 }
 
-async function main(args: readonly string[]): Promise<number> {
-  const result = await executeCli(args);
-  if (result.stdout.length > 0) process.stdout.write(result.stdout);
-  if (result.stderr.length > 0) process.stderr.write(result.stderr);
-  return result.code;
-}
-
-function isMainModule(): boolean {
-  const invokedPath = process.argv[1];
-  if (invokedPath === undefined) return false;
-  try {
-    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(invokedPath);
-  } catch {
-    return false;
-  }
-}
-
-if (isMainModule()) {
-  process.exitCode = await main(process.argv.slice(2));
-}
+process.exitCode = await main(process.argv.slice(2));
