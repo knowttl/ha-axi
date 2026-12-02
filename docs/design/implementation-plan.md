@@ -151,15 +151,14 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Actual size is 210 net hand-written source lines against the ~400 estimate, plus 349 net TypeScript test lines.
   **What `S8` needs:** explicit owner approval for live writes, a dedicated administrator Long-Lived Access Token through a SecretRef, a disposable Home Assistant container for the scene config writes (`P-014`, `P-025`) and the device registry update (`P-017D`), and a published release that includes `S2` to `S7` for the Artium re-sync and dispatch proof.
   No live Home Assistant was contacted in `S7`.
-- **`S8` standalone as built:** the standalone half of `S8` ran against one live instance (Core `2026.11.3`) with the published `@knowttl/ha-axi@0.1.0-alpha.6` and the repository build, and every case passed except `P-017D`, which failed because the existing `Sun` device's `modified_at` timestamp changed and cannot be restored.
-  The [live commissioning record](../commissioning/s8-standalone-live.md) lists each case, the backup taken before the first write and the verified cleanup.
+- **`S8` standalone as built:** the standalone half of `S8` ran against one live instance (Core `2026.11.3`) with the published `@knowttl/ha-axi@0.1.0-alpha.6` and the repository build, and every case passed except `P-017D`'s `modified_at` timestamp on the existing `Sun` device and an early unauthenticated reachability check that created a failed-login notification before the backup.
+  The [live commissioning record](../commissioning/s8-standalone-live.md) lists each case, backup `3f263c48` taken before the first write, the verified cleanup and the owner's acceptance.
   The read-only replay passed `AC-001` to `AC-007`, `AC-009`, `AC-012`, `AC-014`, `AC-016`, `AC-019`, `AC-021`, `AC-023`, `AC-025`, `AC-027` and `AC-031`, and the self-cleaning writes passed `AC-010`, `AC-013`, `AC-017`, `AC-020` and `AC-022` and closed `P-010`, `P-026`, `P-024`, `P-014`, `P-025`, `P-017`, `P-017E`, `P-019B`, `P-021B`, `P-022W` and `P-023W`.
   The scene probes ran on the live instance with owner approval instead of a disposable container, using an instance with no scenes.
-  The device registry probe `P-017D` ran on the built-in `Sun` service device and stays failed and pending until it runs on a disposable device.
-  An unauthenticated reachability check created a failed-login notification before the backup, and the run did not stop for it; the record documents the timeline.
   The raw write probes ran without a preview gate, because the amended design removed it.
-  No defect was found, so `S8` changed no source file.
-  **What remains:** an owner decision on `P-017D` (a disposable device, or a changed completion criterion) and on the failed-login notification state, which leave the standalone half open, and for the Artium half: a published release and the `artium-axi` inventory re-sync, live `CRED-008` through an HTTPS origin, the Artium dispatch proof for the dedicated writes, and a re-run of the write cycles through Artium.
+  On 2026-12-01 the owner accepted the standalone `S8` result (accepting the now-empty persistent notification list and excluding Home Assistant-managed `modified_at` fields from exact-restore comparisons), closing the standalone half on the condition that the three safety lessons are enforced in code.
+  Live commissioning steps now route through `scripts/live-commissioning.ts` and `scripts/commissioning/harness.ts`, proved offline in `test/live-commissioning.test.ts` against the fake HTTPS and WebSocket server: the harness records persistent notifications and touched objects before the first write and stops after any case with an unexpected change (excluding `modified_at`), refuses any request to a live origin without the configured token before sending, and refuses device-registry update probes (`P-017D`) unless the target device is marked disposable in the run configuration.
+  **What remains:** only the Artium half: a published release and the `artium-axi` inventory re-sync, live `CRED-008` through an HTTPS origin, the Artium dispatch proof for the dedicated writes, and a re-run of the write cycles through Artium.
 
 ## Compact unit overview
 
@@ -296,6 +295,10 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 ### S8 - Opt-in live commissioning against HAOS
 
 - **Stage:** Stage 5 | **Prerequisites:** `S1a` to `S7` green offline, explicit owner approval for live writes, dedicated admin Long-Lived Access Token via SecretRef.
+- **Safety harness (`scripts/live-commissioning.ts`, `scripts/commissioning/harness.ts`):** All live S8 runs route through the commissioning harness, which enforces three rules in code (proved offline in `test/live-commissioning.test.ts`):
+  1. Reads and records the persistent notification list (`persistent_notification/get`) and any object a case will touch before the first write, compares after every case (excluding Home Assistant-managed `modified_at` fields), and stops immediately on any unexpected change.
+  2. Refuses to send any REST or WebSocket request to a live origin without the configured token.
+  3. Runs device-registry update probes such as `P-017D` only against a device marked disposable in the run configuration, refusing otherwise.
 - **Live checklist (excludes offline-only fault/hostile-input cases `AC-008`, `AC-024` hostile inputs, `AC-026`, `CRED-002`, `CRED-005`, `CRED-007`):**
   1. Read-only live replay: `AC-001` to `AC-007`, `AC-009`, `AC-012`, `AC-014`, `AC-016`, `AC-019`, `AC-021`, `AC-023`, `AC-025` (allowlisted WS read such as `get_config`, since `P-023` is vendor-error evidence), `AC-027`, `AC-031`, and live `CRED-008` (`doctor` + preview under `HA_AXI_READ_ONLY=true` through Artium HTTPS).
   2. Approved self-cleaning writes using per-run unique IDs (`ha_axi_probe_<run_id>`), pre-create absence checks, and run-owned cleanup following [probes/self-cleaning-writes.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/probes/self-cleaning-writes.md): replays `AC-010`, `AC-013`, `AC-017`, `AC-020`, `AC-022` and closes `P-010`, `P-026`, `P-024`, `P-017`, `P-017E`, `P-019B` (all 8 helper types), `P-021B`, `P-022W`, `P-023W`.

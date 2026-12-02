@@ -20,7 +20,7 @@ Unit `S4b` adds the [scripts and scenes commands](skills/ha-axi/SKILL.md#command
 Unit `S5` adds the [registries commands](skills/ha-axi/SKILL.md#commands) for listing the entity, device, area, floor and label registries, and the dedicated label, area and floor writes and entity and device updates.
 Unit `S6` adds the [helpers commands](skills/ha-axi/SKILL.md#commands) for listing helpers of all nine types and the dedicated `helpers create`, `update` and `delete` writes, with read-modify-write updates and `--clear-<field>`.
 Unit `S7` adds the [dashboards commands](skills/ha-axi/SKILL.md#commands) for listing dashboards, reading `views` and `strategy` configs and resources, and the dedicated `dashboards create`, `update`, `save` and `delete` writes, with a `--replace-strategy` guard on save.
-Unit `S8` (standalone half) is recorded in the [live commissioning record](docs/commissioning/s8-standalone-live.md); `P-017D` failed and the Artium half is still open.
+Unit `S8` (standalone half) is accepted by the owner and recorded in the [live commissioning record](docs/commissioning/s8-standalone-live.md); live commissioning runs route through the safety-enforcing harness in `scripts/live-commissioning.ts`, and the Artium half is still open.
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
@@ -29,6 +29,7 @@ More Home Assistant commands arrive in later units; see the [implementation plan
 Requires Node `>=24.11.0` and pnpm `10.34.6` (Corepack reads `packageManager` from `package.json`).
 Development runs on Linux, including WSL 2.
 The test suite also needs `openssl` on `PATH` to create the fake Home Assistant server's test CA.
+Live commissioning runs that include YAML-backed probes (`AC-013`, `AC-029`, `AC-030`) require `python3` with `PyYAML==6.0.3` (matching Home Assistant Core 2026.11, pinned in [`scripts/commissioning/requirements.txt`](scripts/commissioning/requirements.txt); point `HA_AXI_COMMISSIONING_PYTHON` at a virtual environment's `python3` if the system interpreter carries a different version).
 
 ```sh
 pnpm install --frozen-lockfile --config.confirm-modules-purge=false

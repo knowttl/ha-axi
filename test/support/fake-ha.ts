@@ -13,12 +13,14 @@ export type Reply = {
   readonly status?: number;
   readonly json?: unknown;
   readonly text?: string;
+  readonly body?: Buffer;
   readonly contentType?: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly delayMs?: number;
   readonly until?: Promise<void>;
   readonly next?: Reply;
   readonly reset?: boolean;
+  readonly handle?: (request: Recorded) => Reply;
 };
 export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean };
 export type FakeHa = {
@@ -69,8 +71,10 @@ function certificates(dir: string): { key: string; cert: string; caFile: string 
 }
 
 function reply(response: ServerResponse, value: Reply): void {
-  const body = value.json === undefined ? (value.text ?? "") : JSON.stringify(value.json);
-  const contentType = value.contentType ?? (value.json === undefined ? "text/plain; charset=utf-8" : "application/json");
+  const body = value.body !== undefined ? value.body : value.json === undefined ? (value.text ?? "") : JSON.stringify(value.json);
+  const contentType =
+    value.contentType ??
+    (value.body !== undefined ? "application/octet-stream" : value.json === undefined ? "text/plain; charset=utf-8" : "application/json");
   response.writeHead(value.status ?? 200, { "content-type": contentType, ...value.headers });
   response.end(body);
 }
@@ -107,8 +111,10 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
     }
     const id = frame.id ?? 0;
     const reply = options.ws?.[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
-    if (reply.drop === true) client.terminate();
-    else if (reply.raw !== undefined) client.send(reply.raw, { binary: reply.binary ?? false });
+    if (reply.drop === true) {
+      reply.frames?.(id);
+      client.terminate();
+    } else if (reply.raw !== undefined) client.send(reply.raw, { binary: reply.binary ?? false });
     else for (const item of reply.frames?.(id) ?? []) send(item);
   });
 }
@@ -136,12 +142,13 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
       record(recorded);
       const agent = request.headers["user-agent"] ?? "";
       const pathname = new URL(recorded.url, "http://fake").pathname;
-      const route: Reply =
+      const matched: Reply =
         options.cloudflareBlocksAll === true || !agent.startsWith("ha-axi/")
           ? { status: 403, json: cloudflare }
           : request.headers.authorization === `Bearer ${options.token}`
             ? sequenced(lookup(options.routes, `${recorded.method} ${pathname}`) ?? { status: 404, text: "404: Not Found" }, served)
             : { status: 401, text: unauthorized.body };
+      const route: Reply = matched.handle === undefined ? matched : matched.handle(recorded);
       setTimeout(() => {
         void (route.until ?? Promise.resolve()).then(() => {
           if (route.reset === true) response.socket?.destroy();
