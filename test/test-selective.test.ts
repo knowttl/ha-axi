@@ -46,7 +46,7 @@ function initGitFixture(): string {
   mkdirSync(join(dir, "docs"), { recursive: true });
   mkdirSync(join(dir, "src/features/dashboards"), { recursive: true });
   mkdirSync(join(dir, "src/core/transport"), { recursive: true });
-  mkdirSync(join(dir, "test"), { recursive: true });
+  mkdirSync(join(dir, "test/integration"), { recursive: true });
   writeFileSync(join(dir, ".gitignore"), "node_modules\n");
   writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "fixture", type: "module" }));
   writeFileSync(join(dir, "vitest.config.ts"), 'export default { test: { include: ["test/**/*.test.ts"] } };\n');
@@ -54,7 +54,7 @@ function initGitFixture(): string {
   writeFileSync(join(dir, "src/features/dashboards/commands.ts"), "export const x = 1;\n");
   writeFileSync(join(dir, "src/core/transport/rest.ts"), "export const y = 1;\n");
   writeFileSync(join(dir, "test/dashboards.test.ts"), "export {};\n");
-  writeFileSync(join(dir, "test/extra-importer.test.ts"), 'import { x } from "../src/features/dashboards/commands.ts";\nexport const seen = x;\n');
+  writeFileSync(join(dir, "test/integration/extra-importer.test.ts"), 'import { x } from "../../src/features/dashboards/commands.ts";\nexport const seen = x;\n');
   writeFileSync(join(dir, "test/cli.test.ts"), "export {};\n");
   symlinkSync(join(REPO_ROOT, "node_modules"), join(dir, "node_modules"), "dir");
   git(["add", "."], dir);
@@ -103,11 +103,10 @@ describe("test:selective selection policy", () => {
     expect(plan.tests).toEqual(["test/dashboards.test.ts"]);
   });
 
-  it("unions Vitest dependency-graph matches with indirect feature tests", () => {
-    const available = [...ALL_TESTS, "test/extra-importer.test.ts"].sort();
-    const plan = selectTests(["src/features/dashboards/commands.ts"], available, ["test/extra-importer.test.ts"]);
+  it("unions Vitest dependency-graph matches including nested tests with indirect feature tests", () => {
+    const plan = selectTests(["src/features/dashboards/commands.ts"], ALL_TESTS, ["test/integration/extra-importer.test.ts"]);
     expect(plan.mode).toBe("selective");
-    expect(plan.tests).toEqual(["test/dashboards.test.ts", "test/extra-importer.test.ts"]);
+    expect(plan.tests).toEqual(["test/dashboards.test.ts", "test/integration/extra-importer.test.ts"]);
   });
 
   it("adds CLI and Artium contract tests when a feature descriptor changes", () => {
@@ -188,7 +187,7 @@ describe("test:selective CLI against a git repo", () => {
     const leaf = await runNode(["scripts/test-selective.ts", "--dry-run", "--cwd", dir]);
     expect(leaf.code).toBe(0);
     expect(leaf.stdout).toContain("test:selective [selective]");
-    expect(leaf.stdout).toContain("test:selective: running test/dashboards.test.ts test/extra-importer.test.ts");
+    expect(leaf.stdout).toContain("test:selective: running test/dashboards.test.ts test/integration/extra-importer.test.ts");
 
     writeFileSync(join(dir, "src/core/transport/rest.ts"), "export const y = 2;\n");
     const shared = await runNode(["scripts/test-selective.ts", "--dry-run", "--cwd", dir]);

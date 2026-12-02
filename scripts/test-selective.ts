@@ -62,10 +62,20 @@ export type SelectionPlan =
 export function listTestFiles(root: string): string[] {
   const dir = join(root, "test");
   if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith(".test.ts"))
-    .map((entry) => `test/${entry.name}`)
-    .sort();
+  const files: string[] = [];
+  const walk = (current: string, prefix: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const rel = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) {
+        if (rel === "test/rule-proofs" || entry.name === "node_modules") continue;
+        walk(join(current, entry.name), rel);
+      } else if (entry.isFile() && entry.name.endsWith(".test.ts")) {
+        files.push(rel);
+      }
+    }
+  };
+  walk(dir, "test");
+  return files.sort();
 }
 
 function normalizePath(file: string): string {
@@ -115,8 +125,9 @@ export function selectTests(
   }
 
   const availableSet = new Set(availableTests);
+  const relatedSet = new Set(relatedTests.map(normalizePath).filter((test) => test.length > 0));
   const commissioningTests = availableTests.filter((test) => /^test\/live-commissioning.*\.test\.ts$/.test(test));
-  const selected = new Set<string>(relatedTests.map(normalizePath).filter((test) => availableSet.has(test)));
+  const selected = new Set<string>(relatedSet);
 
   for (const file of changedFiles) {
     if (isDocsOnlyFile(file)) continue;
@@ -156,7 +167,7 @@ export function selectTests(
       continue;
     }
 
-    if (/^test\/[^/]+\.test\.ts$/.test(file)) {
+    if (/^test\/.+\.test\.ts$/.test(file)) {
       if (availableSet.has(file)) {
         selected.add(file);
         continue;
@@ -167,7 +178,7 @@ export function selectTests(
     return { mode: "full", reason: `unmapped file: ${file}`, changedFiles, tests: [...availableTests] };
   }
 
-  const tests = [...selected].filter((test) => availableSet.has(test)).sort();
+  const tests = [...selected].filter((test) => availableSet.has(test) || relatedSet.has(test)).sort();
   if (tests.length === 0) {
     return { mode: "full", reason: "no matching test files found", changedFiles, tests: [...availableTests] };
   }
