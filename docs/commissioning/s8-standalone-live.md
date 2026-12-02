@@ -37,11 +37,13 @@ No write was sent before the backup reported `completed`.
 
 ## Result summary
 
-Standalone commissioning did not fully pass.
-Every case passed except `P-017D` (the device registry update), which is recorded as failed, and the run broke the stop-on-unexpected-change rule once (see [unexpected change](#unexpected-change-and-the-stop-rule)).
-No defect was found in `ha-axi`, so this change carries no source change and no new offline test.
-Every created probe object was deleted and verified absent, and every existing object was verified unchanged except for two exceptions that are not exactly restored: the `Sun` device's `modified_at` timestamp, and the failed-login notification, whose prior state was never read (see [cleanup verification](#cleanup-verification)).
-The `AC-018` case is failed as a whole because it includes `P-017D`.
+The standalone commissioning run completed every case except `P-017D` (the device registry update on the built-in `Sun` device), and broke the stop-on-unexpected-change rule once after an unauthenticated reachability probe (see [unexpected change](#unexpected-change-and-the-stop-rule)).
+Every created probe object was deleted and verified absent, and every existing object was verified unchanged except for two items: the `Sun` device's `modified_at` timestamp, and the failed-login notification whose prior state was unread (see [cleanup verification](#cleanup-verification)).
+No defect was found in `ha-axi`.
+
+On 2026-12-01, the owner accepted the standalone half of `S8`: the now-empty persistent notification list is accepted, and Home Assistant-managed `modified_at` fields are excluded from exact-restore comparisons.
+Acceptance is paired with enforcing all three lessons in code in the live commissioning harness ([`scripts/live-commissioning.ts`](../../scripts/live-commissioning.ts) and `scripts/commissioning/`), verified offline against the fake HTTPS and WebSocket server in [`test/live-commissioning.test.ts`](../../test/live-commissioning.test.ts).
+The Artium half of `S8` remains open.
 
 ## Read-only replay
 
@@ -79,7 +81,7 @@ Each case checked the absence of its target before creating it, and every create
 | `AC-013` | none | pass | `automations create`, a repeated create refused with `ALREADY_EXISTS`, `update`, a stale preview refused with `CONFIRMATION_MISMATCH`, `delete`, then `NOT_FOUND`. |
 | `AC-017` | none | pass | `registries labels create`, `update`, `delete`. |
 | `AC-018` | `P-017`, `P-017E` | pass | Floor and area create, update and delete (`P-017`). An entity label assignment and removal plus a rename on a temporary `input_boolean`, then the helper and label deleted (`P-017E`). |
-| `AC-018` | `P-017D` | **fail** | The device label assignment and removal on the existing `Sun` service device read back correctly, and its labels were restored to the original empty list. The registry's own `modified_at` timestamp changed and cannot be restored, so the existing object was not restored exactly. The probe stays failed and pending until it is run against a disposable test device. |
+| `AC-018` | `P-017D` | accepted (2026-12-01) | The device label assignment and removal on the existing `Sun` service device read back correctly, and its labels were restored to the original empty list. Home Assistant's own `modified_at` timestamp changed; on 2026-12-01 the owner excluded `modified_at` from exact-restore comparisons and accepted the result, while future `P-017D` runs are gated in code to devices marked disposable in the harness configuration. |
 | `AC-010` | none | pass | `actions call` with an entity target (`input_boolean.toggle` on the temporary `input_boolean.ha_axi_probe_flag_<run>`, created for the case with `helpers create`, state `off` to `on` verified), non-entity targets (`persistent_notification.create` and `dismiss` of the notification `ha_axi_probe_<run>`, `executed_unverified`), an unchanged-state target with `--return-response` (`weather.get_forecasts`, response data returned, no state change). Cleanup readback: the toggled helper was deleted (`helpers delete`, `executed_verified`), `states get input_boolean.ha_axi_probe_flag_<run>` then returned `NOT_FOUND`, `helpers list` matched the pre-write list, and the persistent notification list held no `ha_axi_probe_<run>` entry. |
 | `AC-020` | `P-019B` | pass | All nine helper types: create with an icon, read-modify-write `update` that kept the icon and the omitted fields, `--clear-icon` that removed it, `delete` and an absence check. |
 | `AC-022` | `P-021B` | pass | `dashboards create`, metadata `update` of the title, `save` of views, `save` of a strategy, `STRATEGY_OVERWRITE_REFUSED` without `--replace-strategy`, a stale preview refused with `CONFIRMATION_MISMATCH`, `save --replace-strategy` with readback, `delete`. |
@@ -133,15 +135,20 @@ The temporary token file, local profile, route workaround and scratch outputs we
 - `dashboards get --url-path <deleted path>` returns `NOT_FOUND` with the message `has no saved config`, because Home Assistant answers `config_not_found` for both a missing dashboard and one with no saved config.
 - `AC-012` and `AC-014` cannot show the YAML-only `NOT_EDITABLE` branch live on an instance whose automations and scripts are all UI-defined, and `AC-004`, `AC-019` and `AC-031` cannot show both their empty and populated states on one instance, so those branches rely on the offline fixtures.
 
-## Open items for the standalone half
+## Owner acceptance and harness enforcement
 
-The standalone half is not complete and is not claimed complete.
-Two items need an owner decision, because neither can be fixed from the existing run:
+On 2026-12-01, the owner accepted the standalone half of `S8` from the run above (backup `3f263c48`):
 
-- `P-017D` cannot pass on the existing `Sun` device, because Home Assistant sets `modified_at` on every device registry update and exposes no way to restore it. A passing result needs a disposable test device, which `ha-axi` cannot create and which this instance does not have. The owner either provisions a disposable device for a new run, or explicitly changes the completion criteria for `P-017D`.
-- The failed-login notification was dismissed after its prior state went unread, so its exact restoration cannot be proven and the stop rule was not met. The owner either accepts the notification as it now stands (empty list), or authorizes a new compliant run, which must read the persistent notification list before any request, avoid unauthenticated requests, and stop at the first unexpected change.
+- The now-empty persistent notification list is accepted.
+- Home Assistant-managed `modified_at` fields are excluded from exact-restore comparisons.
 
-A new compliant run also needs a new credential and a new backup, because the token from this run was deleted.
+To prevent the three operational mistakes from repeating in future live runs (including the Artium half), live commissioning steps are routed through [`scripts/live-commissioning.ts`](../../scripts/live-commissioning.ts) (`scripts/commissioning/`), which enforces each rule in code:
+
+1. **Pre-write baseline and immediate stop on unexpected change:** Before the first write, the harness reads and records the persistent notification list (`persistent_notification/get`) and every object declared as touched by the run's cases. After every case, it re-reads them and compares against the baseline, excluding Home Assistant-managed `modified_at` fields. Any unexpected change stops the run immediately with `UNEXPECTED_CHANGE` and runs no later case.
+2. **Authenticated requests only:** The harness refuses to send any REST or WebSocket request to a live origin without a configured access token (`UNAUTHENTICATED_REQUEST_REFUSED`), and refuses any header override that clears `Authorization`, so unauthenticated reachability probes cannot be sent.
+3. **Disposable-device gate for device-registry updates:** Device-registry update probes such as `P-017D` run only when the target device ID is explicitly listed in `disposableDeviceIds` in the run configuration, and are refused before sending any request otherwise (`DISPOSABLE_DEVICE_REQUIRED`).
+
+All three rules and the `modified_at` exact-restore exclusion are verified offline against the fake HTTPS and WebSocket Home Assistant server in [`test/live-commissioning.test.ts`](../../test/live-commissioning.test.ts).
 
 ## What remains for the Artium half
 
