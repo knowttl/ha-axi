@@ -30,8 +30,22 @@ const ALLOWED_BACKUP_CONTENT_TYPES = new Set([
 ]);
 
 const backupGenerateSchema = z.object({
+  backup_job_id: z.string().min(1).optional(),
   backup_id: z.string().min(1).optional(),
   slug: z.string().min(1).optional(),
+});
+
+const supervisorJobSchema = z.object({
+  uuid: z.string().min(1).optional(),
+  done: z.boolean().optional(),
+  reference: z.string().min(1).nullable().optional(),
+  errors: z.array(z.unknown()).optional(),
+});
+
+const backupActionEventSchema = z.object({
+  manager_state: z.string().optional(),
+  state: z.string().optional(),
+  reason: z.string().nullable().optional(),
 });
 
 const backupInfoEntrySchema = z.object({
@@ -45,6 +59,7 @@ const backupInfoEntrySchema = z.object({
 const backupInfoSchema = z.object({
   backups: z.array(backupInfoEntrySchema),
   state: z.string().optional(),
+  last_action_event: backupActionEventSchema.nullable().optional(),
 });
 
 const backupMetadataSchema = z.object({
@@ -515,19 +530,110 @@ export async function verifyStoredConfigByteIdentical(
   }
 }
 
+function remainingBeforeDeadline(deadline: number, timeoutMs: number, caseId: string, idLabel: string): number {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    throw new CommissioningError(
+      "UPSTREAM_ERROR",
+      `Refused ${caseId}: backup ${idLabel} did not complete within ${String(timeoutMs)}ms`,
+    );
+  }
+  return remaining;
+}
+
+async function resolveBackupIdFromJob(
+  client: LiveClient,
+  options: {
+    readonly backupJobId: string;
+    readonly deadline: number;
+    readonly timeoutMs: number;
+    readonly pollMs: number;
+    readonly caseId: string;
+  },
+): Promise<string> {
+  for (;;) {
+    const remainingBefore = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupJobId);
+    let raw: unknown;
+    try {
+      raw = await client.ws(
+        "supervisor/api",
+        { endpoint: `/jobs/${encodeURIComponent(options.backupJobId)}`, method: "get" },
+        remainingBefore,
+      );
+    } catch (error) {
+      if (error instanceof CommissioningError && error.wsErrorCode === "unknown_command") {
+        remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupJobId);
+        return options.backupJobId;
+      }
+      if (Date.now() >= options.deadline) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Refused ${options.caseId}: backup ${options.backupJobId} did not complete within ${String(options.timeoutMs)}ms`,
+        );
+      }
+      throw error;
+    }
+    remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupJobId);
+    const parsed = supervisorJobSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `Refused ${options.caseId}: supervisor/api /jobs/${options.backupJobId} returned unexpected shape`,
+      );
+    }
+    if (parsed.data.uuid !== undefined && parsed.data.uuid !== options.backupJobId) {
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `Refused ${options.caseId}: supervisor job uuid "${parsed.data.uuid}" does not match requested backup_job_id "${options.backupJobId}"`,
+      );
+    }
+    if (parsed.data.done === true) {
+      if ((parsed.data.errors?.length ?? 0) > 0) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Refused ${options.caseId}: backup job ${options.backupJobId} failed in Supervisor`,
+        );
+      }
+      const reference = parsed.data.reference ?? undefined;
+      if (reference === undefined) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Refused ${options.caseId}: backup job ${options.backupJobId} completed without a backup_id reference`,
+        );
+      }
+      return reference;
+    }
+    const remaining = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupJobId);
+    await delay(Math.min(options.pollMs, remaining));
+  }
+}
+
 async function waitForBackupCompletion(
   client: LiveClient,
   options: {
     readonly backupId: string;
     readonly agentId: string;
+    readonly deadline: number;
     readonly timeoutMs: number;
     readonly pollMs: number;
     readonly caseId: string;
   },
 ): Promise<void> {
-  const deadline = Date.now() + options.timeoutMs;
   for (;;) {
-    const raw = await client.ws("backup/info");
+    const remainingBefore = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
+    let raw: unknown;
+    try {
+      raw = await client.ws("backup/info", {}, remainingBefore);
+    } catch (error) {
+      if (Date.now() >= options.deadline) {
+        throw new CommissioningError(
+          "UPSTREAM_ERROR",
+          `Refused ${options.caseId}: backup ${options.backupId} did not complete within ${String(options.timeoutMs)}ms`,
+        );
+      }
+      throw error;
+    }
+    remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
     const parsed = backupInfoSchema.safeParse(raw);
     if (!parsed.success) {
       throw new CommissioningError("UPSTREAM_ERROR", `Refused ${options.caseId}: backup/info returned unexpected shape`);
@@ -540,19 +646,29 @@ async function waitForBackupCompletion(
           `Refused ${options.caseId}: backup ${options.backupId} failed on agent "${options.agentId}"`,
         );
       }
-      const agentReady = entry.agents === undefined || Object.prototype.hasOwnProperty.call(entry.agents, options.agentId);
+      const agentRecord =
+        entry.agents !== undefined && Object.prototype.hasOwnProperty.call(entry.agents, options.agentId)
+          ? entry.agents[options.agentId]
+          : undefined;
+      const agentReady = typeof agentRecord === "object" && agentRecord !== null && !Array.isArray(agentRecord);
       const stateReady = parsed.data.state !== "create_backup";
       if (agentReady && stateReady && entry.completed !== false) {
         return;
       }
     }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
+    if (
+      parsed.data.state !== "create_backup" &&
+      parsed.data.last_action_event?.manager_state === "create_backup" &&
+      parsed.data.last_action_event.state === "failed"
+    ) {
+      const reason = parsed.data.last_action_event.reason;
+      const detail = reason !== null && reason !== undefined && reason.length > 0 ? ` (${reason})` : "";
       throw new CommissioningError(
         "UPSTREAM_ERROR",
-        `Refused ${options.caseId}: backup ${options.backupId} did not complete within ${String(options.timeoutMs)}ms`,
+        `Refused ${options.caseId}: backup ${options.backupId} failed${detail}`,
       );
     }
+    const remaining = remainingBeforeDeadline(options.deadline, options.timeoutMs, options.caseId, options.backupId);
     await delay(Math.min(options.pollMs, remaining));
   }
 }
@@ -573,17 +689,42 @@ export async function createAndLoadRunBackup(
     include_homeassistant: true,
   });
   const parsed = backupGenerateSchema.safeParse(generated);
-  const backupId = parsed.success ? (parsed.data.backup_id ?? parsed.data.slug) : undefined;
+  const backupJobId = parsed.success ? parsed.data.backup_job_id : undefined;
+  const legacyBackupId = parsed.success ? (parsed.data.backup_id ?? parsed.data.slug) : undefined;
+  if (backupJobId === undefined && legacyBackupId === undefined) {
+    throw new CommissioningError(
+      "UPSTREAM_ERROR",
+      "Refused pre-write backup: backup/generate did not return a backup_job_id, backup_id or slug",
+    );
+  }
+  const timeoutMs = options.waitTimeoutMs ?? DEFAULT_BACKUP_WAIT_TIMEOUT_MS;
+  const pollMs = options.pollMs ?? DEFAULT_BACKUP_POLL_MS;
+  const deadline = Date.now() + timeoutMs;
+  const backupId =
+    backupJobId !== undefined
+      ? await resolveBackupIdFromJob(client, {
+          backupJobId,
+          deadline,
+          timeoutMs,
+          pollMs,
+          caseId: "pre-write backup",
+        })
+      : legacyBackupId;
   if (backupId === undefined) {
-    throw new CommissioningError("UPSTREAM_ERROR", "Refused pre-write backup: backup/generate did not return a backup_id or slug");
+    throw new CommissioningError(
+      "UPSTREAM_ERROR",
+      "Refused pre-write backup: backup/generate did not yield a backup_id",
+    );
   }
   await waitForBackupCompletion(client, {
     backupId,
     agentId: options.agentId,
-    timeoutMs: options.waitTimeoutMs ?? DEFAULT_BACKUP_WAIT_TIMEOUT_MS,
-    pollMs: options.pollMs ?? DEFAULT_BACKUP_POLL_MS,
+    deadline,
+    timeoutMs,
+    pollMs,
     caseId: "pre-write backup",
   });
+  remainingBeforeDeadline(deadline, timeoutMs, "pre-write backup", backupId);
   const archive = await downloadBackupArchive(client, backupId, options.agentId, "pre-write backup");
   const files = loadHomeAssistantBackupFiles(archive, {
     expectedBackupId: backupId,
