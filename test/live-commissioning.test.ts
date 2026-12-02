@@ -367,7 +367,7 @@ describe("live commissioning harness", () => {
     let areas: { area_id: string; name: string }[] = [];
     let labels: { label_id: string; name: string }[] = [];
     let helpers: { id: string; name: string }[] = [];
-    let entities: { entity_id: string; labels: string[] }[] = [];
+    let entities: { entity_id: string; platform: string; unique_id: string; labels: string[] }[] = [];
     const notifications: { notification_id: string; message: string }[] = [];
     let failFirstDeviceUpdate = false;
     let deviceUpdateCount = 0;
@@ -470,7 +470,7 @@ describe("live commissioning harness", () => {
             const parsed = nameFrameSchema.safeParse(ref.server?.messages.at(-1));
             const item = { id: "probe_bool", name: parsed.success ? parsed.data.name : "probe_bool" };
             helpers.push(item);
-            entities.push({ entity_id: `input_boolean.${item.id}`, labels: [] });
+            entities.push({ entity_id: `input_boolean.${item.id}`, platform: "input_boolean", unique_id: item.id, labels: [] });
             return [{ id, type: "result", success: true, result: structuredClone(item) }];
           },
         },

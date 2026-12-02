@@ -1,412 +1,54 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import {
   CommissioningError,
+  assertValidRunId,
   commissioningConfigSchema,
   defaultDisposableDeviceId,
   resolveConfiguredToken,
   runCommissioning,
   type CommissioningCase,
   type CommissioningConfig,
-  type LiveClient,
-  type TouchedTarget,
 } from "./commissioning/harness.ts";
-
-const stringArraySchema = z.array(z.string());
-const recordArraySchema = z.array(z.record(z.string(), z.unknown()));
-const labelCreateSchema = z.object({ label_id: z.string().min(1) });
-const areaCreateSchema = z.object({ area_id: z.string().min(1) });
-const floorCreateSchema = z.object({ floor_id: z.string().min(1) });
-const helperCreateSchema = z.object({ id: z.string().min(1) });
-const deviceRecordSchema = z.object({ id: z.string(), labels: stringArraySchema.optional() });
-const entityRecordSchema = z.object({ entity_id: z.string(), labels: stringArraySchema.optional() });
-const stateRecordSchema = z.object({
-  entity_id: z.string(),
-  attributes: z.record(z.string(), z.unknown()).optional(),
-});
-const traceRecordSchema = z.object({ run_id: z.string().min(1) });
-const axiPreviewSchema = z.object({ outcome: z.literal("preview"), confirm: z.string().min(1) });
-const axiVerifiedSchema = z.object({
-  outcome: z.literal("executed_verified"),
-  details: z.record(z.string(), z.unknown()).optional(),
-});
-const axiErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
-const axiDashboardGetSchema = z.object({ kind: z.string() });
-
-const HELPER_TYPES = [
-  { type: "input_boolean", create: (name: string) => ({ name, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, icon: null }) },
-  { type: "input_number", create: (name: string) => ({ name, min: 0, max: 10, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, min: 0, max: 10, icon: null }) },
-  { type: "input_text", create: (name: string) => ({ name, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, icon: null }) },
-  { type: "input_select", create: (name: string) => ({ name, options: ["a", "b"], icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, options: ["a", "b"], icon: null }) },
-  { type: "input_datetime", create: (name: string) => ({ name, has_date: true, has_time: false, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, has_date: true, has_time: false, icon: null }) },
-  { type: "input_button", create: (name: string) => ({ name, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, icon: null }) },
-  { type: "counter", create: (name: string) => ({ name, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, icon: null }) },
-  { type: "timer", create: (name: string) => ({ name, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, icon: null }) },
-  { type: "schedule", create: (name: string) => ({ name, icon: "mdi:flask" }), update: (name: string) => ({ name: `${name} updated`, icon: null }) },
-] as const;
-
-type HelperType = (typeof HELPER_TYPES)[number]["type"];
-
-function toError(value: unknown): Error {
-  if (value instanceof Error) return value;
-  return new Error(typeof value === "string" ? value : JSON.stringify(value));
-}
-
-async function expectOkRest(client: LiveClient, method: string, path: string, caseId: string, body?: unknown): Promise<string> {
-  const response = await client.rest({
-    method,
-    path,
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  if (response.status < 200 || response.status > 299) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} ${method} ${path} returned HTTP ${String(response.status)}`);
-  }
-  return response.text;
-}
-
-async function expectAbsentRest(client: LiveClient, path: string, caseId: string, phase: string): Promise<void> {
-  const response = await client.rest({ method: "GET", path });
-  if (response.status !== 404) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} expected ${path} absent (${phase}), got HTTP ${String(response.status)}`);
-  }
-}
-
-async function readStates(client: LiveClient, caseId: string): Promise<readonly z.infer<typeof stateRecordSchema>[]> {
-  const text = await expectOkRest(client, "GET", "/api/states", caseId);
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} GET /api/states did not return JSON`);
-  }
-  const parsed = z.array(stateRecordSchema).safeParse(json);
-  if (!parsed.success) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} GET /api/states returned unexpected shape`);
-  }
-  return parsed.data;
-}
-
-function decodeAxiOutput(stdout: string, caseId: string, step: string): unknown {
-  try {
-    return decode(stdout);
-  } catch {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} ${step} returned non-TOON output: ${stdout.trim()}`);
-  }
-}
-
-async function axiPreview(client: LiveClient, args: readonly string[], caseId: string, input?: string): Promise<string> {
-  const result = await client.runAxi(args, { readOnly: true, ...(input === undefined ? {} : { input }) });
-  if (result.code !== 0) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} preview (${args.join(" ")}) exited ${String(result.code)}: ${result.stdout.trim()} ${result.stderr.trim()}`);
-  }
-  const parsed = axiPreviewSchema.safeParse(decodeAxiOutput(result.stdout, caseId, `preview (${args.join(" ")})`));
-  if (!parsed.success) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} preview (${args.join(" ")}) did not return a confirmation digest`);
-  }
-  return parsed.data.confirm;
-}
-
-async function axiExecuteVerified(
-  client: LiveClient,
-  args: readonly string[],
-  confirm: string,
-  caseId: string,
-  input?: string,
-): Promise<z.infer<typeof axiVerifiedSchema>> {
-  const fullArgs = [...args, "--execute", "--confirm", confirm];
-  const result = await client.runAxi(fullArgs, input === undefined ? undefined : { input });
-  if (result.code !== 0) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} execute (${args.join(" ")}) exited ${String(result.code)}: ${result.stdout.trim()} ${result.stderr.trim()}`);
-  }
-  const parsed = axiVerifiedSchema.safeParse(decodeAxiOutput(result.stdout, caseId, `execute (${args.join(" ")})`));
-  if (!parsed.success) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} execute (${args.join(" ")}) did not report executed_verified`);
-  }
-  return parsed.data;
-}
-
-async function axiExpectError(
-  client: LiveClient,
-  args: readonly string[],
-  expectedCode: string,
-  caseId: string,
-  input?: string,
-): Promise<void> {
-  const result = await client.runAxi(args, input === undefined ? undefined : { input });
-  if (result.code === 0) {
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} expected ${expectedCode} from ${args.join(" ")}, but command succeeded`);
-  }
-  const parsed = axiErrorSchema.safeParse(decodeAxiOutput(result.stdout, caseId, `error (${args.join(" ")})`));
-  if (!parsed.success || parsed.data.error.code !== expectedCode) {
-    const actual = parsed.success ? parsed.data.error.code : result.stdout.trim() || result.stderr.trim();
-    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} expected ${expectedCode} from ${args.join(" ")}, got ${actual}`);
-  }
-}
-
-function registryNameTarget(kind: "label" | "area" | "floor", name: string): TouchedTarget {
-  return {
-    kind: "custom",
-    id: `${kind}:${name}`,
-    read: async (client) => {
-      const rows = await client.readRegistry(kind);
-      return rows.find((row) => row["name"] === name) ?? null;
-    },
-  };
-}
-
-function helperMatches(row: Readonly<Record<string, unknown>>, names: readonly string[], id?: string): boolean {
-  const rowId = typeof row["id"] === "string" ? row["id"] : undefined;
-  const rowName = typeof row["name"] === "string" ? row["name"] : undefined;
-  if (id !== undefined && rowId === id) return true;
-  if (rowName !== undefined && names.includes(rowName)) return true;
-  if (rowId !== undefined && names.includes(rowId)) return true;
-  return false;
-}
-
-function recordKey(row: Readonly<Record<string, unknown>>, keys: readonly string[]): string {
-  for (const key of keys) {
-    const value = row[key];
-    if (typeof value === "string") return value;
-  }
-  return "";
-}
-
-function helperTarget(type: HelperType, names: readonly string[]): TouchedTarget {
-  return {
-    kind: "custom",
-    id: `helper:${type}:${names[0] ?? ""}`,
-    read: async (client) => {
-      const raw = await client.ws(`${type}/list`);
-      const rows = recordArraySchema.parse(raw);
-      return rows
-        .filter((row) => helperMatches(row, names))
-        .sort((left, right) => recordKey(left, ["id", "name"]).localeCompare(recordKey(right, ["id", "name"])));
-    },
-  };
-}
-
-function canonicalDashboardId(urlPath: string): string {
-  return urlPath.replaceAll("-", "_");
-}
-
-function dashboardPathVariants(urlPath: string, extraPath?: string): readonly string[] {
-  const paths = new Set<string>([urlPath, canonicalDashboardId(urlPath)]);
-  if (extraPath !== undefined && extraPath.length > 0) paths.add(extraPath);
-  return [...paths].sort();
-}
-
-function matchesDashboardRow(row: Readonly<Record<string, unknown>>, urlPath: string, createdId?: string, createdUrlPath?: string): boolean {
-  const canonical = canonicalDashboardId(urlPath);
-  const rowId = typeof row["id"] === "string" ? row["id"] : undefined;
-  const rowPath = typeof row["url_path"] === "string" ? row["url_path"] : undefined;
-  if (rowId === canonical || (createdId !== undefined && rowId === createdId)) return true;
-  if (rowPath === urlPath || rowPath === canonical || (createdUrlPath !== undefined && rowPath === createdUrlPath)) return true;
-  return false;
-}
-
-async function readDashboardConfig(client: LiveClient, urlPath: string): Promise<unknown> {
-  try {
-    return await client.ws("lovelace/config", { url_path: urlPath });
-  } catch (error) {
-    if (error instanceof CommissioningError && (error.wsErrorCode === "config_not_found" || error.wsErrorCode === "not_found")) {
-      return null;
-    }
-    throw error;
-  }
-}
-
-function dashboardTarget(urlPath: string): TouchedTarget {
-  return {
-    kind: "custom",
-    id: `dashboard:${urlPath}`,
-    read: async (client) => {
-      const raw = await client.ws("lovelace/dashboards/list");
-      const rows = recordArraySchema
-        .parse(raw)
-        .filter((row) => matchesDashboardRow(row, urlPath))
-        .sort((left, right) => recordKey(left, ["id", "url_path"]).localeCompare(recordKey(right, ["id", "url_path"])));
-      const configs: Record<string, unknown> = {};
-      for (const path of dashboardPathVariants(urlPath)) {
-        configs[path] = await readDashboardConfig(client, path);
-      }
-      return { rows, configs };
-    },
-  };
-}
-
-function restResourceTarget(id: string, path: string): TouchedTarget {
-  return {
-    kind: "custom",
-    id,
-    read: async (client) => {
-      const response = await client.rest({ method: "GET", path });
-      return response.status === 404 ? null : response.text;
-    },
-  };
-}
-
-async function expectRegistryNameAbsent(
-  client: LiveClient,
-  kind: "label" | "area" | "floor",
-  name: string,
-  caseId: string,
-  phase: string,
-  id?: string,
-): Promise<void> {
-  const rows = await client.readRegistry(kind);
-  const idKey = `${kind}_id`;
-  if (rows.some((row) => row["name"] === name || (id !== undefined && row[idKey] === id))) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} ${kind} ${name} is present (${phase})`);
-  }
-}
-
-async function expectEntityAbsent(client: LiveClient, entityId: string, caseId: string, phase: string): Promise<void> {
-  const rows = await client.readRegistry("entity");
-  if (rows.some((row) => row["entity_id"] === entityId)) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} entity ${entityId} is present (${phase})`);
-  }
-}
-
-async function expectHelperAbsent(
-  client: LiveClient,
-  type: HelperType,
-  names: readonly string[],
-  caseId: string,
-  phase: string,
-  id?: string,
-): Promise<void> {
-  const rows = recordArraySchema.parse(await client.ws(`${type}/list`));
-  if (rows.some((row) => helperMatches(row, names, id))) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} helper ${type} ${names[0] ?? id ?? ""} is present (${phase})`);
-  }
-}
-
-async function expectDashboardAbsent(
-  client: LiveClient,
-  urlPath: string,
-  caseId: string,
-  phase: string,
-  createdId?: string,
-  createdUrlPath?: string,
-): Promise<void> {
-  const rows = recordArraySchema.parse(await client.ws("lovelace/dashboards/list"));
-  if (rows.some((row) => matchesDashboardRow(row, urlPath, createdId, createdUrlPath))) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} dashboard ${urlPath} is present (${phase})`);
-  }
-  for (const path of dashboardPathVariants(urlPath, createdUrlPath)) {
-    const config = await readDashboardConfig(client, path);
-    if (config !== null) {
-      throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} dashboard config for ${path} is present (${phase})`);
-    }
-  }
-}
-
-async function runDeviceLabelProbe(client: LiveClient, deviceId: string | undefined, probeName: string): Promise<void> {
-  await expectRegistryNameAbsent(client, "label", probeName, "P-017D", "before create");
-
-  const devices = await client.readRegistry("device");
-  const rawDevice = devices.find((row) => row["id"] === deviceId);
-  const device = deviceRecordSchema.safeParse(rawDevice);
-  if (!device.success) {
-    throw new CommissioningError("UPSTREAM_ERROR", `P-017D disposable device ${deviceId ?? "(unset)"} was not found`);
-  }
-  const originalLabels = device.data.labels ?? [];
-  const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: probeName }));
-  let primaryError: Error | undefined;
-  let cleanupError: Error | undefined;
-  try {
-    const nextLabels = originalLabels.includes(created.label_id) ? originalLabels : [...originalLabels, created.label_id];
-    await client.updateDeviceRegistry(deviceId, { labels: nextLabels }, "P-017D");
-
-    const devicesAfterAssign = await client.readRegistry("device");
-    const assigned = deviceRecordSchema.safeParse(devicesAfterAssign.find((row) => row["id"] === deviceId));
-    if (!assigned.success || !(assigned.data.labels ?? []).includes(created.label_id)) {
-      throw new CommissioningError("UPSTREAM_ERROR", `P-017D label assignment to ${deviceId ?? "(unset)"} did not take effect on readback`);
-    }
-  } catch (error) {
-    primaryError = toError(error);
-  } finally {
-    try {
-      await client.updateDeviceRegistry(deviceId, { labels: [...originalLabels] }, "P-017D");
-    } catch (error) {
-      cleanupError = toError(error);
-    }
-    try {
-      await client.ws("config/label_registry/delete", { label_id: created.label_id });
-    } catch (error) {
-      if (cleanupError === undefined) cleanupError = toError(error);
-    }
-  }
-  if (primaryError !== undefined) throw primaryError;
-  if (cleanupError !== undefined) throw cleanupError;
-
-  const labelsAfterDelete = await client.readRegistry("label");
-  if (labelsAfterDelete.some((row) => row["label_id"] === created.label_id || row["name"] === probeName)) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `P-017D probe label ${probeName} remained present after delete`);
-  }
-}
-
-async function runEntityRegistryProbe(client: LiveClient, helperName: string, labelName: string): Promise<void> {
-  const expectedEntityId = `input_boolean.${helperName}`;
-  const expectedRenamedEntityId = `${expectedEntityId}_renamed`;
-  await expectHelperAbsent(client, "input_boolean", [helperName], "AC-018", "before create");
-  await expectRegistryNameAbsent(client, "label", labelName, "AC-018", "before create");
-  await expectEntityAbsent(client, expectedEntityId, "AC-018", "before create");
-  await expectEntityAbsent(client, expectedRenamedEntityId, "AC-018", "before create");
-
-  const helper = helperCreateSchema.parse(await client.ws("input_boolean/create", { name: helperName }));
-  const entityId = `input_boolean.${helper.id}`;
-  const renamedEntityId = `${entityId}_renamed`;
-  let labelId: string | undefined;
-  let primaryError: Error | undefined;
-  let cleanupError: Error | undefined;
-  try {
-    await expectEntityAbsent(client, renamedEntityId, "AC-018", "before rename");
-    const label = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: labelName }));
-    labelId = label.label_id;
-
-    await client.ws("config/entity_registry/update", { entity_id: entityId, labels: [labelId] });
-    const afterLabel = await client.readRegistry("entity");
-    const labeled = entityRecordSchema.safeParse(afterLabel.find((row) => row["entity_id"] === entityId));
-    if (!labeled.success || !(labeled.data.labels ?? []).includes(labelId)) {
-      throw new CommissioningError("UPSTREAM_ERROR", `P-017E entity label assignment on ${entityId} did not take effect on readback`);
-    }
-
-    await client.ws("config/entity_registry/update", { entity_id: entityId, labels: [], new_entity_id: renamedEntityId });
-    const afterRename = await client.readRegistry("entity");
-    const renamed = entityRecordSchema.safeParse(afterRename.find((row) => row["entity_id"] === renamedEntityId));
-    if (!renamed.success) {
-      throw new CommissioningError("UPSTREAM_ERROR", `P-017E entity rename to ${renamedEntityId} did not take effect on readback`);
-    }
-  } catch (error) {
-    primaryError = toError(error);
-  } finally {
-    try {
-      await client.ws("input_boolean/delete", { input_boolean_id: helper.id });
-    } catch (error) {
-      cleanupError = toError(error);
-    }
-    if (labelId !== undefined) {
-      try {
-        await client.ws("config/label_registry/delete", { label_id: labelId });
-      } catch (error) {
-        if (cleanupError === undefined) cleanupError = toError(error);
-      }
-    }
-  }
-  if (primaryError !== undefined) throw primaryError;
-  if (cleanupError !== undefined) throw cleanupError;
-
-  await expectHelperAbsent(client, "input_boolean", [helperName], "AC-018", "after delete", helper.id);
-  await expectRegistryNameAbsent(client, "label", labelName, "AC-018", "after delete", labelId);
-  await expectEntityAbsent(client, entityId, "AC-018", "after delete");
-  await expectEntityAbsent(client, renamedEntityId, "AC-018", "after delete");
-}
+import {
+  HELPER_TYPES,
+  areaCreateSchema,
+  assertAllStoredConfigsHaveIds,
+  assertHelperUpdateReadback,
+  axiDashboardGetSchema,
+  axiExecuteVerified,
+  axiExpectError,
+  axiPreview,
+  canonicalDashboardId,
+  dashboardTarget,
+  decodeAxiOutput,
+  expectAbsentRest,
+  expectDashboardAbsent,
+  expectHelperIdentitiesAbsent,
+  expectOkRest,
+  expectRegistryNameAbsent,
+  floorCreateSchema,
+  helperCreateSchema,
+  helperMatches,
+  helperTarget,
+  isPreDispatchRefusal,
+  labelCreateSchema,
+  makeProbeDashboardUrlPath,
+  matchesDashboardRow,
+  readStates,
+  recordArraySchema,
+  registryNameTarget,
+  resolveHelperEntityId,
+  restResourceTarget,
+  runDeviceLabelProbe,
+  runEntityRegistryProbe,
+  toError,
+  traceRecordSchema,
+} from "./commissioning/probes.ts";
 
 export function buildS8Cases(config: CommissioningConfig): readonly CommissioningCase[] {
-  const runId = config.runId;
+  const runId = assertValidRunId(config.runId);
   const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
   const selectedDisposableDevice = defaultDisposableDeviceId(config);
   const deviceUpdateConfig = {
@@ -471,6 +113,7 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       writes: false,
       run: async (client) => {
         await readStates(client, "AC-007");
+        await axiExpectError(client, ["states", "get", `sensor.ha_axi_missing_${runId}`], "NOT_FOUND", "AC-007", undefined, { readOnly: true });
       },
     },
     {
@@ -581,7 +224,7 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
   const probeLabelP017d = `ha_axi_probe_p017d_${runId}`;
   const probeHelperAc010 = `ha_axi_probe_flag_${runId}`;
   const probeNotificationAc010 = `ha_axi_probe_${runId}`;
-  const probeDashboardUrlPath = `ha-axi-probe-${runId.replace(/[^a-z0-9]/gi, "").toLowerCase()}`;
+  const probeDashboardUrlPath = makeProbeDashboardUrlPath(runId);
   const probeLabelRaw = `ha_axi_probe_raw_${runId}`;
 
   const writeCases: readonly CommissioningCase[] = [
@@ -631,18 +274,27 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [restResourceTarget(`automation:${probeAutomation}`, `/api/config/automation/config/${probeAutomation}`)],
       run: async (client) => {
         const path = `/api/config/automation/config/${probeAutomation}`;
+        await assertAllStoredConfigsHaveIds(client, "automation", "AC-013");
         await expectAbsentRest(client, path, "AC-013", "before create");
         const initialBody = JSON.stringify({ alias: probeAutomation, triggers: [], conditions: [], actions: [] });
         const updatedBody = JSON.stringify({ alias: `${probeAutomation} updated`, triggers: [], conditions: [], actions: [] });
         const staleUpdateBody = JSON.stringify({ alias: `${probeAutomation} stale`, triggers: [], conditions: [], actions: [] });
 
         const createConfirm = await axiPreview(client, ["automations", "create", probeAutomation, "--stdin"], "AC-013", initialBody);
-        await axiExecuteVerified(client, ["automations", "create", probeAutomation, "--stdin"], createConfirm, "AC-013", initialBody);
 
+        let shouldCleanup = false;
         let deleted = false;
         let primaryError: Error | undefined;
         let cleanupError: Error | undefined;
         try {
+          shouldCleanup = true;
+          try {
+            await axiExecuteVerified(client, ["automations", "create", probeAutomation, "--stdin"], createConfirm, "AC-013", initialBody);
+          } catch (error) {
+            if (isPreDispatchRefusal(error)) shouldCleanup = false;
+            throw error;
+          }
+
           await axiExpectError(client, ["automations", "create", probeAutomation, "--stdin"], "ALREADY_EXISTS", "AC-013", initialBody);
 
           const staleConfirm = await axiPreview(client, ["automations", "update", probeAutomation, "--stdin"], "AC-013", staleUpdateBody);
@@ -663,7 +315,7 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
         } catch (error) {
           primaryError = toError(error);
         } finally {
-          if (!deleted) {
+          if (shouldCleanup && !deleted) {
             try {
               const response = await client.rest({ method: "DELETE", path });
               if (response.status !== 404 && (response.status < 200 || response.status > 299)) {
@@ -743,28 +395,69 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       writes: true,
       targets: [helperTarget("input_boolean", [probeHelperAc010])],
       run: async (client) => {
-        await expectHelperAbsent(client, "input_boolean", [probeHelperAc010], "AC-010", "before create");
+        await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010], "AC-010", "before create");
         const existingNotifications = await client.readNotifications();
         if (existingNotifications.some((entry) => entry["notification_id"] === probeNotificationAc010)) {
           throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `AC-010 probe notification ${probeNotificationAc010} already exists before creation`);
         }
 
         const helper = helperCreateSchema.parse(await client.ws("input_boolean/create", { name: probeHelperAc010 }));
-        const entityId = `input_boolean.${helper.id}`;
+        let resolvedEntityId: string | undefined;
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
         try {
-          await expectOkRest(client, "POST", "/api/services/input_boolean/toggle", "AC-010", { entity_id: entityId });
-          await expectOkRest(client, "POST", "/api/services/persistent_notification/create", "AC-010", {
-            notification_id: probeNotificationAc010,
-            title: "Probe",
-            message: runId,
-          });
-          await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
-            notification_id: probeNotificationAc010,
-          });
+          resolvedEntityId = await resolveHelperEntityId(client, "input_boolean", helper.id, "AC-010");
+          await expectOkRest(client, "POST", "/api/services/input_boolean/toggle", "AC-010", { entity_id: resolvedEntityId });
+
+          let notifPrimaryError: Error | undefined;
+          let notifCleanupError: Error | undefined;
+          try {
+            await expectOkRest(client, "POST", "/api/services/persistent_notification/create", "AC-010", {
+              notification_id: probeNotificationAc010,
+              title: "Probe",
+              message: runId,
+            });
+            await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
+              notification_id: probeNotificationAc010,
+            });
+          } catch (error) {
+            notifPrimaryError = toError(error);
+          } finally {
+            try {
+              const afterNotifs = await client.readNotifications();
+              if (afterNotifs.some((entry) => entry["notification_id"] === probeNotificationAc010)) {
+                await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
+                  notification_id: probeNotificationAc010,
+                });
+                const verifiedNotifs = await client.readNotifications();
+                if (verifiedNotifs.some((entry) => entry["notification_id"] === probeNotificationAc010)) {
+                  notifCleanupError = new CommissioningError(
+                    "UNEXPECTED_STATE_CHANGE",
+                    `AC-010 probe notification ${probeNotificationAc010} remained present after cleanup dismiss`,
+                  );
+                }
+              }
+            } catch (error) {
+              notifCleanupError = toError(error);
+            }
+          }
+          if (notifPrimaryError !== undefined) throw notifPrimaryError;
+          if (notifCleanupError !== undefined) throw notifCleanupError;
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          await client.ws("input_boolean/delete", { input_boolean_id: helper.id });
+          try {
+            await client.ws("input_boolean/delete", { input_boolean_id: helper.id });
+          } catch (error) {
+            cleanupError = toError(error);
+          }
         }
-        await expectHelperAbsent(client, "input_boolean", [probeHelperAc010], "AC-010", "after delete", helper.id);
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
+        await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010], "AC-010", "after delete", {
+          id: helper.id,
+          extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
+        });
       },
     },
     {
@@ -778,14 +471,72 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
         for (const helper of HELPER_TYPES) {
           const name = `ha_axi_probe_${helper.type}_${runId}`;
           const updatedName = `${name} updated`;
-          await expectHelperAbsent(client, helper.type, [name, updatedName], "AC-020", "before create");
-          const created = helperCreateSchema.parse(await client.ws(`${helper.type}/create`, helper.create(name)));
+          await expectHelperIdentitiesAbsent(client, helper.type, [name, updatedName], "AC-020", "before create");
+          const createBody = JSON.stringify(helper.create(name));
+          const createConfirm = await axiPreview(client, ["helpers", "create", helper.type, "--stdin"], "AC-020", createBody);
+
+          let shouldCleanup = false;
+          let deleted = false;
+          let createdId: string | undefined;
+          let resolvedEntityId: string | undefined;
+          let primaryError: Error | undefined;
+          let cleanupError: Error | undefined;
           try {
-            await client.ws(`${helper.type}/update`, { [`${helper.type}_id`]: created.id, ...helper.update(name) });
+            shouldCleanup = true;
+            let createdOut: Awaited<ReturnType<typeof axiExecuteVerified>>;
+            try {
+              createdOut = await axiExecuteVerified(client, ["helpers", "create", helper.type, "--stdin"], createConfirm, "AC-020", createBody);
+            } catch (error) {
+              if (isPreDispatchRefusal(error)) shouldCleanup = false;
+              throw error;
+            }
+            const detailId = createdOut.details?.["id"];
+            if (typeof detailId === "string" && detailId.length > 0) {
+              createdId = detailId;
+            } else {
+              const rows = recordArraySchema.parse(await client.ws(`${helper.type}/list`));
+              const found = rows.find((row) => helperMatches(row, [name]));
+              if (typeof found?.["id"] === "string") createdId = found["id"];
+            }
+            if (createdId === undefined) {
+              throw new CommissioningError("UPSTREAM_ERROR", `AC-020 could not determine created ${helper.type} id for ${name}`);
+            }
+            const entityRows = await client.readRegistry("entity");
+            const matchedEntity = entityRows.find((row) => row["platform"] === helper.type && row["unique_id"] === createdId);
+            if (typeof matchedEntity?.["entity_id"] === "string") resolvedEntityId = matchedEntity["entity_id"];
+
+            const updateBody = JSON.stringify({ name: updatedName });
+            const updateArgs = ["helpers", "update", helper.type, createdId, "--stdin", "--clear-icon"];
+            const updateConfirm = await axiPreview(client, updateArgs, "AC-020", updateBody);
+            await axiExecuteVerified(client, updateArgs, updateConfirm, "AC-020", updateBody);
+            await assertHelperUpdateReadback(client, helper.type, createdId, updatedName, helper.preserved, "AC-020");
+
+            const deleteArgs = ["helpers", "delete", helper.type, createdId];
+            const deleteConfirm = await axiPreview(client, deleteArgs, "AC-020");
+            await axiExecuteVerified(client, deleteArgs, deleteConfirm, "AC-020");
+            deleted = true;
+          } catch (error) {
+            primaryError = toError(error);
           } finally {
-            await client.ws(`${helper.type}/delete`, { [`${helper.type}_id`]: created.id });
+            if (shouldCleanup && !deleted) {
+              try {
+                const rows = recordArraySchema.parse(await client.ws(`${helper.type}/list`));
+                const existing = rows.find((row) => helperMatches(row, [name, updatedName], createdId));
+                const targetId = typeof existing?.["id"] === "string" ? existing["id"] : createdId;
+                if (existing !== undefined && targetId !== undefined) {
+                  await client.ws(`${helper.type}/delete`, { [`${helper.type}_id`]: targetId });
+                }
+              } catch (error) {
+                cleanupError = toError(error);
+              }
+            }
           }
-          await expectHelperAbsent(client, helper.type, [name, updatedName], "AC-020", "after delete", created.id);
+          if (primaryError !== undefined) throw primaryError;
+          if (cleanupError !== undefined) throw cleanupError;
+          await expectHelperIdentitiesAbsent(client, helper.type, [name, updatedName], "AC-020", "after delete", {
+            ...(createdId === undefined ? {} : { id: createdId }),
+            extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
+          });
         }
       },
     },
@@ -808,16 +559,25 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
         const replacedViewsBody = JSON.stringify({ views: [{ title: "Probe replaced", cards: [] }] });
 
         const createConfirm = await axiPreview(client, ["dashboards", "create", "--stdin"], "AC-022", createBody);
-        const createdOut = await axiExecuteVerified(client, ["dashboards", "create", "--stdin"], createConfirm, "AC-022", createBody);
-        const createdId = typeof createdOut.details?.["dashboard_id"] === "string"
-          ? createdOut.details["dashboard_id"]
-          : canonicalDashboardId(probeDashboardUrlPath);
-        const createdUrlPath = typeof createdOut.details?.["url_path"] === "string"
-          ? createdOut.details["url_path"]
-          : probeDashboardUrlPath;
 
+        let shouldCleanup = false;
         let deleted = false;
+        let createdId = canonicalDashboardId(probeDashboardUrlPath);
+        let createdUrlPath = probeDashboardUrlPath;
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
         try {
+          shouldCleanup = true;
+          let createdOut: Awaited<ReturnType<typeof axiExecuteVerified>>;
+          try {
+            createdOut = await axiExecuteVerified(client, ["dashboards", "create", "--stdin"], createConfirm, "AC-022", createBody);
+          } catch (error) {
+            if (isPreDispatchRefusal(error)) shouldCleanup = false;
+            throw error;
+          }
+          if (typeof createdOut.details?.["dashboard_id"] === "string") createdId = createdOut.details["dashboard_id"];
+          if (typeof createdOut.details?.["url_path"] === "string") createdUrlPath = createdOut.details["url_path"];
+
           const updateConfirm = await axiPreview(client, ["dashboards", "update", "--url-path", createdUrlPath, "--stdin"], "AC-022", updateBody);
           await axiExecuteVerified(client, ["dashboards", "update", "--url-path", createdUrlPath, "--stdin"], updateConfirm, "AC-022", updateBody);
 
@@ -888,16 +648,24 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
           const deleteConfirm = await axiPreview(client, ["dashboards", "delete", "--url-path", createdUrlPath], "AC-022");
           await axiExecuteVerified(client, ["dashboards", "delete", "--url-path", createdUrlPath], deleteConfirm, "AC-022");
           deleted = true;
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          if (!deleted) {
-            const rows = recordArraySchema.parse(await client.ws("lovelace/dashboards/list"));
-            const existing = rows.find((row) => matchesDashboardRow(row, probeDashboardUrlPath, createdId, createdUrlPath));
-            const targetId = typeof existing?.["id"] === "string" ? existing["id"] : createdId;
-            if (existing !== undefined) {
-              await client.ws("lovelace/dashboards/delete", { dashboard_id: targetId });
+          if (shouldCleanup && !deleted) {
+            try {
+              const rows = recordArraySchema.parse(await client.ws("lovelace/dashboards/list"));
+              const existing = rows.find((row) => matchesDashboardRow(row, probeDashboardUrlPath, createdId, createdUrlPath));
+              const targetId = typeof existing?.["id"] === "string" ? existing["id"] : createdId;
+              if (existing !== undefined) {
+                await client.ws("lovelace/dashboards/delete", { dashboard_id: targetId });
+              }
+            } catch (error) {
+              cleanupError = toError(error);
             }
           }
         }
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
         await expectDashboardAbsent(client, probeDashboardUrlPath, "AC-022", "after delete", createdId, createdUrlPath);
       },
     },
@@ -907,6 +675,7 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [restResourceTarget(`scene:${probeScene}`, `/api/config/scene/config/${probeScene}`)],
       run: async (client) => {
         const path = `/api/config/scene/config/${probeScene}`;
+        await assertAllStoredConfigsHaveIds(client, "scene", "AC-030");
         await expectAbsentRest(client, path, "AC-030", "before create");
         await expectOkRest(client, "POST", path, "AC-030", { name: probeScene, entities: {} });
         try {
@@ -922,6 +691,14 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       id: "AC-024",
       writes: true,
       run: async (client) => {
+        await axiExpectError(
+          client,
+          ["api", "POST", `/api/events/ha_axi_probe_raw_${runId}`, "--stdin"],
+          "WRITE_DISABLED",
+          "AC-024",
+          JSON.stringify({ probe: runId }),
+          { readOnly: true },
+        );
         await expectOkRest(client, "POST", `/api/events/ha_axi_probe_raw_${runId}`, "AC-024", { probe: runId });
       },
     },
@@ -930,9 +707,21 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       writes: true,
       targets: [registryNameTarget("label", probeLabelRaw)],
       run: async (client) => {
+        await axiExpectError(
+          client,
+          ["ws", "config/label_registry/create", "--stdin"],
+          "WRITE_DISABLED",
+          "AC-025W",
+          JSON.stringify({ name: probeLabelRaw }),
+          { readOnly: true },
+        );
         await expectRegistryNameAbsent(client, "label", probeLabelRaw, "AC-025W", "before create");
         const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: probeLabelRaw }));
-        await client.ws("config/label_registry/delete", { label_id: created.label_id });
+        try {
+          await client.ws("config/label_registry/delete", { label_id: created.label_id });
+        } catch (error) {
+          throw toError(error);
+        }
         await expectRegistryNameAbsent(client, "label", probeLabelRaw, "AC-025W", "after delete");
       },
     },

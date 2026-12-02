@@ -29,11 +29,6 @@ const HELPER_TYPES = [
 ] as const;
 
 const recordSchema = z.record(z.string(), z.unknown());
-const summarySchema = z.object({
-  runId: z.string(),
-  completedCases: z.array(z.string()),
-  baselineNotificationCount: z.number(),
-});
 
 const tempDirs: string[] = [];
 const servers: FakeHa[] = [];
@@ -61,8 +56,14 @@ function sentWsTypes(fake: FakeHa, fromIndex = 0): readonly unknown[] {
 async function startHelperFake(options: {
   readonly skipDeleteType?: string;
   readonly initialInputBooleans?: readonly { id: string; name: string }[];
-} = {}): Promise<{ readonly fake: FakeHa; readonly stores: Map<string, { id: string; name: string }[]> }> {
-  const stores = new Map<string, { id: string; name: string }[]>();
+} = {}): Promise<{
+  readonly fake: FakeHa;
+  readonly stores: Map<string, Record<string, unknown>[]>;
+  readonly entities: { entity_id: string; platform: string; unique_id: string }[];
+  readonly runAxi: AxiCliRunner;
+}> {
+  const stores = new Map<string, Record<string, unknown>[]>();
+  const entities: { entity_id: string; platform: string; unique_id: string }[] = [];
   for (const type of HELPER_TYPES) stores.set(type, []);
   if (options.initialInputBooleans !== undefined) {
     stores.set("input_boolean", options.initialInputBooleans.map((row) => ({ ...row })));
@@ -71,6 +72,7 @@ async function startHelperFake(options: {
 
   const ws: Record<string, WsReply> = {
     "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
+    "config/entity_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(entities) }] },
   };
   for (const type of HELPER_TYPES) {
     ws[`${type}/list`] = {
@@ -79,21 +81,31 @@ async function startHelperFake(options: {
     ws[`${type}/create`] = {
       frames: (id) => {
         const msg = recordSchema.safeParse(ref.server?.messages.at(-1));
-        const name = msg.success && typeof msg.data["name"] === "string" ? msg.data["name"] : type;
-        const item = { id: `${type}_stable_id`, name };
+        const body = msg.success ? { ...msg.data } : {};
+        delete body["type"];
+        const name = typeof body["name"] === "string" ? body["name"] : type;
+        const item: Record<string, unknown> = { ...body, id: `${type}_stable_id`, name };
         stores.get(type)?.push(item);
+        entities.push({ entity_id: `${type}.${type}_stable_id`, platform: type, unique_id: `${type}_stable_id` });
         return [{ id, type: "result", success: true, result: structuredClone(item) }];
       },
     };
     ws[`${type}/update`] = {
       frames: (id) => {
         const msg = recordSchema.safeParse(ref.server?.messages.at(-1));
+        if (msg.success && msg.data["icon"] === null) {
+          return [{ id, type: "result", success: false, error: { code: "invalid_format", message: "expected string for dictionary value @ data['icon']" } }];
+        }
         const list = stores.get(type) ?? [];
         if (msg.success) {
           const targetId = msg.data[`${type}_id`];
-          const found = list.find((row) => row.id === targetId);
-          if (found !== undefined && typeof msg.data["name"] === "string") {
-            found.name = msg.data["name"];
+          const found = list.find((row) => row["id"] === targetId);
+          if (found !== undefined) {
+            for (const [k, v] of Object.entries(msg.data)) {
+              if (k === "id" || k === "type" || k === `${type}_id`) continue;
+              found[k] = v;
+            }
+            if (!Object.hasOwn(msg.data, "icon")) delete found["icon"];
           }
         }
         return [{ id, type: "result", success: true, result: list[0] ?? null }];
@@ -106,18 +118,67 @@ async function startHelperFake(options: {
           const targetId = msg.data[`${type}_id`];
           stores.set(
             type,
-            (stores.get(type) ?? []).filter((row) => row.id !== targetId),
+            (stores.get(type) ?? []).filter((row) => row["id"] !== targetId),
           );
+          const idx = entities.findIndex((row) => row.platform === type && row.unique_id === targetId);
+          if (idx !== -1) entities.splice(idx, 1);
         }
         return [{ id, type: "result", success: true, result: null }];
       },
     };
   }
 
-  const fake = await startFakeHa({ token: TOKEN, routes: {}, ws });
+  const fake = await startFakeHa({
+    token: TOKEN,
+    routes: {
+      "GET /api/states": {
+        handle: () => ({ status: 200, json: entities.map((row) => ({ entity_id: row.entity_id, state: "off", attributes: {} })) }),
+      },
+    },
+    ws,
+  });
   ref.server = fake;
   servers.push(fake);
-  return { fake, stores };
+
+  const runAxi: AxiCliRunner = (args, runOptions) => {
+    const isExecute = args.includes("--execute");
+    const type = args[2] ?? "";
+    if (args[0] === "helpers" && args[1] === "create") {
+      if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "c-create" }));
+      const body = recordSchema.parse(JSON.parse(runOptions?.input ?? "{}"));
+      const item: Record<string, unknown> = { ...body, id: `${type}_stable_id` };
+      stores.get(type)?.push(item);
+      entities.push({ entity_id: `${type}.${type}_stable_id`, platform: type, unique_id: `${type}_stable_id` });
+      return Promise.resolve(toonOk({ outcome: "executed_verified", details: { id: `${type}_stable_id` } }));
+    }
+    if (args[0] === "helpers" && args[1] === "update") {
+      if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "c-update" }));
+      const targetId = args[3] ?? "";
+      const body = recordSchema.parse(JSON.parse(runOptions?.input ?? "{}"));
+      const found = (stores.get(type) ?? []).find((row) => row["id"] === targetId);
+      if (found !== undefined) {
+        Object.assign(found, body);
+        if (args.includes("--clear-icon")) delete found["icon"];
+      }
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    if (args[0] === "helpers" && args[1] === "delete") {
+      if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "c-delete" }));
+      const targetId = args[3] ?? "";
+      if (options.skipDeleteType !== type) {
+        stores.set(
+          type,
+          (stores.get(type) ?? []).filter((row) => row["id"] !== targetId),
+        );
+        const idx = entities.findIndex((row) => row.platform === type && row.unique_id === targetId);
+        if (idx !== -1) entities.splice(idx, 1);
+      }
+      return Promise.resolve(toonOk({ outcome: "executed_verified" }));
+    }
+    return Promise.resolve(toonError("UNEXPECTED_COMMAND", args.join(" ")));
+  };
+
+  return { fake, stores, entities, runAxi };
 }
 
 async function startP017eFake(options: {
@@ -139,7 +200,7 @@ async function startP017eFake(options: {
   let areas: { area_id: string; name: string }[] = [];
   let labels: { label_id: string; name: string }[] = [];
   let helpers: { id: string; name: string }[] = [];
-  let entities: { entity_id: string; labels: string[] }[] = (options.initialEntities ?? []).map((row) => ({
+  let entities: { entity_id: string; platform?: string; unique_id?: string; labels: string[] }[] = (options.initialEntities ?? []).map((row) => ({
     entity_id: row.entity_id,
     labels: [...row.labels],
   }));
@@ -147,7 +208,11 @@ async function startP017eFake(options: {
 
   const fake = await startFakeHa({
     token: TOKEN,
-    routes: {},
+    routes: {
+      "GET /api/states": {
+        handle: () => ({ status: 200, json: entities.map((row) => ({ entity_id: row.entity_id, state: "off", attributes: {} })) }),
+      },
+    },
     ws: {
       "persistent_notification/get": { frames: (id) => [{ id, type: "result", success: true, result: [] }] },
       "config/floor_registry/list": { frames: (id) => [{ id, type: "result", success: true, result: structuredClone(floors) }] },
@@ -210,7 +275,7 @@ async function startP017eFake(options: {
           const name = msg.success && typeof msg.data["name"] === "string" ? msg.data["name"] : "probe";
           const item = { id: name, name };
           helpers.push(item);
-          entities.push({ entity_id: `input_boolean.${item.id}`, labels: [] });
+          entities.push({ entity_id: `input_boolean.${item.id}`, platform: "input_boolean", unique_id: item.id, labels: [] });
           return [{ id, type: "result", success: true, result: structuredClone(item) }];
         },
       },
@@ -295,6 +360,10 @@ async function startDashboardFake(options: {
         frames: (id) => {
           const msg = recordSchema.parse(ref.server?.messages.at(-1));
           const urlPath = typeof msg["url_path"] === "string" ? msg["url_path"] : "";
+          const registered = dashboards.some((row) => row["url_path"] === urlPath);
+          if (!registered) {
+            return [{ id, type: "result", success: false, error: { code: "config_not_found", message: "No config found." } }];
+          }
           const found = configs.get(urlPath);
           if (found !== undefined) {
             return [{ id, type: "result", success: true, result: structuredClone(found) }];
@@ -462,56 +531,68 @@ afterEach(async () => {
 
 describe("live commissioning case safety regressions", () => {
   it("AC-020 completes a clean helper lifecycle across all nine types", async () => {
-    const { fake } = await startHelperFake();
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
+    const { fake, runAxi } = await startHelperFake();
+    const config = {
       origin: fake.origin,
       runId: "20261201_ac020",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-020"],
-    });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
+    };
 
-    const cleanRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(cleanRun.code).toBe(0);
-    expect(summarySchema.parse(JSON.parse(cleanRun.stdout)).completedCases).toEqual(["AC-020"]);
+    const summary = await runCommissioning({
+      config,
+      token: TOKEN,
+      caFile: fake.caFile,
+      cases: buildS8Cases(config),
+      runAxi,
+    });
+    expect(summary.completedCases).toEqual(["AC-020"]);
   });
 
   it("AC-020 catches a leftover renamed helper after delete", async () => {
-    const { fake } = await startHelperFake({ skipDeleteType: "input_boolean" });
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
+    const { fake, runAxi } = await startHelperFake({ skipDeleteType: "input_boolean" });
+    const config = {
       origin: fake.origin,
       runId: "20261201_ac020",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-020"],
-    });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
+    };
 
-    const leftoverRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(leftoverRun.code).toBe(1);
-    expect(leftoverRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi,
+      }),
+      "UNEXPECTED_STATE_CHANGE",
+      "input_boolean",
+    );
   });
 
   it("AC-020 refuses before creating when a pre-existing updated helper name exists", async () => {
-    const { fake } = await startHelperFake({
+    const { fake, runAxi } = await startHelperFake({
       initialInputBooleans: [{ id: "preexisting_id", name: "ha_axi_probe_input_boolean_20261201_ac020 updated" }],
     });
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
+    const config = {
       origin: fake.origin,
       runId: "20261201_ac020",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-020"],
-    });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
+    };
 
-    const preExistingRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(preExistingRun.code).toBe(1);
-    expect(preExistingRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
+    await expectCommissioningError(
+      runCommissioning({
+        config,
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases: buildS8Cases(config),
+        runAxi,
+      }),
+      "UNEXPECTED_STATE_CHANGE",
+      "input_boolean",
+    );
     expect(sentWsTypes(fake)).not.toContain("input_boolean/create");
   });
 
@@ -724,7 +805,6 @@ describe("live commissioning case safety regressions", () => {
   });
 
   it("AC-022 issues the exact guarded CLI sequence and fails when any refusal code is missing or wrong", async () => {
-    const urlPath = "ha-axi-probe-20261201ac022";
     const { fake, dashboards, configs } = await startDashboardFake();
 
     const config = {
@@ -733,6 +813,8 @@ describe("live commissioning case safety regressions", () => {
       allowWrites: true,
       cases: ["AC-022"],
     };
+    const cases = buildS8Cases(config);
+    const urlPath = cases.find((item) => item.id === "AC-022")?.targets?.[0]?.id.slice("dashboard:".length) ?? "";
 
     const happy = createScriptedAc022Runner({
       urlPath,
@@ -751,7 +833,7 @@ describe("live commissioning case safety regressions", () => {
       config,
       token: TOKEN,
       caFile: fake.caFile,
-      cases: buildS8Cases(config),
+      cases,
       runAxi: happy.runAxi,
     });
     expect(summary.completedCases).toEqual(["AC-022"]);
@@ -797,7 +879,7 @@ describe("live commissioning case safety regressions", () => {
         config,
         token: TOKEN,
         caFile: fake.caFile,
-        cases: buildS8Cases(config),
+        cases,
         runAxi: missingStrategyRefusal.runAxi,
       }),
       "UPSTREAM_ERROR",
@@ -825,7 +907,7 @@ describe("live commissioning case safety regressions", () => {
         config,
         token: TOKEN,
         caFile: fake.caFile,
-        cases: buildS8Cases(config),
+        cases,
         runAxi: wrongStaleRefusal.runAxi,
       }),
       "UPSTREAM_ERROR",
@@ -836,36 +918,49 @@ describe("live commissioning case safety regressions", () => {
   });
 
   it("AC-022 rejects a pre-existing canonical dashboard path before creating", async () => {
-    const { fake } = await startDashboardFake({
-      initialDashboards: [{ id: "ha_axi_probe_20261201ac022", url_path: "ha_axi_probe_20261201ac022", title: "Canonical", mode: "storage" }],
-    });
-    const dir = makeTempDir();
-    const configPath = writeConfig(dir, {
-      origin: fake.origin,
+    const config = {
+      origin: "https://127.0.0.1:1",
       runId: "20261201_ac022",
-      tokenEnv: "HA_COMMISSIONING_TOKEN",
       allowWrites: true,
       cases: ["AC-022"],
+    };
+    const cases = buildS8Cases(config);
+    const urlPath = cases.find((item) => item.id === "AC-022")?.targets?.[0]?.id.slice("dashboard:".length) ?? "";
+    const canonicalId = urlPath.replaceAll("-", "_");
+    const { fake } = await startDashboardFake({
+      initialDashboards: [{ id: canonicalId, url_path: canonicalId, title: "Canonical", mode: "storage" }],
     });
-    const env = isolatedEnv(dir, { NODE_EXTRA_CA_CERTS: fake.caFile, HA_COMMISSIONING_TOKEN: TOKEN });
 
-    const canonicalConflictRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
-    expect(canonicalConflictRun.code).toBe(1);
-    expect(canonicalConflictRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
+    await expectCommissioningError(
+      runCommissioning({
+        config: { ...config, origin: fake.origin },
+        token: TOKEN,
+        caFile: fake.caFile,
+        cases,
+      }),
+      "UNEXPECTED_STATE_CHANGE",
+      "registered",
+    );
     expect(sentWsTypes(fake)).not.toContain("lovelace/dashboards/create");
   });
 
-  it("AC-022 catches leftover saved dashboard config after delete", async () => {
-    const urlPath = "ha-axi-probe-20261201ac022";
+  it("AC-022 models core unregistered config lookup order and catches leftover registered dashboard after delete", async () => {
     const { fake, dashboards, configs } = await startDashboardFake({ leaveConfigOnDelete: true });
-
     const config = {
       origin: fake.origin,
       runId: "20261201_ac022",
       allowWrites: true,
       cases: ["AC-022"],
     };
-    const scripted = createScriptedAc022Runner({
+    const cases = buildS8Cases(config);
+    const urlPath = cases.find((item) => item.id === "AC-022")?.targets?.[0]?.id.slice("dashboard:".length) ?? "";
+
+    configs.set(urlPath, { views: [] });
+    const client = createLiveClient({ origin: fake.origin, token: TOKEN, caFile: fake.caFile });
+    await expect(client.ws("lovelace/config", { url_path: urlPath })).rejects.toMatchObject({ wsErrorCode: "config_not_found" });
+    configs.clear();
+
+    const leftoverScripted = createScriptedAc022Runner({
       urlPath,
       onCreate: (row) => {
         dashboards.push(row);
@@ -873,9 +968,7 @@ describe("live commissioning case safety regressions", () => {
       onSave: (saved) => {
         configs.set(urlPath, saved);
       },
-      onDelete: () => {
-        dashboards.length = 0;
-      },
+      onDelete: () => undefined,
     });
 
     await expectCommissioningError(
@@ -883,11 +976,11 @@ describe("live commissioning case safety regressions", () => {
         config,
         token: TOKEN,
         caFile: fake.caFile,
-        cases: buildS8Cases(config),
-        runAxi: scripted.runAxi,
+        cases,
+        runAxi: leftoverScripted.runAxi,
       }),
       "UNEXPECTED_STATE_CHANGE",
-      "dashboard config",
+      "registered",
     );
   });
 

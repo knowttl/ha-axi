@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { z } from "zod";
+import { grantIdSchema } from "../../src/core/registry/types.ts";
+
+export const RUN_ID_PATTERN = /^[a-z0-9][a-z0-9_]{0,31}$/;
 
 export type CommissioningErrorCode =
   | "UNAUTHENTICATED_REQUEST_REFUSED"
@@ -18,18 +21,30 @@ export type CommissioningErrorCode =
 export class CommissioningError extends Error {
   readonly code: CommissioningErrorCode;
   readonly wsErrorCode?: string;
+  readonly axiErrorCode?: string;
 
-  constructor(code: CommissioningErrorCode, message: string, wsErrorCode?: string) {
+  constructor(code: CommissioningErrorCode, message: string, wsErrorCode?: string, axiErrorCode?: string) {
     super(message);
     this.name = "CommissioningError";
     this.code = code;
     if (wsErrorCode !== undefined) this.wsErrorCode = wsErrorCode;
+    if (axiErrorCode !== undefined) this.axiErrorCode = axiErrorCode;
   }
+}
+
+export function assertValidRunId(runId: string): string {
+  if (!RUN_ID_PATTERN.test(runId)) {
+    throw new CommissioningError(
+      "INVALID_CONFIG",
+      `Invalid runId "${runId}": must be a 1-32 character lowercase slug matching ${RUN_ID_PATTERN.source}`,
+    );
+  }
+  return runId;
 }
 
 export const commissioningConfigSchema = z.object({
   origin: z.url(),
-  runId: z.string().min(1),
+  runId: z.string().regex(RUN_ID_PATTERN, "runId must be a 1-32 character lowercase slug of letters, digits and underscores"),
   tokenEnv: z.string().min(1).optional(),
   tokenFile: z.string().min(1).optional(),
   disposableDeviceId: z.string().min(1).optional(),
@@ -114,23 +129,7 @@ const DEFAULT_USER_AGENT = "ha-axi/commissioning";
 const DEFAULT_TIMEOUT_MS = 15_000;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CLI_ENTRY_PATH = fileURLToPath(new URL("../../src/cli.ts", import.meta.url));
-const ALL_WRITE_GRANTS: readonly string[] = [
-  "actions.call",
-  "states.set",
-  "events.fire",
-  "automations.write",
-  "automations.delete",
-  "scripts.write",
-  "scripts.delete",
-  "scenes.write",
-  "scenes.delete",
-  "registries.write",
-  "registries.delete",
-  "helpers.write",
-  "helpers.delete",
-  "dashboards.write",
-  "dashboards.delete",
-];
+const ALL_WRITE_GRANTS: readonly string[] = grantIdSchema.options;
 
 const REGISTRY_LIST_TYPE: Readonly<Record<RegistryKind, string>> = {
   device: "config/device_registry/list",
@@ -550,6 +549,7 @@ export async function runCommissioning(options: {
   readonly caFile?: string;
   readonly runAxi?: AxiCliRunner;
 }): Promise<CommissioningSummary> {
+  assertValidRunId(options.config.runId);
   const allowedDevices = disposableDevices(options.config);
   const selectedDisposableDevice = defaultDisposableDeviceId(options.config);
   const client = createLiveClient({

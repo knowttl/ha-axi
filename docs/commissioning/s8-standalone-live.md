@@ -147,13 +147,19 @@ On 2026-12-01, the owner accepted both open items from run `20261201_c7e4` (back
 - Home Assistant's own device `modified_at` timestamp is excluded from exact-restore comparisons, so `P-017D` and `AC-018` are accepted on the recorded run.
 - The now-empty persistent notification list is accepted without requiring a repeat standalone run.
 
-To enforce the three safety lessons in code rather than relying on prose checklists, live commissioning steps now route through `scripts/live-commissioning.ts` and `scripts/commissioning/harness.ts` (`node scripts/live-commissioning.ts --config <path>`):
+To enforce the safety lessons in code rather than relying on prose checklists, live commissioning steps now route through `scripts/live-commissioning.ts`, `scripts/commissioning/harness.ts` and `scripts/commissioning/probes.ts` (`node scripts/live-commissioning.ts --config <path>`):
 
 1. **Snapshot and stop on unexpected change:** Before the first write, the harness reads and records the persistent notification list (`persistent_notification/get`) and every object that a case will touch. After every case, it re-reads both and compares them against the baseline while excluding Home Assistant-managed `modified_at` fields, stopping immediately with `UNEXPECTED_STATE_CHANGE` if anything unexpected changed.
 2. **Authenticated requests only:** The harness refuses to send any REST or WebSocket request to a live origin without the configured token (`UNAUTHENTICATED_REQUEST_REFUSED`), so unauthenticated reachability probes cannot occur.
 3. **Disposable device required for `P-017D`:** Device-registry update probes such as `P-017D` run only against a device explicitly marked disposable in the run configuration (`disposableDeviceId` or `disposableDeviceIds`), refusing with `DISPOSABLE_DEVICE_REQUIRED` before sending any request otherwise.
+4. **Additional deterministic preflight and cleanup guards:**
+   - `runId` must be a 1 to 32 character lowercase slug (`^[a-z0-9][a-z0-9_]{0,31}$`), validated before any network request.
+   - Cleanup scopes for `AC-013`, `AC-020`, `AC-022` and `AC-010` notifications are armed before dispatch and exclude pre-dispatch refusals (such as `ALREADY_EXISTS`), so uncertain outcomes or readback mismatches clean up only the probe's exact identity without touching colliding user objects.
+   - Helper probes (`AC-010`, `P-017E`, `AC-020`) preflight helper storage, entity registry rows and runtime states, resolve created entities by `platform` and `unique_id`, route `AC-020` updates through `ha-axi helpers update ... --clear-icon`, and verify both original and renamed identities are absent after cleanup.
+   - `AC-013` and `AC-030` run a read-only preflight over `/api/states` and refuse before any write if any `automation.*` or `scene.*` entity lacks an `id` attribute, preventing Home Assistant core from rewriting unrelated id-less entries.
+   - `AC-022` derives a unique, run-specific dashboard `url_path` slug to make collision with any orphaned `lovelace.<canonical_id>` store negligible; its post-delete check verifies absence from `lovelace/dashboards/list` and that `lovelace/config` serves no registered config at that path (Home Assistant returns `config_not_found` for any unregistered `url_path` before reading storage, so orphaned storage files cannot be ruled out through the WebSocket API alone).
 
-Offline tests in `test/live-commissioning.test.ts` prove all three guards and the `modified_at` exclusion against the fake HTTPS and WebSocket Home Assistant server.
+Offline tests in `test/live-commissioning.test.ts`, `test/live-commissioning-cases.test.ts` and `test/live-commissioning-regressions.test.ts` prove these guards and the `modified_at` exclusion against the fake HTTPS and WebSocket Home Assistant server.
 
 ## What remains for the Artium half
 
