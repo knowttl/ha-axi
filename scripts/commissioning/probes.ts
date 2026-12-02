@@ -19,6 +19,7 @@ export const entityRecordSchema = z.object({
 });
 export const stateRecordSchema = z.object({
   entity_id: z.string(),
+  state: z.string().optional(),
   attributes: z.record(z.string(), z.unknown()).optional(),
 });
 export const traceRecordSchema = z.object({ run_id: z.string().min(1) });
@@ -69,10 +70,85 @@ export function isPreDispatchRefusal(error: unknown): boolean {
   );
 }
 
+export function makeAttemptNonce(): string {
+  return randomBytes(4).toString("hex");
+}
+
+export function makeAttemptMarker(runId: string): string {
+  return `ha_axi_attempt_${runId}_${randomBytes(6).toString("hex")}`;
+}
+
+export function slugifyObjectId(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "");
+}
+
 export function makeProbeDashboardUrlPath(runId: string): string {
   const slug = runId.replaceAll("_", "-");
   const nonce = randomBytes(4).toString("hex");
   return `ha-axi-probe-${slug}-${nonce}`;
+}
+
+export async function cleanupRestResourceIfOwned(
+  client: LiveClient,
+  path: string,
+  isOwned: (record: Readonly<Record<string, unknown>>) => boolean,
+  caseId: string,
+): Promise<{ readonly owned: boolean; readonly deleted: boolean }> {
+  const read = await client.rest({ method: "GET", path });
+  if (read.status === 404) return { owned: false, deleted: false };
+  if (read.status !== 200) return { owned: false, deleted: false };
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(read.text);
+  } catch {
+    return { owned: false, deleted: false };
+  }
+  const parsed = z.record(z.string(), z.unknown()).safeParse(parsedJson);
+  if (!parsed.success || !isOwned(parsed.data)) {
+    return { owned: false, deleted: false };
+  }
+  const del = await client.rest({ method: "DELETE", path });
+  if (del.status !== 404 && (del.status < 200 || del.status > 299)) {
+    throw new CommissioningError("UPSTREAM_ERROR", `${caseId} cleanup DELETE ${path} returned HTTP ${String(del.status)}`);
+  }
+  return { owned: true, deleted: true };
+}
+
+export async function cleanupRegistryByExactName(
+  client: LiveClient,
+  kind: "label" | "area" | "floor",
+  exactName: string,
+): Promise<readonly string[]> {
+  const rows = await client.readRegistry(kind);
+  const idKey = `${kind}_id`;
+  const deletedIds: string[] = [];
+  for (const row of rows) {
+    if (row["name"] !== exactName) continue;
+    const id = row[idKey];
+    if (typeof id === "string" && id.length > 0) {
+      await client.ws(`config/${kind}_registry/delete`, { [idKey]: id });
+      deletedIds.push(id);
+    }
+  }
+  return deletedIds;
+}
+
+export async function cleanupHelperByExactNames(
+  client: LiveClient,
+  type: HelperType,
+  exactNames: readonly string[],
+): Promise<readonly string[]> {
+  const rows = recordArraySchema.parse(await client.ws(`${type}/list`));
+  const deletedIds: string[] = [];
+  for (const row of rows) {
+    const name = row["name"];
+    const id = row["id"];
+    if (typeof name === "string" && exactNames.includes(name) && typeof id === "string" && id.length > 0) {
+      await client.ws(`${type}/delete`, { [`${type}_id`]: id });
+      deletedIds.push(id);
+    }
+  }
+  return deletedIds;
 }
 
 export async function expectOkRest(client: LiveClient, method: string, path: string, caseId: string, body?: unknown): Promise<string> {
@@ -222,7 +298,12 @@ export function registryNameTarget(kind: "label" | "area" | "floor", name: strin
     id: `${kind}:${name}`,
     read: async (client) => {
       const rows = await client.readRegistry(kind);
-      return rows.find((row) => row["name"] === name) ?? null;
+      return rows
+        .filter((row) => {
+          const rowName = row["name"];
+          return rowName === name || (typeof rowName === "string" && rowName.startsWith(`${name}_`));
+        })
+        .sort((left, right) => recordKey(left, [`${kind}_id`, "name"]).localeCompare(recordKey(right, [`${kind}_id`, "name"])));
     },
   };
 }
@@ -236,6 +317,10 @@ export function helperMatches(row: Readonly<Record<string, unknown>>, names: rea
   return false;
 }
 
+function matchesPrefixName(value: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => value === prefix || value.startsWith(`${prefix}_`) || value.startsWith(`${prefix} `));
+}
+
 export function recordKey(row: Readonly<Record<string, unknown>>, keys: readonly string[]): string {
   for (const key of keys) {
     const value = row[key];
@@ -245,7 +330,8 @@ export function recordKey(row: Readonly<Record<string, unknown>>, keys: readonly
 }
 
 export function helperTarget(type: HelperType, names: readonly string[]): TouchedTarget {
-  const candidateEntityIds = new Set(names.map((name) => `${type}.${name}`));
+  const slugPrefixes = names.map((name) => slugifyObjectId(name));
+  const entityPrefixes = slugPrefixes.map((slug) => `${type}.${slug}`);
   return {
     kind: "custom",
     id: `helper:${type}:${names[0] ?? ""}`,
@@ -253,14 +339,21 @@ export function helperTarget(type: HelperType, names: readonly string[]): Touche
       const raw = await client.ws(`${type}/list`);
       const rows = recordArraySchema
         .parse(raw)
-        .filter((row) => helperMatches(row, names))
+        .filter((row) => {
+          const rowName = typeof row["name"] === "string" ? row["name"] : "";
+          const rowId = typeof row["id"] === "string" ? row["id"] : "";
+          return helperMatches(row, names) || matchesPrefixName(rowName, names) || matchesPrefixName(rowId, slugPrefixes);
+        })
         .sort((left, right) => recordKey(left, ["id", "name"]).localeCompare(recordKey(right, ["id", "name"])));
       const entities = (await client.readRegistry("entity"))
         .filter((row) => {
           const entityId = typeof row["entity_id"] === "string" ? row["entity_id"] : "";
           const platform = typeof row["platform"] === "string" ? row["platform"] : "";
           const uniqueId = typeof row["unique_id"] === "string" ? row["unique_id"] : "";
-          return candidateEntityIds.has(entityId) || (platform === type && names.includes(uniqueId));
+          return (
+            entityPrefixes.some((prefix) => entityId === prefix || entityId.startsWith(`${prefix}_`)) ||
+            (platform === type && (names.includes(uniqueId) || matchesPrefixName(uniqueId, slugPrefixes)))
+          );
         })
         .sort((left, right) => recordKey(left, ["entity_id", "unique_id"]).localeCompare(recordKey(right, ["entity_id", "unique_id"])));
       return { rows, entities };
@@ -391,8 +484,15 @@ export async function expectHelperIdentitiesAbsent(
     throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `${caseId} helper ${type} ${names[0] ?? options?.id ?? ""} is present (${phase})`);
   }
   const candidateEntityIds = new Set<string>(options?.extraEntityIds ?? []);
-  const uniqueIds = new Set<string>(names);
-  for (const name of names) candidateEntityIds.add(`${type}.${name}`);
+  const uniqueIds = new Set<string>();
+  for (const name of names) {
+    const slug = slugifyObjectId(name);
+    if (slug.length > 0) {
+      candidateEntityIds.add(`${type}.${slug}`);
+      uniqueIds.add(slug);
+    }
+    uniqueIds.add(name);
+  }
   if (options?.id !== undefined) {
     candidateEntityIds.add(`${type}.${options.id}`);
     uniqueIds.add(options.id);
@@ -468,7 +568,9 @@ export async function expectDashboardAbsent(
 }
 
 export async function runDeviceLabelProbe(client: LiveClient, deviceId: string | undefined, probeName: string): Promise<void> {
+  const attemptLabelName = `${probeName}_${makeAttemptNonce()}`;
   await expectRegistryNameAbsent(client, "label", probeName, "P-017D", "before create");
+  await expectRegistryNameAbsent(client, "label", attemptLabelName, "P-017D", "before create");
 
   const devices = await client.readRegistry("device");
   const rawDevice = devices.find((row) => row["id"] === deviceId);
@@ -477,11 +579,15 @@ export async function runDeviceLabelProbe(client: LiveClient, deviceId: string |
     throw new CommissioningError("UPSTREAM_ERROR", `P-017D disposable device ${deviceId ?? "(unset)"} was not found`);
   }
   const originalLabels = device.data.labels ?? [];
-  const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: probeName }));
+  let createdLabelId: string | undefined;
+  let deviceMutated = false;
   let primaryError: Error | undefined;
   let cleanupError: Error | undefined;
   try {
+    const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: attemptLabelName }));
+    createdLabelId = created.label_id;
     const nextLabels = originalLabels.includes(created.label_id) ? originalLabels : [...originalLabels, created.label_id];
+    deviceMutated = true;
     await client.updateDeviceRegistry(deviceId, { labels: nextLabels }, "P-017D");
 
     const devicesAfterAssign = await client.readRegistry("device");
@@ -492,13 +598,15 @@ export async function runDeviceLabelProbe(client: LiveClient, deviceId: string |
   } catch (error) {
     primaryError = toError(error);
   } finally {
-    try {
-      await client.updateDeviceRegistry(deviceId, { labels: [...originalLabels] }, "P-017D");
-    } catch (error) {
-      cleanupError = toError(error);
+    if (deviceMutated) {
+      try {
+        await client.updateDeviceRegistry(deviceId, { labels: [...originalLabels] }, "P-017D");
+      } catch (error) {
+        cleanupError = toError(error);
+      }
     }
     try {
-      await client.ws("config/label_registry/delete", { label_id: created.label_id });
+      await cleanupRegistryByExactName(client, "label", attemptLabelName);
     } catch (error) {
       if (cleanupError === undefined) cleanupError = toError(error);
     }
@@ -507,30 +615,40 @@ export async function runDeviceLabelProbe(client: LiveClient, deviceId: string |
   if (cleanupError !== undefined) throw cleanupError;
 
   const labelsAfterDelete = await client.readRegistry("label");
-  if (labelsAfterDelete.some((row) => row["label_id"] === created.label_id || row["name"] === probeName)) {
-    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `P-017D probe label ${probeName} remained present after delete`);
+  if (labelsAfterDelete.some((row) => (createdLabelId !== undefined && row["label_id"] === createdLabelId) || row["name"] === attemptLabelName || row["name"] === probeName)) {
+    throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `P-017D probe label ${attemptLabelName} remained present after delete`);
   }
 }
 
 export async function runEntityRegistryProbe(client: LiveClient, helperName: string, labelName: string): Promise<void> {
+  const attemptNonce = makeAttemptNonce();
+  const attemptHelperName = `${helperName}_${attemptNonce}`;
+  const attemptLabelName = `${labelName}_${attemptNonce}`;
   const expectedEntityId = `input_boolean.${helperName}`;
   const expectedRenamedEntityId = `${expectedEntityId}_renamed`;
-  await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName], "AC-018", "before create", {
-    extraEntityIds: [expectedEntityId, expectedRenamedEntityId],
+  const attemptExpectedEntityId = `input_boolean.${attemptHelperName}`;
+  const attemptExpectedRenamedEntityId = `${attemptExpectedEntityId}_renamed`;
+
+  await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName, attemptHelperName], "AC-018", "before create", {
+    extraEntityIds: [expectedEntityId, expectedRenamedEntityId, attemptExpectedEntityId, attemptExpectedRenamedEntityId],
   });
   await expectRegistryNameAbsent(client, "label", labelName, "AC-018", "before create");
+  await expectRegistryNameAbsent(client, "label", attemptLabelName, "AC-018", "before create");
 
-  const helper = helperCreateSchema.parse(await client.ws("input_boolean/create", { name: helperName }));
-  let entityId = `input_boolean.${helper.id}`;
-  let renamedEntityId = `${entityId}_renamed`;
+  let helperId: string | undefined;
+  let entityId = attemptExpectedEntityId;
+  let renamedEntityId = attemptExpectedRenamedEntityId;
   let labelId: string | undefined;
   let primaryError: Error | undefined;
   let cleanupError: Error | undefined;
   try {
+    const helper = helperCreateSchema.parse(await client.ws("input_boolean/create", { name: attemptHelperName }));
+    helperId = helper.id;
     entityId = await resolveHelperEntityId(client, "input_boolean", helper.id, "AC-018");
     renamedEntityId = `${entityId}_renamed`;
     await expectEntityAbsent(client, [renamedEntityId], "AC-018", "before rename");
-    const label = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: labelName }));
+
+    const label = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: attemptLabelName }));
     labelId = label.label_id;
 
     await client.ws("config/entity_registry/update", { entity_id: entityId, labels: [labelId] });
@@ -543,31 +661,45 @@ export async function runEntityRegistryProbe(client: LiveClient, helperName: str
     await client.ws("config/entity_registry/update", { entity_id: entityId, labels: [], new_entity_id: renamedEntityId });
     const afterRename = await client.readRegistry("entity");
     const renamed = entityRecordSchema.safeParse(afterRename.find((row) => row["entity_id"] === renamedEntityId));
-    if (!renamed.success) {
-      throw new CommissioningError("UPSTREAM_ERROR", `P-017E entity rename to ${renamedEntityId} did not take effect on readback`);
+    if (
+      !renamed.success ||
+      renamed.data.platform !== "input_boolean" ||
+      renamed.data.unique_id !== helper.id ||
+      (renamed.data.labels ?? []).length !== 0 ||
+      afterRename.some((row) => row["entity_id"] === entityId)
+    ) {
+      throw new CommissioningError(
+        "UPSTREAM_ERROR",
+        `P-017E entity rename/label-clear from ${entityId} to ${renamedEntityId} did not take effect cleanly on readback`,
+      );
     }
   } catch (error) {
     primaryError = toError(error);
   } finally {
     try {
-      await client.ws("input_boolean/delete", { input_boolean_id: helper.id });
+      await cleanupHelperByExactNames(client, "input_boolean", [attemptHelperName]);
     } catch (error) {
       cleanupError = toError(error);
     }
-    if (labelId !== undefined) {
-      try {
-        await client.ws("config/label_registry/delete", { label_id: labelId });
-      } catch (error) {
-        if (cleanupError === undefined) cleanupError = toError(error);
-      }
+    try {
+      await cleanupRegistryByExactName(client, "label", attemptLabelName);
+    } catch (error) {
+      if (cleanupError === undefined) cleanupError = toError(error);
     }
   }
   if (primaryError !== undefined) throw primaryError;
   if (cleanupError !== undefined) throw cleanupError;
 
-  await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName], "AC-018", "after delete", {
-    id: helper.id,
-    extraEntityIds: [expectedEntityId, expectedRenamedEntityId, entityId, renamedEntityId],
+  await expectHelperIdentitiesAbsent(client, "input_boolean", [helperName, attemptHelperName], "AC-018", "after delete", {
+    ...(helperId === undefined ? {} : { id: helperId }),
+    extraEntityIds: [
+      expectedEntityId,
+      expectedRenamedEntityId,
+      attemptExpectedEntityId,
+      attemptExpectedRenamedEntityId,
+      entityId,
+      renamedEntityId,
+    ],
   });
-  await expectRegistryNameAbsent(client, "label", labelName, "AC-018", "after delete", labelId);
+  await expectRegistryNameAbsent(client, "label", attemptLabelName, "AC-018", "after delete", labelId);
 }

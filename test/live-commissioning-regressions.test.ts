@@ -11,6 +11,7 @@ import {
 } from "../scripts/commissioning/harness.ts";
 import { axiExecuteVerified, axiPreview } from "../scripts/commissioning/probes.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
+import { buildEmptyValidBackupTar } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 
 const TOKEN = "test-live-commissioning-regressions-token";
@@ -62,6 +63,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
+        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar() },
         "GET /api/states": { status: 200, json: [] },
         [`GET ${path}`]: {
           handle: () =>
@@ -83,7 +85,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     });
     servers.push(fake);
 
-    const config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
+    const config = { origin: fake.origin, runId, backupId: "bkp_f1a", allowWrites: true, cases: ["AC-013"] };
 
     const mismatchRunner: AxiCliRunner = (args, runOptions) => {
       if (args[0] === "automations" && args[1] === "create" && !args.includes("--execute")) {
@@ -197,17 +199,25 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
   it("finding 2: AC-010 cleans up helper and notification when notification create drops after commit", async () => {
     const runId = "20261201_f2";
     let helpers: { id: string; name: string }[] = [];
-    let entities: { entity_id: string; platform: string; unique_id: string; labels: string[] }[] = [];
+    let entities: { entity_id: string; platform: string; unique_id: string; labels: string[]; state: string }[] = [];
     let notifications: { notification_id: string; title: string; message: string }[] = [];
     const ref: { server?: FakeHa } = {};
 
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
+        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar() },
         "GET /api/states": {
-          handle: () => ({ status: 200, json: entities.map((row) => ({ entity_id: row.entity_id, state: "off", attributes: {} })) }),
+          handle: () => ({ status: 200, json: entities.map((row) => ({ entity_id: row.entity_id, state: row.state, attributes: {} })) }),
         },
-        "POST /api/services/input_boolean/toggle": { status: 200, json: [] },
+        "POST /api/services/input_boolean/toggle": {
+          handle: (req) => {
+            const body = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
+            const target = entities.find((row) => row.entity_id === body["entity_id"]);
+            if (target !== undefined) target.state = target.state === "off" ? "on" : "off";
+            return { status: 200, json: [] };
+          },
+        },
         "POST /api/services/persistent_notification/create": {
           handle: (req) => {
             const body = recordSchema.parse(JSON.parse(req.body.toString("utf8")));
@@ -236,7 +246,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
             const name = String(msg["name"]);
             const item = { id: name, name };
             helpers.push(item);
-            entities.push({ entity_id: `input_boolean.${item.id}`, platform: "input_boolean", unique_id: item.id, labels: [] });
+            entities.push({ entity_id: `input_boolean.${item.id}`, platform: "input_boolean", unique_id: item.id, labels: [], state: "off" });
             return [{ id, type: "result", success: true, result: structuredClone(item) }];
           },
         },
@@ -266,6 +276,8 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     if (caught instanceof CommissioningError) {
       expect(caught.code).not.toBe("UNEXPECTED_STATE_CHANGE");
     }
+    expect(fake.requests.some((req) => req.method === "POST" && req.url === "/api/services/persistent_notification/create")).toBe(true);
+    expect(fake.requests.some((req) => req.method === "POST" && req.url === "/api/services/persistent_notification/dismiss")).toBe(true);
     expect(helpers).toEqual([]);
     expect(notifications).toEqual([]);
   });
@@ -314,10 +326,10 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
         frames: (id) => {
           const msg = recordSchema.parse(ref.server?.messages.at(-1));
           const name = String(msg["name"]);
-          const row: Record<string, unknown> = { ...msg, id: `${type}_id`, name };
+          const row: Record<string, unknown> = { ...msg, id: `${type}_storage_id`, name };
           delete row["type"];
           stores.get(type)?.push(row);
-          ac020Entities.push({ entity_id: `${type}.${type}_id`, platform: type, unique_id: `${type}_id` });
+          ac020Entities.push({ entity_id: `${type}.${type}_custom_entity`, platform: type, unique_id: `${type}_storage_id` });
           return [{ id, type: "result", success: true, result: structuredClone(row) }];
         },
       };
@@ -349,10 +361,10 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
         const type = args[2] ?? "";
         if (!isExecute) return Promise.resolve(toonOk({ outcome: "preview", confirm: "c-create" }));
         const body = recordSchema.parse(JSON.parse(runOptions?.input ?? "{}"));
-        const row = { ...body, id: `${type}_id` };
+        const row = { ...body, id: `${type}_storage_id` };
         stores.get(type)?.push(row);
-        ac020Entities.push({ entity_id: `${type}.${type}_id`, platform: type, unique_id: `${type}_id` });
-        return Promise.resolve(toonOk({ outcome: "executed_verified", details: { id: `${type}_id` } }));
+        ac020Entities.push({ entity_id: `${type}.${type}_custom_entity`, platform: type, unique_id: `${type}_storage_id` });
+        return Promise.resolve(toonOk({ outcome: "executed_verified", details: { id: `${type}_storage_id` } }));
       }
       if (args[0] === "helpers" && args[1] === "update") {
         const type = args[2] ?? "";
@@ -393,6 +405,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
+        "GET /api/backup/download/bkp_f4": { status: 200, body: buildEmptyValidBackupTar() },
         "GET /api/states": {
           status: 200,
           json: [
@@ -412,7 +425,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     servers.push(fake);
 
     const ac013Calls: (readonly string[])[] = [];
-    const ac013Config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
+    const ac013Config = { origin: fake.origin, runId, backupId: "bkp_f4", allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({
         config: ac013Config,
@@ -428,7 +441,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     expect(ac013Calls).toHaveLength(0);
     expect(fake.requests.filter((req) => req.method !== "GET")).toHaveLength(0);
 
-    const ac030Config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-030"] };
+    const ac030Config = { origin: fake.origin, runId, backupId: "bkp_f4", allowWrites: true, cases: ["AC-030"] };
     await expect(
       runCommissioning({ config: ac030Config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(ac030Config) }),
     ).rejects.toMatchObject({ code: "UNEXPECTED_STATE_CHANGE" });
@@ -553,6 +566,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
+        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar() },
         "GET /api/states": { status: 200, json: [] },
         [`GET /api/states/sensor.ha_axi_missing_${runId}`]: { status: 404, json: { message: "Entity not found." } },
         [`POST /api/events/ha_axi_probe_raw_${runId}`]: { status: 200, json: { message: "Event fired." } },
@@ -581,8 +595,28 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     servers.push(fake);
 
     const config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-007", "AC-024", "AC-025W"] };
-    const summary = await runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) });
+    const realClient = createLiveClient({ origin: fake.origin, token: TOKEN, caFile: fake.caFile, allowWrites: true });
+    const observedCliCalls: { readonly args: readonly string[]; readonly readOnly: boolean }[] = [];
+    const spyRunAxi: AxiCliRunner = (args, runOptions) => {
+      observedCliCalls.push({ args: [...args], readOnly: runOptions?.readOnly === true });
+      return realClient.runAxi(args, runOptions);
+    };
+    const summary = await runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config), runAxi: spyRunAxi });
     expect(summary.completedCases).toEqual(["AC-007", "AC-024", "AC-025W"]);
+    expect(
+      observedCliCalls.some(
+        (call) =>
+          call.readOnly &&
+          call.args[0] === "api" &&
+          call.args[1] === "POST" &&
+          call.args[2] === `/api/events/ha_axi_probe_raw_${runId}`,
+      ),
+    ).toBe(true);
+    expect(
+      observedCliCalls.some(
+        (call) => call.readOnly && call.args[0] === "ws" && call.args[1] === "config/label_registry/create",
+      ),
+    ).toBe(true);
     expect(fake.requests.some((req) => req.method === "GET" && req.url === `/api/states/sensor.ha_axi_missing_${runId}`)).toBe(true);
     expect(fake.requests.filter((req) => req.method === "POST" && req.url === `/api/events/ha_axi_probe_raw_${runId}`)).toHaveLength(1);
     expect(sentWsTypes(fake).filter((type) => type === "config/label_registry/create")).toHaveLength(1);
@@ -603,6 +637,7 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
+        "GET /api/backup/download/bkp_f1a": { status: 200, body: buildEmptyValidBackupTar() },
         "GET /api/states": { status: 200, json: [] },
         [`GET ${autoPath}`]: {
           handle: () => {
@@ -643,12 +678,12 @@ describe("S8 commissioning safety regressions (findings 1-8)", () => {
 
     storedAuto = undefined;
     corruptReadback = true;
-    const config = { origin: fake.origin, runId, allowWrites: true, cases: ["AC-013"] };
+    const config = { origin: fake.origin, runId, backupId: "bkp_f1a", allowWrites: true, cases: ["AC-013"] };
     await expect(
       runCommissioning({ config, token: TOKEN, caFile: fake.caFile, cases: buildS8Cases(config) }),
     ).rejects.toMatchObject({ code: "UPSTREAM_ERROR", axiErrorCode: "READBACK_MISMATCH" });
     expect(postCount).toBe(2);
-    expect(readbackGetCount).toBe(2);
+    expect(readbackGetCount).toBe(3);
     expect(deleteCount).toBe(1);
     expect(storedAuto).toBeUndefined();
   });

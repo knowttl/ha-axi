@@ -11,6 +11,7 @@ import {
   type CommissioningCase,
   type CommissioningConfig,
 } from "./commissioning/harness.ts";
+import { verifyStoredConfigIdsFromBackup } from "./commissioning/backup-config.ts";
 import {
   HELPER_TYPES,
   areaCreateSchema,
@@ -21,6 +22,9 @@ import {
   axiExpectError,
   axiPreview,
   canonicalDashboardId,
+  cleanupHelperByExactNames,
+  cleanupRegistryByExactName,
+  cleanupRestResourceIfOwned,
   dashboardTarget,
   decodeAxiOutput,
   expectAbsentRest,
@@ -32,8 +36,9 @@ import {
   helperCreateSchema,
   helperMatches,
   helperTarget,
-  isPreDispatchRefusal,
   labelCreateSchema,
+  makeAttemptMarker,
+  makeAttemptNonce,
   makeProbeDashboardUrlPath,
   matchesDashboardRow,
   readStates,
@@ -234,14 +239,40 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [restResourceTarget(`state:${probeSensor}`, `/api/states/${probeSensor}`)],
       run: async (client) => {
         const path = `/api/states/${probeSensor}`;
+        const attemptMarker = makeAttemptMarker(runId);
         await expectAbsentRest(client, path, "AC-011", "before create");
-        await expectOkRest(client, "POST", path, "AC-011", { state: "ok", attributes: { probe: runId } });
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
+        let cleanedOwned = false;
         try {
+          await expectOkRest(client, "POST", path, "AC-011", {
+            state: "ok",
+            attributes: { probe: runId, probe_attempt: attemptMarker },
+          });
           await expectOkRest(client, "GET", path, "AC-011");
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          await expectOkRest(client, "DELETE", path, "AC-011");
+          try {
+            const cleaned = await cleanupRestResourceIfOwned(
+              client,
+              path,
+              (record) => {
+                const attrs = z.record(z.string(), z.unknown()).safeParse(record["attributes"]);
+                return attrs.success && attrs.data["probe_attempt"] === attemptMarker;
+              },
+              "AC-011",
+            );
+            cleanedOwned = cleaned.owned;
+          } catch (error) {
+            cleanupError = toError(error);
+          }
         }
-        await expectAbsentRest(client, path, "AC-011", "after delete");
+        if (cleanedOwned || primaryError === undefined) {
+          await expectAbsentRest(client, path, "AC-011", "after delete");
+        }
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
       },
     },
     {
@@ -257,15 +288,39 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [restResourceTarget(`script:${probeScript}`, `/api/config/script/config/${probeScript}`)],
       run: async (client) => {
         const path = `/api/config/script/config/${probeScript}`;
+        const attemptMarker = makeAttemptMarker(runId);
         await expectAbsentRest(client, path, "AC-029", "before create");
-        await expectOkRest(client, "POST", path, "AC-029", { alias: probeScript, sequence: [] });
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
+        let cleanedOwned = false;
         try {
+          await expectOkRest(client, "POST", path, "AC-029", { alias: probeScript, description: attemptMarker, sequence: [] });
           await expectOkRest(client, "GET", path, "AC-029");
-          await expectOkRest(client, "POST", path, "AC-029", { alias: `${probeScript} updated`, sequence: [] });
+          await expectOkRest(client, "POST", path, "AC-029", {
+            alias: `${probeScript} updated`,
+            description: attemptMarker,
+            sequence: [],
+          });
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          await expectOkRest(client, "DELETE", path, "AC-029");
+          try {
+            const cleaned = await cleanupRestResourceIfOwned(
+              client,
+              path,
+              (record) => record["description"] === attemptMarker,
+              "AC-029",
+            );
+            cleanedOwned = cleaned.owned;
+          } catch (error) {
+            cleanupError = toError(error);
+          }
         }
-        await expectAbsentRest(client, path, "AC-029", "after delete");
+        if (cleanedOwned || primaryError === undefined) {
+          await expectAbsentRest(client, path, "AC-029", "after delete");
+        }
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
       },
     },
     {
@@ -274,27 +329,40 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [restResourceTarget(`automation:${probeAutomation}`, `/api/config/automation/config/${probeAutomation}`)],
       run: async (client) => {
         const path = `/api/config/automation/config/${probeAutomation}`;
+        await verifyStoredConfigIdsFromBackup(client, config, "automation", "AC-013");
         await assertAllStoredConfigsHaveIds(client, "automation", "AC-013");
         await expectAbsentRest(client, path, "AC-013", "before create");
-        const initialBody = JSON.stringify({ alias: probeAutomation, triggers: [], conditions: [], actions: [] });
-        const updatedBody = JSON.stringify({ alias: `${probeAutomation} updated`, triggers: [], conditions: [], actions: [] });
-        const staleUpdateBody = JSON.stringify({ alias: `${probeAutomation} stale`, triggers: [], conditions: [], actions: [] });
+        const attemptMarker = makeAttemptMarker(runId);
+        const initialBody = JSON.stringify({
+          alias: probeAutomation,
+          description: attemptMarker,
+          triggers: [],
+          conditions: [],
+          actions: [],
+        });
+        const updatedBody = JSON.stringify({
+          alias: `${probeAutomation} updated`,
+          description: attemptMarker,
+          triggers: [],
+          conditions: [],
+          actions: [],
+        });
+        const staleUpdateBody = JSON.stringify({
+          alias: `${probeAutomation} stale`,
+          description: attemptMarker,
+          triggers: [],
+          conditions: [],
+          actions: [],
+        });
 
         const createConfirm = await axiPreview(client, ["automations", "create", probeAutomation, "--stdin"], "AC-013", initialBody);
 
-        let shouldCleanup = false;
         let deleted = false;
+        let cleanedOwned = false;
         let primaryError: Error | undefined;
         let cleanupError: Error | undefined;
         try {
-          shouldCleanup = true;
-          try {
-            await axiExecuteVerified(client, ["automations", "create", probeAutomation, "--stdin"], createConfirm, "AC-013", initialBody);
-          } catch (error) {
-            if (isPreDispatchRefusal(error)) shouldCleanup = false;
-            throw error;
-          }
-
+          await axiExecuteVerified(client, ["automations", "create", probeAutomation, "--stdin"], createConfirm, "AC-013", initialBody);
           await axiExpectError(client, ["automations", "create", probeAutomation, "--stdin"], "ALREADY_EXISTS", "AC-013", initialBody);
 
           const staleConfirm = await axiPreview(client, ["automations", "update", probeAutomation, "--stdin"], "AC-013", staleUpdateBody);
@@ -315,20 +383,25 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
         } catch (error) {
           primaryError = toError(error);
         } finally {
-          if (shouldCleanup && !deleted) {
+          if (!deleted) {
             try {
-              const response = await client.rest({ method: "DELETE", path });
-              if (response.status !== 404 && (response.status < 200 || response.status > 299)) {
-                cleanupError = new CommissioningError("UPSTREAM_ERROR", `AC-013 cleanup DELETE ${path} returned HTTP ${String(response.status)}`);
-              }
+              const cleaned = await cleanupRestResourceIfOwned(
+                client,
+                path,
+                (record) => record["description"] === attemptMarker,
+                "AC-013",
+              );
+              cleanedOwned = cleaned.owned;
             } catch (error) {
               cleanupError = toError(error);
             }
           }
         }
+        if (cleanedOwned || primaryError === undefined) {
+          await expectAbsentRest(client, path, "AC-013", "after delete");
+        }
         if (primaryError !== undefined) throw primaryError;
         if (cleanupError !== undefined) throw cleanupError;
-        await expectAbsentRest(client, path, "AC-013", "after delete");
       },
     },
     {
@@ -336,14 +409,28 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       writes: true,
       targets: [registryNameTarget("label", probeLabelAc017)],
       run: async (client) => {
+        const attemptLabel = `${probeLabelAc017}_${makeAttemptNonce()}`;
         await expectRegistryNameAbsent(client, "label", probeLabelAc017, "AC-017", "before create");
-        const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: probeLabelAc017 }));
+        await expectRegistryNameAbsent(client, "label", attemptLabel, "AC-017", "before create");
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
+        let createdId: string | undefined;
         try {
+          const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: attemptLabel }));
+          createdId = created.label_id;
           await client.ws("config/label_registry/update", { label_id: created.label_id, description: "probe" });
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          await client.ws("config/label_registry/delete", { label_id: created.label_id });
+          try {
+            await cleanupRegistryByExactName(client, "label", attemptLabel);
+          } catch (error) {
+            cleanupError = toError(error);
+          }
         }
-        await expectRegistryNameAbsent(client, "label", probeLabelAc017, "AC-017", "after delete");
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
+        await expectRegistryNameAbsent(client, "label", attemptLabel, "AC-017", "after delete", createdId);
       },
     },
     {
@@ -360,22 +447,42 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
         registryNameTarget("label", probeLabelP017d),
       ],
       run: async (client, context) => {
+        const attemptNonce = makeAttemptNonce();
+        const attemptFloor = `${probeFloor}_${attemptNonce}`;
+        const attemptArea = `${probeArea}_${attemptNonce}`;
         await expectRegistryNameAbsent(client, "floor", probeFloor, "AC-018", "before create");
+        await expectRegistryNameAbsent(client, "floor", attemptFloor, "AC-018", "before create");
         await expectRegistryNameAbsent(client, "area", probeArea, "AC-018", "before create");
-        const floor = floorCreateSchema.parse(await client.ws("config/floor_registry/create", { name: probeFloor }));
+        await expectRegistryNameAbsent(client, "area", attemptArea, "AC-018", "before create");
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
+        let floorId: string | undefined;
+        let areaId: string | undefined;
         try {
+          const floor = floorCreateSchema.parse(await client.ws("config/floor_registry/create", { name: attemptFloor }));
+          floorId = floor.floor_id;
           await client.ws("config/floor_registry/update", { floor_id: floor.floor_id, level: 9 });
-          const area = areaCreateSchema.parse(await client.ws("config/area_registry/create", { name: probeArea, floor_id: floor.floor_id }));
-          try {
-            await client.ws("config/area_registry/update", { area_id: area.area_id, icon: "mdi:flask" });
-          } finally {
-            await client.ws("config/area_registry/delete", { area_id: area.area_id });
-          }
+          const area = areaCreateSchema.parse(await client.ws("config/area_registry/create", { name: attemptArea, floor_id: floor.floor_id }));
+          areaId = area.area_id;
+          await client.ws("config/area_registry/update", { area_id: area.area_id, icon: "mdi:flask" });
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          await client.ws("config/floor_registry/delete", { floor_id: floor.floor_id });
+          try {
+            await cleanupRegistryByExactName(client, "area", attemptArea);
+          } catch (error) {
+            cleanupError = toError(error);
+          }
+          try {
+            await cleanupRegistryByExactName(client, "floor", attemptFloor);
+          } catch (error) {
+            if (cleanupError === undefined) cleanupError = toError(error);
+          }
         }
-        await expectRegistryNameAbsent(client, "area", probeArea, "AC-018", "after delete");
-        await expectRegistryNameAbsent(client, "floor", probeFloor, "AC-018", "after delete");
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
+        await expectRegistryNameAbsent(client, "area", attemptArea, "AC-018", "after delete", areaId);
+        await expectRegistryNameAbsent(client, "floor", attemptFloor, "AC-018", "after delete", floorId);
 
         await runEntityRegistryProbe(client, probeHelperP017e, probeLabelP017e);
         await runDeviceLabelProbe(client, context.disposableDeviceId, probeLabelP017d);
@@ -395,19 +502,43 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       writes: true,
       targets: [helperTarget("input_boolean", [probeHelperAc010])],
       run: async (client) => {
-        await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010], "AC-010", "before create");
+        const attemptNonce = makeAttemptNonce();
+        const attemptHelperName = `${probeHelperAc010}_${attemptNonce}`;
+        const attemptMarker = makeAttemptMarker(runId);
+        await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010, attemptHelperName], "AC-010", "before create");
         const existingNotifications = await client.readNotifications();
         if (existingNotifications.some((entry) => entry["notification_id"] === probeNotificationAc010)) {
           throw new CommissioningError("UNEXPECTED_STATE_CHANGE", `AC-010 probe notification ${probeNotificationAc010} already exists before creation`);
         }
 
-        const helper = helperCreateSchema.parse(await client.ws("input_boolean/create", { name: probeHelperAc010 }));
+        let helperId: string | undefined;
         let resolvedEntityId: string | undefined;
         let primaryError: Error | undefined;
         let cleanupError: Error | undefined;
+        let cleanedHelperIds: readonly string[] = [];
         try {
+          const helper = helperCreateSchema.parse(await client.ws("input_boolean/create", { name: attemptHelperName }));
+          helperId = helper.id;
           resolvedEntityId = await resolveHelperEntityId(client, "input_boolean", helper.id, "AC-010");
+
+          const statesBefore = await readStates(client, "AC-010");
+          const beforeState = statesBefore.find((row) => row.entity_id === resolvedEntityId)?.state;
+          if (beforeState !== "on" && beforeState !== "off") {
+            throw new CommissioningError(
+              "UPSTREAM_ERROR",
+              `AC-010 expected ${resolvedEntityId} initial state on/off before toggle, got ${beforeState ?? "(missing)"}`,
+            );
+          }
+          const expectedAfter = beforeState === "off" ? "on" : "off";
           await expectOkRest(client, "POST", "/api/services/input_boolean/toggle", "AC-010", { entity_id: resolvedEntityId });
+          const statesAfter = await readStates(client, "AC-010");
+          const afterState = statesAfter.find((row) => row.entity_id === resolvedEntityId)?.state;
+          if (afterState !== expectedAfter) {
+            throw new CommissioningError(
+              "UPSTREAM_ERROR",
+              `AC-010 input_boolean.toggle on ${resolvedEntityId} did not change state from ${beforeState} to ${expectedAfter} (got ${afterState ?? "(missing)"})`,
+            );
+          }
 
           let notifPrimaryError: Error | undefined;
           let notifCleanupError: Error | undefined;
@@ -415,7 +546,7 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
             await expectOkRest(client, "POST", "/api/services/persistent_notification/create", "AC-010", {
               notification_id: probeNotificationAc010,
               title: "Probe",
-              message: runId,
+              message: attemptMarker,
             });
             await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
               notification_id: probeNotificationAc010,
@@ -425,12 +556,15 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
           } finally {
             try {
               const afterNotifs = await client.readNotifications();
-              if (afterNotifs.some((entry) => entry["notification_id"] === probeNotificationAc010)) {
+              const ownedNotif = afterNotifs.find(
+                (entry) => entry["notification_id"] === probeNotificationAc010 && entry["message"] === attemptMarker,
+              );
+              if (ownedNotif !== undefined) {
                 await expectOkRest(client, "POST", "/api/services/persistent_notification/dismiss", "AC-010", {
                   notification_id: probeNotificationAc010,
                 });
                 const verifiedNotifs = await client.readNotifications();
-                if (verifiedNotifs.some((entry) => entry["notification_id"] === probeNotificationAc010)) {
+                if (verifiedNotifs.some((entry) => entry["notification_id"] === probeNotificationAc010 && entry["message"] === attemptMarker)) {
                   notifCleanupError = new CommissioningError(
                     "UNEXPECTED_STATE_CHANGE",
                     `AC-010 probe notification ${probeNotificationAc010} remained present after cleanup dismiss`,
@@ -447,17 +581,20 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
           primaryError = toError(error);
         } finally {
           try {
-            await client.ws("input_boolean/delete", { input_boolean_id: helper.id });
+            cleanedHelperIds = await cleanupHelperByExactNames(client, "input_boolean", [attemptHelperName]);
           } catch (error) {
             cleanupError = toError(error);
           }
         }
+        const effectiveHelperId = helperId ?? cleanedHelperIds[0];
+        if (cleanedHelperIds.length > 0 || primaryError === undefined) {
+          await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010, attemptHelperName], "AC-010", "after delete", {
+            ...(effectiveHelperId === undefined ? {} : { id: effectiveHelperId }),
+            extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
+          });
+        }
         if (primaryError !== undefined) throw primaryError;
         if (cleanupError !== undefined) throw cleanupError;
-        await expectHelperIdentitiesAbsent(client, "input_boolean", [probeHelperAc010], "AC-010", "after delete", {
-          id: helper.id,
-          extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
-        });
       },
     },
     {
@@ -469,47 +606,44 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       }),
       run: async (client) => {
         for (const helper of HELPER_TYPES) {
-          const name = `ha_axi_probe_${helper.type}_${runId}`;
-          const updatedName = `${name} updated`;
-          await expectHelperIdentitiesAbsent(client, helper.type, [name, updatedName], "AC-020", "before create");
-          const createBody = JSON.stringify(helper.create(name));
+          const baseName = `ha_axi_probe_${helper.type}_${runId}`;
+          const baseUpdatedName = `${baseName} updated`;
+          const attemptName = `${baseName}_${makeAttemptNonce()}`;
+          const attemptUpdatedName = `${attemptName} updated`;
+          const allNames = [baseName, baseUpdatedName, attemptName, attemptUpdatedName];
+          await expectHelperIdentitiesAbsent(client, helper.type, allNames, "AC-020", "before create");
+          const createBody = JSON.stringify(helper.create(attemptName));
           const createConfirm = await axiPreview(client, ["helpers", "create", helper.type, "--stdin"], "AC-020", createBody);
 
-          let shouldCleanup = false;
           let deleted = false;
           let createdId: string | undefined;
           let resolvedEntityId: string | undefined;
+          let postUpdateEntityId: string | undefined;
           let primaryError: Error | undefined;
           let cleanupError: Error | undefined;
           try {
-            shouldCleanup = true;
-            let createdOut: Awaited<ReturnType<typeof axiExecuteVerified>>;
-            try {
-              createdOut = await axiExecuteVerified(client, ["helpers", "create", helper.type, "--stdin"], createConfirm, "AC-020", createBody);
-            } catch (error) {
-              if (isPreDispatchRefusal(error)) shouldCleanup = false;
-              throw error;
-            }
+            const createdOut = await axiExecuteVerified(client, ["helpers", "create", helper.type, "--stdin"], createConfirm, "AC-020", createBody);
             const detailId = createdOut.details?.["id"];
             if (typeof detailId === "string" && detailId.length > 0) {
               createdId = detailId;
             } else {
               const rows = recordArraySchema.parse(await client.ws(`${helper.type}/list`));
-              const found = rows.find((row) => helperMatches(row, [name]));
+              const found = rows.find((row) => helperMatches(row, [attemptName]));
               if (typeof found?.["id"] === "string") createdId = found["id"];
             }
             if (createdId === undefined) {
-              throw new CommissioningError("UPSTREAM_ERROR", `AC-020 could not determine created ${helper.type} id for ${name}`);
+              throw new CommissioningError("UPSTREAM_ERROR", `AC-020 could not determine created ${helper.type} id for ${attemptName}`);
             }
-            const entityRows = await client.readRegistry("entity");
-            const matchedEntity = entityRows.find((row) => row["platform"] === helper.type && row["unique_id"] === createdId);
-            if (typeof matchedEntity?.["entity_id"] === "string") resolvedEntityId = matchedEntity["entity_id"];
+            resolvedEntityId = await resolveHelperEntityId(client, helper.type, createdId, "AC-020");
 
-            const updateBody = JSON.stringify({ name: updatedName });
+            const updateBody = JSON.stringify({ name: attemptUpdatedName });
             const updateArgs = ["helpers", "update", helper.type, createdId, "--stdin", "--clear-icon"];
             const updateConfirm = await axiPreview(client, updateArgs, "AC-020", updateBody);
             await axiExecuteVerified(client, updateArgs, updateConfirm, "AC-020", updateBody);
-            await assertHelperUpdateReadback(client, helper.type, createdId, updatedName, helper.preserved, "AC-020");
+            await assertHelperUpdateReadback(client, helper.type, createdId, attemptUpdatedName, helper.preserved, "AC-020");
+            const postUpdateRows = await client.readRegistry("entity");
+            const postUpdateMatch = postUpdateRows.find((row) => row["platform"] === helper.type && row["unique_id"] === createdId);
+            if (typeof postUpdateMatch?.["entity_id"] === "string") postUpdateEntityId = postUpdateMatch["entity_id"];
 
             const deleteArgs = ["helpers", "delete", helper.type, createdId];
             const deleteConfirm = await axiPreview(client, deleteArgs, "AC-020");
@@ -518,14 +652,9 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
           } catch (error) {
             primaryError = toError(error);
           } finally {
-            if (shouldCleanup && !deleted) {
+            if (!deleted) {
               try {
-                const rows = recordArraySchema.parse(await client.ws(`${helper.type}/list`));
-                const existing = rows.find((row) => helperMatches(row, [name, updatedName], createdId));
-                const targetId = typeof existing?.["id"] === "string" ? existing["id"] : createdId;
-                if (existing !== undefined && targetId !== undefined) {
-                  await client.ws(`${helper.type}/delete`, { [`${helper.type}_id`]: targetId });
-                }
+                await cleanupHelperByExactNames(client, helper.type, [attemptName, attemptUpdatedName]);
               } catch (error) {
                 cleanupError = toError(error);
               }
@@ -533,9 +662,10 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
           }
           if (primaryError !== undefined) throw primaryError;
           if (cleanupError !== undefined) throw cleanupError;
-          await expectHelperIdentitiesAbsent(client, helper.type, [name, updatedName], "AC-020", "after delete", {
+          const observedEntityIds = [resolvedEntityId, postUpdateEntityId].filter((value): value is string => value !== undefined);
+          await expectHelperIdentitiesAbsent(client, helper.type, allNames, "AC-020", "after delete", {
             ...(createdId === undefined ? {} : { id: createdId }),
-            extraEntityIds: resolvedEntityId === undefined ? [] : [resolvedEntityId],
+            extraEntityIds: observedEntityIds,
           });
         }
       },
@@ -546,13 +676,14 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [dashboardTarget(probeDashboardUrlPath)],
       run: async (client) => {
         await expectDashboardAbsent(client, probeDashboardUrlPath, "AC-022", "before create");
+        const attemptMarker = makeAttemptMarker(runId);
         const createBody = JSON.stringify({
           url_path: probeDashboardUrlPath,
-          title: `Probe ${runId}`,
+          title: `Probe ${runId} ${attemptMarker}`,
           require_admin: true,
           show_in_sidebar: false,
         });
-        const updateBody = JSON.stringify({ title: `Probe ${runId} updated` });
+        const updateBody = JSON.stringify({ title: `Probe ${runId} updated ${attemptMarker}` });
         const viewsBody = JSON.stringify({ views: [{ title: "Probe", cards: [] }] });
         const strategyBody = JSON.stringify({ strategy: { type: "original-states" } });
         const nextStrategyBody = JSON.stringify({ strategy: { type: "map" } });
@@ -560,21 +691,13 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
 
         const createConfirm = await axiPreview(client, ["dashboards", "create", "--stdin"], "AC-022", createBody);
 
-        let shouldCleanup = false;
         let deleted = false;
         let createdId = canonicalDashboardId(probeDashboardUrlPath);
         let createdUrlPath = probeDashboardUrlPath;
         let primaryError: Error | undefined;
         let cleanupError: Error | undefined;
         try {
-          shouldCleanup = true;
-          let createdOut: Awaited<ReturnType<typeof axiExecuteVerified>>;
-          try {
-            createdOut = await axiExecuteVerified(client, ["dashboards", "create", "--stdin"], createConfirm, "AC-022", createBody);
-          } catch (error) {
-            if (isPreDispatchRefusal(error)) shouldCleanup = false;
-            throw error;
-          }
+          const createdOut = await axiExecuteVerified(client, ["dashboards", "create", "--stdin"], createConfirm, "AC-022", createBody);
           if (typeof createdOut.details?.["dashboard_id"] === "string") createdId = createdOut.details["dashboard_id"];
           if (typeof createdOut.details?.["url_path"] === "string") createdUrlPath = createdOut.details["url_path"];
 
@@ -651,12 +774,17 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
         } catch (error) {
           primaryError = toError(error);
         } finally {
-          if (shouldCleanup && !deleted) {
+          if (!deleted) {
             try {
               const rows = recordArraySchema.parse(await client.ws("lovelace/dashboards/list"));
-              const existing = rows.find((row) => matchesDashboardRow(row, probeDashboardUrlPath, createdId, createdUrlPath));
-              const targetId = typeof existing?.["id"] === "string" ? existing["id"] : createdId;
-              if (existing !== undefined) {
+              const owned = rows.find(
+                (row) =>
+                  matchesDashboardRow(row, probeDashboardUrlPath, createdId, createdUrlPath) &&
+                  typeof row["title"] === "string" &&
+                  row["title"].includes(attemptMarker),
+              );
+              const targetId = typeof owned?.["id"] === "string" ? owned["id"] : undefined;
+              if (targetId !== undefined) {
                 await client.ws("lovelace/dashboards/delete", { dashboard_id: targetId });
               }
             } catch (error) {
@@ -675,16 +803,37 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       targets: [restResourceTarget(`scene:${probeScene}`, `/api/config/scene/config/${probeScene}`)],
       run: async (client) => {
         const path = `/api/config/scene/config/${probeScene}`;
+        await verifyStoredConfigIdsFromBackup(client, config, "scene", "AC-030");
         await assertAllStoredConfigsHaveIds(client, "scene", "AC-030");
         await expectAbsentRest(client, path, "AC-030", "before create");
-        await expectOkRest(client, "POST", path, "AC-030", { name: probeScene, entities: {} });
+        const attemptMarker = makeAttemptMarker(runId);
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
+        let cleanedOwned = false;
         try {
+          await expectOkRest(client, "POST", path, "AC-030", { name: `${probeScene} ${attemptMarker}`, entities: {} });
           await expectOkRest(client, "GET", path, "AC-030");
-          await expectOkRest(client, "POST", path, "AC-030", { name: `${probeScene} updated`, entities: {} });
+          await expectOkRest(client, "POST", path, "AC-030", { name: `${probeScene} updated ${attemptMarker}`, entities: {} });
+        } catch (error) {
+          primaryError = toError(error);
         } finally {
-          await expectOkRest(client, "DELETE", path, "AC-030");
+          try {
+            const cleaned = await cleanupRestResourceIfOwned(
+              client,
+              path,
+              (record) => typeof record["name"] === "string" && record["name"].includes(attemptMarker),
+              "AC-030",
+            );
+            cleanedOwned = cleaned.owned;
+          } catch (error) {
+            cleanupError = toError(error);
+          }
         }
-        await expectAbsentRest(client, path, "AC-030", "after delete");
+        if (cleanedOwned || primaryError === undefined) {
+          await expectAbsentRest(client, path, "AC-030", "after delete");
+        }
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
       },
     },
     {
@@ -707,22 +856,35 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
       writes: true,
       targets: [registryNameTarget("label", probeLabelRaw)],
       run: async (client) => {
+        const attemptLabel = `${probeLabelRaw}_${makeAttemptNonce()}`;
         await axiExpectError(
           client,
           ["ws", "config/label_registry/create", "--stdin"],
           "WRITE_DISABLED",
           "AC-025W",
-          JSON.stringify({ name: probeLabelRaw }),
+          JSON.stringify({ name: attemptLabel }),
           { readOnly: true },
         );
         await expectRegistryNameAbsent(client, "label", probeLabelRaw, "AC-025W", "before create");
-        const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: probeLabelRaw }));
+        await expectRegistryNameAbsent(client, "label", attemptLabel, "AC-025W", "before create");
+        let primaryError: Error | undefined;
+        let cleanupError: Error | undefined;
+        let createdId: string | undefined;
         try {
-          await client.ws("config/label_registry/delete", { label_id: created.label_id });
+          const created = labelCreateSchema.parse(await client.ws("config/label_registry/create", { name: attemptLabel }));
+          createdId = created.label_id;
         } catch (error) {
-          throw toError(error);
+          primaryError = toError(error);
+        } finally {
+          try {
+            await cleanupRegistryByExactName(client, "label", attemptLabel);
+          } catch (error) {
+            cleanupError = toError(error);
+          }
         }
-        await expectRegistryNameAbsent(client, "label", probeLabelRaw, "AC-025W", "after delete");
+        if (primaryError !== undefined) throw primaryError;
+        if (cleanupError !== undefined) throw cleanupError;
+        await expectRegistryNameAbsent(client, "label", attemptLabel, "AC-025W", "after delete", createdId);
       },
     },
   ];

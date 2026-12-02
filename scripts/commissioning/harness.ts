@@ -49,6 +49,9 @@ export const commissioningConfigSchema = z.object({
   tokenFile: z.string().min(1).optional(),
   disposableDeviceId: z.string().min(1).optional(),
   disposableDeviceIds: z.array(z.string().min(1)).optional(),
+  backupId: z.string().min(1).optional(),
+  backupAgentId: z.string().min(1).optional(),
+  backupArchivePath: z.string().min(1).optional(),
   allowWrites: z.boolean().default(false),
   cases: z.array(z.string().min(1)).optional(),
 });
@@ -67,6 +70,7 @@ export type LiveRestResponse = {
   readonly status: number;
   readonly contentType: string;
   readonly text: string;
+  readonly body: Buffer;
 };
 
 export type RegistryKind = "device" | "entity" | "area" | "floor" | "label";
@@ -282,12 +286,12 @@ function diffNotifications(
   return parts.join("; ");
 }
 
-function readResponseText(response: IncomingMessage): Promise<string> {
+function readResponseBuffer(response: IncomingMessage): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     response.on("data", (chunk: Buffer) => chunks.push(chunk));
     response.on("end", () => {
-      resolve(Buffer.concat(chunks).toString("utf8"));
+      resolve(Buffer.concat(chunks));
     });
     response.on("error", reject);
   });
@@ -346,10 +350,11 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
       response.destroy();
       throw new CommissioningError("UPSTREAM_ERROR", `${request.method} ${request.path} was redirected (HTTP ${String(status)})`);
     }
-    const text = await readResponseText(response);
+    const responseBody = await readResponseBuffer(response);
+    const text = responseBody.toString("utf8");
     const rawType = response.headers["content-type"];
     const contentType = typeof rawType === "string" ? rawType : "";
-    return { status, contentType, text };
+    return { status, contentType, text, body: responseBody };
   };
 
   const ws = (type: string, payload: Readonly<Record<string, unknown>> = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<unknown> => {
@@ -607,15 +612,23 @@ export async function runCommissioning(options: {
     baselineTargets.set(key, { target, snapshot: canonicalTargetSnapshot(initial, target) });
   }
 
-  const verifyBaseline = async (caseId: string): Promise<void> => {
+  const verifyNotifications = async (phase: string): Promise<void> => {
     const currentNotifications = await client.readNotifications();
     if (canonicalJson(currentNotifications) !== baselineNotificationsCanonical) {
       const details = diffNotifications(baselineNotifications, currentNotifications);
       throw new CommissioningError(
         "UNEXPECTED_STATE_CHANGE",
-        `Stopped after case ${caseId}: persistent notifications changed unexpectedly (${details})`,
+        `Stopped ${phase}: persistent notifications changed unexpectedly (${details})`,
       );
     }
+  };
+
+  if (uniqueTargets.size > 0) {
+    await verifyNotifications("during baseline collection");
+  }
+
+  const verifyBaseline = async (caseId: string): Promise<void> => {
+    await verifyNotifications(`after case ${caseId}`);
 
     for (const [key, baseline] of baselineTargets) {
       const current = await readTarget(client, baseline.target);
@@ -632,6 +645,9 @@ export async function runCommissioning(options: {
   for (const item of selected) {
     if (item.writes && !options.config.allowWrites) {
       throw new CommissioningError("INVALID_CONFIG", `Case ${item.id} performs writes, but allowWrites is false`);
+    }
+    if (item.writes) {
+      await verifyNotifications(`before case ${item.id}`);
     }
     let caseError: Error | undefined;
     try {

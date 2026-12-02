@@ -12,6 +12,7 @@ import {
   type AxiCliRunner,
 } from "../scripts/commissioning/harness.ts";
 import { buildS8Cases } from "../scripts/live-commissioning.ts";
+import { buildEmptyValidBackupTar } from "./support/backup-tar.ts";
 import { startFakeHa, type FakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runNode } from "./support/run.ts";
 
@@ -654,7 +655,7 @@ describe("live commissioning case safety regressions", () => {
     const leftoverEntityRun = await runNode(["scripts/live-commissioning.ts", "--config", configPath], env);
     expect(leftoverEntityRun.code).toBe(1);
     expect(leftoverEntityRun.stderr).toContain("UNEXPECTED_STATE_CHANGE");
-    expect(leftoverEntityRun.stderr).toContain("input_boolean.ha_axi_probe_p017e_20261201_p017e_renamed");
+    expect(leftoverEntityRun.stderr).toMatch(/input_boolean\.ha_axi_probe_p017e_20261201_p017e_[0-9a-f]+_renamed/);
   });
 
   it("AC-013 issues the exact guarded CLI sequence and fails when any refusal code is missing or wrong", async () => {
@@ -666,6 +667,7 @@ describe("live commissioning case safety regressions", () => {
     const fake = await startFakeHa({
       token: TOKEN,
       routes: {
+        "GET /api/backup/download/bkp_ac013": { status: 200, body: buildEmptyValidBackupTar() },
         "GET /api/states": { status: 200, json: [] },
         [`GET ${path}`]: {
           handle: () =>
@@ -690,6 +692,7 @@ describe("live commissioning case safety regressions", () => {
     const config = {
       origin: fake.origin,
       runId: "20261201_ac013",
+      backupId: "bkp_ac013",
       allowWrites: true,
       cases: ["AC-013"],
     };
