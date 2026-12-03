@@ -186,7 +186,7 @@ describe("registries label, area and floor writes", () => {
     expect(commands(ha)).toEqual(["config/label_registry/list"]);
   });
 
-  it("rejects a label update whose preview is stale", async () => {
+  it("rejects a label update whose preview is stale and applies a fresh one", async () => {
     const type = "config/label_registry";
     const updated = { ...labelCreated, description: "Updated temporary probe label" };
     rows[`${type}/list`] = [labelCreated];
@@ -202,18 +202,7 @@ describe("registries label, area and floor writes", () => {
     const refused = await apply(args, ha, stale.confirm, input);
     expect([refused.code, failure(refused.stdout).code]).toEqual([4, "CONFIRMATION_MISMATCH"]);
     expect(commands(ha).filter((name) => name.endsWith("/update"))).toEqual([]);
-  });
-
-  it("applies a fresh label update and verifies readback", async () => {
-    const type = "config/label_registry";
-    const updated = { ...labelCreated, description: "Updated temporary probe label" };
     rows[`${type}/list`] = [labelCreated];
-    const ha = await serve({
-      [`${type}/list`]: listing(`${type}/list`),
-      [`${type}/update`]: { frames: (id) => { rows[`${type}/list`] = [updated]; return [ok(id, updated)]; } },
-    });
-    const input = JSON.stringify({ description: "Updated temporary probe label" });
-    const args = ["registries", "labels", "update", "ha_axi_probe_label", "--stdin"];
     const fresh = await confirmFor(args, ha, input);
     const run = await apply(args, ha, fresh.confirm, input);
     expect([run.code, decode(run.stdout)]).toMatchObject([0, { outcome: "executed_verified" }]);
