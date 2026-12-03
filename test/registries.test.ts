@@ -5,7 +5,7 @@ import { decode } from "@toon-format/toon";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, loadFixture, startFakeHa, type WsReply } from "./support/fake-ha.ts";
-import { type CliPool, isolatedEnv, startCliPool, writeLog, writeProfile } from "./support/run.ts";
+import { type CliPool, isolatedEnv, runCli as spawnCli, startCliPool, writeLog, writeProfile } from "./support/run.ts";
 
 const CANARY = "canary-registries-token-8d1";
 const record = z.record(z.string(), z.unknown());
@@ -144,12 +144,12 @@ describe("registries list", () => {
       expected: { count: 1, areas: [{ area_id: "living_room", name: "Living Room", floor_id: "main_floor", labels: "holiday" }] },
     },
     { args: ["floors", "list"], name: "floors", rows: [floorCreated, { floor_id: "basement", name: "Basement", level: -1, icon: null, aliases: [] }], expected: { count: 2, floors: [{ floor_id: "basement", name: "Basement", level: -1 }, { floor_id: "ha_axi_probe_floor", name: "ha_axi_probe_floor", level: 1 }] } },
-    { args: ["labels", "list"], name: "labels", rows: [labelCreated], expected: { count: 1, labels: [{ label_id: "ha_axi_probe_label", name: "ha_axi_probe_label", color: "blue", description: "Temporary probe label" }] } },
-  ])("lists $args", async ({ args, name, rows: registry, expected }) => {
+    { args: ["labels", "list"], name: "labels", rows: [labelCreated], expected: { count: 1, labels: [{ label_id: "ha_axi_probe_label", name: "ha_axi_probe_label", color: "blue", description: "Temporary probe label" }] }, spawn: true },
+  ])("lists $args", async ({ args, name, rows: registry, expected, spawn }) => {
     const type = `config/${name === "entities" ? "entity" : name.slice(0, -1)}_registry/list`;
     rows[type] = registry;
     const ha = await serve({ [type]: listing(type) });
-    const run = await runCli(["registries", ...args], env(ha));
+    const run = await (spawn === true ? spawnCli : runCli)(["registries", ...args], env(ha));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toMatchObject(expected);
     expect(commands(ha)).toEqual([type]);
@@ -187,7 +187,7 @@ describe("registries label, area and floor writes", () => {
   it("refuses to create a label whose name is already in use", async () => {
     rows["config/label_registry/list"] = [labelCreated];
     const ha = await serve({ "config/label_registry/list": listing("config/label_registry/list") });
-    const run = await runCli(["registries", "labels", "create", "--stdin"], env(ha), JSON.stringify({ name: "HA_AXI_PROBE_LABEL" }));
+    const run = await spawnCli(["registries", "labels", "create", "--stdin"], env(ha), JSON.stringify({ name: "HA_AXI_PROBE_LABEL" }));
     expect([run.code, failure(run.stdout).code]).toEqual([5, "ALREADY_EXISTS"]);
     expect(commands(ha)).toEqual(["config/label_registry/list"]);
   });
