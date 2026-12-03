@@ -236,36 +236,24 @@ describe("registries label, area and floor writes", () => {
   it.each([
     { noun: "area", group: "areas", created: areaCreated, id: "ha_axi_probe_area", input: { name: "ha_axi_probe_area" } },
     { noun: "floor", group: "floors", created: floorCreated, id: "ha_axi_probe_floor", input: { name: "ha_axi_probe_floor", level: 1 } },
-  ])("creates a $noun with its generated ID and verifies readback", async ({ noun, group, created, id, input }) => {
+  ])("creates a $noun with its generated ID and deletes it with absence readback", async ({ noun, group, created, id, input }) => {
     const type = `config/${noun}_registry`;
     const ha = await serve({
       [`${type}/list`]: listing(`${type}/list`),
       [`${type}/create`]: { frames: (frame) => { rows[`${type}/list`] = [created]; return [ok(frame, created)]; } },
+      [`${type}/delete`]: { frames: (frame) => { rows[`${type}/list`] = []; return [ok(frame, null)]; } },
     });
     const createArgs = ["registries", group, "create", "--stdin"];
     const made = await confirmFor(createArgs, ha, JSON.stringify(input));
     const run = await apply(createArgs, ha, made.confirm, JSON.stringify(input));
     expect([run.code, decode(run.stdout)]).toMatchObject([0, { outcome: "executed_verified", details: { [`${noun}_id`]: id } }]);
-    expect(journal()).toEqual(["intent", "executed_verified"]);
-  });
-
-  it.each([
-    { noun: "area", group: "areas", created: areaCreated, id: "ha_axi_probe_area" },
-    { noun: "floor", group: "floors", created: floorCreated, id: "ha_axi_probe_floor" },
-  ])("deletes a $noun with absence readback", async ({ noun, group, created, id }) => {
-    const type = `config/${noun}_registry`;
-    rows[`${type}/list`] = [created];
-    const ha = await serve({
-      [`${type}/list`]: listing(`${type}/list`),
-      [`${type}/delete`]: { frames: (frame) => { rows[`${type}/list`] = []; return [ok(frame, null)]; } },
-    });
     const deleteArgs = ["registries", group, "delete", id];
     const gone = await confirmFor(deleteArgs, ha);
     expect(gone.output).toMatchObject({ grantId: "registries.delete", changes: { before: created, after: null } });
     const removed = await apply(deleteArgs, ha, gone.confirm);
     expect([removed.code, decode(removed.stdout)]).toMatchObject([0, { outcome: "executed_verified" }]);
     expect(sends(ha).filter(({ type: name }) => name === `${type}/delete`)).toEqual([{ type: `${type}/delete`, [`${noun}_id`]: id }]);
-    expect(journal()).toEqual(["intent", "executed_verified"]);
+    expect(journal()).toEqual(["intent", "executed_verified", "intent", "executed_verified"]);
   });
 
   it("reports READBACK_MISMATCH when a deleted label is still listed and WRITE_DISABLED without the delete grant", async () => {
