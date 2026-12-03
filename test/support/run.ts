@@ -1,8 +1,89 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { z } from "zod";
 
 export type Run = { code: number | null; stdout: string; stderr: string };
+export type CliPool = {
+  run(args: readonly string[], env?: NodeJS.ProcessEnv, input?: string | Buffer): Promise<Run>;
+  close(): Promise<void>;
+};
+
+const workerMessage = z.union([
+  z.object({ ready: z.literal(true) }),
+  z.object({ id: z.number(), code: z.number().nullable(), stdout: z.string(), stderr: z.string() }),
+]);
+
+function envRecord(env: NodeJS.ProcessEnv): Record<string, string> {
+  return Object.fromEntries(Object.entries(env).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])));
+}
+
+export async function startCliPool(baseEnv?: NodeJS.ProcessEnv): Promise<CliPool> {
+  const child = spawn(process.execPath, [join(import.meta.dirname, "cli-worker.ts")], {
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    ...(baseEnv === undefined ? {} : { env: baseEnv }),
+  });
+  let workerStderr = "";
+  child.stderr?.on("data", (chunk: Buffer) => { workerStderr += chunk.toString(); });
+  let nextId = 1;
+  const pending = new Map<number, { readonly resolve: (run: Run) => void; readonly reject: (error: Error) => void }>();
+  let resolveReady: (() => void) | undefined;
+  let rejectReady: ((error: Error) => void) | undefined;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const failAll = (error: Error): void => {
+    rejectReady?.(error);
+    resolveReady = undefined;
+    rejectReady = undefined;
+    for (const waiter of pending.values()) waiter.reject(error);
+    pending.clear();
+  };
+  child.on("message", (raw: unknown) => {
+    const reply = workerMessage.parse(raw);
+    if ("ready" in reply) {
+      resolveReady?.();
+      resolveReady = undefined;
+      rejectReady = undefined;
+      return;
+    }
+    const waiter = pending.get(reply.id);
+    if (waiter === undefined) return;
+    pending.delete(reply.id);
+    waiter.resolve({ code: reply.code, stdout: reply.stdout, stderr: reply.stderr });
+  });
+  child.on("error", failAll);
+  const closed = new Promise<void>((resolve) => {
+    child.on("close", (code) => {
+      if (rejectReady !== undefined || pending.size > 0) {
+        failAll(new Error(`CLI worker exited with code ${String(code)}: ${workerStderr}`));
+      }
+      resolve();
+    });
+  });
+  await ready;
+  return {
+    run(args, env, input) {
+      return new Promise((resolve, reject) => {
+        if (!child.connected) {
+          reject(new Error(`CLI worker is not connected: ${workerStderr}`));
+          return;
+        }
+        const id = nextId++;
+        pending.set(id, { resolve, reject });
+        const inputBase64 =
+          input === undefined ? undefined : (Buffer.isBuffer(input) ? input : Buffer.from(input, "utf8")).toString("base64");
+        child.send({ id, args: [...args], ...(env === undefined ? {} : { env: envRecord(env) }), ...(inputBase64 === undefined ? {} : { inputBase64 }) });
+      });
+    },
+    async close() {
+      if (child.connected) child.send({ close: true });
+      else child.kill();
+      await closed;
+    },
+  };
+}
 
 export function runNode(args: readonly string[], env?: NodeJS.ProcessEnv, input?: string | Buffer): Promise<Run> {
   return new Promise((resolve, reject) => {

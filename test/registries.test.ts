@@ -2,10 +2,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decode } from "@toon-format/toon";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, loadFixture, startFakeHa, type WsReply } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { type CliPool, isolatedEnv, runCli as spawnCli, startCliPool, writeLog, writeProfile } from "./support/run.ts";
 
 const CANARY = "canary-registries-token-8d1";
 const record = z.record(z.string(), z.unknown());
@@ -19,29 +19,59 @@ const areaCreated = record.parse(writes.area_create.result);
 const floorCreated = record.parse(writes.floor_create.result);
 
 let home = "";
-let fake: FakeHa | undefined;
+let sharedFake: FakeHa | undefined;
+let pool: CliPool | undefined;
+const wsHandlers: Record<string, WsReply> = {};
 let rows: Record<string, Record<string, unknown>[]> = {};
+
+function resetWs(next: Readonly<Record<string, WsReply>> = {}): void {
+  for (const key of Object.keys(wsHandlers)) Reflect.deleteProperty(wsHandlers, key);
+  Object.assign(wsHandlers, next);
+}
+
+beforeAll(async () => {
+  sharedFake = await startFakeHa({ token: CANARY, routes: {}, ws: wsHandlers });
+  pool = await startCliPool({ ...process.env, NODE_EXTRA_CA_CERTS: sharedFake.caFile });
+});
+
+afterAll(async () => {
+  await pool?.close();
+  pool = undefined;
+  await sharedFake?.close();
+  sharedFake = undefined;
+});
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "ha-axi-registries-"));
   rows = {};
+  resetWs();
+  if (sharedFake !== undefined) {
+    sharedFake.requests.length = 0;
+    sharedFake.messages.length = 0;
+  }
 });
 
-afterEach(async () => {
-  await fake?.close();
-  fake = undefined;
+afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
+
+const runCli = (args: readonly string[], callEnv?: NodeJS.ProcessEnv, input?: string | Buffer) => {
+  if (pool === undefined) throw new Error("CLI pool not initialized");
+  return pool.run(args, callEnv, input);
+};
 
 const ok = (id: number, result: unknown) => ({ id, type: "result", success: true, result });
 const listing = (name: string): WsReply => ({ frames: (id) => [ok(id, rows[name] ?? [])] });
 const sends = (ha: FakeHa) => ha.messages.map((message) => record.parse(message)).filter(({ type }) => String(type).startsWith("config/")).map((message) => Object.fromEntries(Object.entries(message).filter(([key]) => key !== "id")));
 const commands = (ha: FakeHa) => sends(ha).map(({ type }) => String(type));
 
-async function serve(ws: Record<string, WsReply>, operations: readonly string[] = ["registries.write", "registries.delete"]): Promise<FakeHa> {
-  fake = await startFakeHa({ token: CANARY, routes: {}, ws });
-  writeProfile(home, fake.origin, { allowWrites: true, operations });
-  return fake;
+function serve(ws: Record<string, WsReply>, operations: readonly string[] = ["registries.write", "registries.delete"]): Promise<FakeHa> {
+  if (sharedFake === undefined) throw new Error("FakeHa not initialized");
+  resetWs(ws);
+  sharedFake.requests.length = 0;
+  sharedFake.messages.length = 0;
+  writeProfile(home, sharedFake.origin, { allowWrites: true, operations });
+  return Promise.resolve(sharedFake);
 }
 
 const env = (ha: FakeHa, extra: Readonly<Record<string, string>> = {}) =>
@@ -114,12 +144,12 @@ describe("registries list", () => {
       expected: { count: 1, areas: [{ area_id: "living_room", name: "Living Room", floor_id: "main_floor", labels: "holiday" }] },
     },
     { args: ["floors", "list"], name: "floors", rows: [floorCreated, { floor_id: "basement", name: "Basement", level: -1, icon: null, aliases: [] }], expected: { count: 2, floors: [{ floor_id: "basement", name: "Basement", level: -1 }, { floor_id: "ha_axi_probe_floor", name: "ha_axi_probe_floor", level: 1 }] } },
-    { args: ["labels", "list"], name: "labels", rows: [labelCreated], expected: { count: 1, labels: [{ label_id: "ha_axi_probe_label", name: "ha_axi_probe_label", color: "blue", description: "Temporary probe label" }] } },
-  ])("lists $args", async ({ args, name, rows: registry, expected }) => {
+    { args: ["labels", "list"], name: "labels", rows: [labelCreated], expected: { count: 1, labels: [{ label_id: "ha_axi_probe_label", name: "ha_axi_probe_label", color: "blue", description: "Temporary probe label" }] }, spawn: true },
+  ])("lists $args", async ({ args, name, rows: registry, expected, spawn }) => {
     const type = `config/${name === "entities" ? "entity" : name.slice(0, -1)}_registry/list`;
     rows[type] = registry;
     const ha = await serve({ [type]: listing(type) });
-    const run = await runCli(["registries", ...args], env(ha));
+    const run = await (spawn === true ? spawnCli : runCli)(["registries", ...args], env(ha));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toMatchObject(expected);
     expect(commands(ha)).toEqual([type]);
@@ -157,7 +187,7 @@ describe("registries label, area and floor writes", () => {
   it("refuses to create a label whose name is already in use", async () => {
     rows["config/label_registry/list"] = [labelCreated];
     const ha = await serve({ "config/label_registry/list": listing("config/label_registry/list") });
-    const run = await runCli(["registries", "labels", "create", "--stdin"], env(ha), JSON.stringify({ name: "HA_AXI_PROBE_LABEL" }));
+    const run = await spawnCli(["registries", "labels", "create", "--stdin"], env(ha), JSON.stringify({ name: "HA_AXI_PROBE_LABEL" }));
     expect([run.code, failure(run.stdout).code]).toEqual([5, "ALREADY_EXISTS"]);
     expect(commands(ha)).toEqual(["config/label_registry/list"]);
   });
