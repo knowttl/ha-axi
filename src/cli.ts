@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { buffer } from "node:stream/consumers";
-import { fileURLToPath } from "node:url";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import { AxiError } from "./core/credentials/errors.ts";
@@ -53,23 +52,14 @@ function help(): string {
   });
 }
 
-export type CliIo = {
-  readonly stdin?: () => Promise<Buffer>;
-  readonly stdout?: (chunk: string) => void;
-  readonly stderr?: (chunk: string) => void;
-};
-
-export async function main(args: readonly string[], io: CliIo = {}): Promise<number> {
-  const writeOut = io.stdout ?? ((chunk: string) => { process.stdout.write(chunk); });
-  const writeErr = io.stderr ?? ((chunk: string) => { process.stderr.write(chunk); });
-  const readStdin = io.stdin ?? (() => buffer(process.stdin));
+async function main(args: readonly string[]): Promise<number> {
   const [first, ...rest] = args;
   if (rest.length === 0 && (first === "help" || first === "--help" || first === "-h")) {
-    writeOut(`${help()}\n`);
+    process.stdout.write(`${help()}\n`);
     return 0;
   }
   if (rest.length === 0 && first === "--version") {
-    writeOut(`ha-axi ${version()}\n`);
+    process.stdout.write(`ha-axi ${version()}\n`);
     return 0;
   }
   const redactor = new Redactor();
@@ -82,20 +72,17 @@ export async function main(args: readonly string[], io: CliIo = {}): Promise<num
       if (flag !== undefined) throw refusedFlag(flag);
       throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
     }
-    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: readStdin };
-    writeOut(render(await handler(args.slice(name === undefined ? 0 : name.split(" ").length), context), redactor));
+    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: () => buffer(process.stdin) };
+    process.stdout.write(render(await handler(args.slice(name === undefined ? 0 : name.split(" ").length), context), redactor));
     return 0;
   } catch (error) {
     if (!(error instanceof AxiError)) {
-      writeErr("Unexpected error\n");
+      process.stderr.write("Unexpected error\n");
       return 1;
     }
-    writeOut(render(errorOutput(error), redactor));
+    process.stdout.write(render(errorOutput(error), redactor));
     return error.exitCode;
   }
 }
 
-const entry = process.argv[1];
-if (entry !== undefined && existsSync(entry) && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
-  process.exitCode = await main(process.argv.slice(2));
-}
+process.exitCode = await main(process.argv.slice(2));
