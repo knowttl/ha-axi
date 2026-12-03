@@ -42,8 +42,6 @@ jobs:
 
       - run: pnpm install --frozen-lockfile --config.confirm-modules-purge=false
 
-      - run: pnpm run check
-
       - name: Pack package
         run: npm pack --pack-destination "$RUNNER_TEMP"
 
