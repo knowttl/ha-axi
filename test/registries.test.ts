@@ -5,7 +5,7 @@ import { decode } from "@toon-format/toon";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, loadFixture, startFakeHa, type WsReply } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { type CliPool, isolatedEnv, runCli as spawnCli, startCliPool, writeLog, writeProfile } from "./support/run.ts";
 
 const CANARY = "canary-registries-token-8d1";
 const record = z.record(z.string(), z.unknown());
@@ -19,8 +19,8 @@ const areaCreated = record.parse(writes.area_create.result);
 const floorCreated = record.parse(writes.floor_create.result);
 
 let home = "";
-let compileCache = "";
 let sharedFake: FakeHa | undefined;
+let pool: CliPool | undefined;
 const wsHandlers: Record<string, WsReply> = {};
 let rows: Record<string, Record<string, unknown>[]> = {};
 
@@ -30,14 +30,15 @@ function resetWs(next: Readonly<Record<string, WsReply>> = {}): void {
 }
 
 beforeAll(async () => {
-  compileCache = mkdtempSync(join(tmpdir(), "ha-axi-compile-cache-"));
   sharedFake = await startFakeHa({ token: CANARY, routes: {}, ws: wsHandlers });
+  pool = await startCliPool({ ...process.env, NODE_EXTRA_CA_CERTS: sharedFake.caFile });
 });
 
 afterAll(async () => {
+  await pool?.close();
+  pool = undefined;
   await sharedFake?.close();
   sharedFake = undefined;
-  rmSync(compileCache, { recursive: true, force: true });
 });
 
 beforeEach(() => {
@@ -54,6 +55,11 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
+const runCli = (args: readonly string[], callEnv?: NodeJS.ProcessEnv, input?: string | Buffer) => {
+  if (pool === undefined) throw new Error("CLI pool not initialized");
+  return pool.run(args, callEnv, input);
+};
+
 const ok = (id: number, result: unknown) => ({ id, type: "result", success: true, result });
 const listing = (name: string): WsReply => ({ frames: (id) => [ok(id, rows[name] ?? [])] });
 const sends = (ha: FakeHa) => ha.messages.map((message) => record.parse(message)).filter(({ type }) => String(type).startsWith("config/")).map((message) => Object.fromEntries(Object.entries(message).filter(([key]) => key !== "id")));
@@ -69,7 +75,7 @@ function serve(ws: Record<string, WsReply>, operations: readonly string[] = ["re
 }
 
 const env = (ha: FakeHa, extra: Readonly<Record<string, string>> = {}) =>
-  isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile, NODE_COMPILE_CACHE: compileCache, ...extra });
+  isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile, ...extra });
 const journal = (): string[] =>
   existsSync(writeLog(home))
     ? readFileSync(writeLog(home), "utf8").split("\n").filter((line) => line !== "").map((line) => {
@@ -138,12 +144,12 @@ describe("registries list", () => {
       expected: { count: 1, areas: [{ area_id: "living_room", name: "Living Room", floor_id: "main_floor", labels: "holiday" }] },
     },
     { args: ["floors", "list"], name: "floors", rows: [floorCreated, { floor_id: "basement", name: "Basement", level: -1, icon: null, aliases: [] }], expected: { count: 2, floors: [{ floor_id: "basement", name: "Basement", level: -1 }, { floor_id: "ha_axi_probe_floor", name: "ha_axi_probe_floor", level: 1 }] } },
-    { args: ["labels", "list"], name: "labels", rows: [labelCreated], expected: { count: 1, labels: [{ label_id: "ha_axi_probe_label", name: "ha_axi_probe_label", color: "blue", description: "Temporary probe label" }] } },
-  ])("lists $args", async ({ args, name, rows: registry, expected }) => {
+    { args: ["labels", "list"], name: "labels", rows: [labelCreated], expected: { count: 1, labels: [{ label_id: "ha_axi_probe_label", name: "ha_axi_probe_label", color: "blue", description: "Temporary probe label" }] }, spawn: true },
+  ])("lists $args", async ({ args, name, rows: registry, expected, spawn }) => {
     const type = `config/${name === "entities" ? "entity" : name.slice(0, -1)}_registry/list`;
     rows[type] = registry;
     const ha = await serve({ [type]: listing(type) });
-    const run = await runCli(["registries", ...args], env(ha));
+    const run = await (spawn === true ? spawnCli : runCli)(["registries", ...args], env(ha));
     expect(run.code).toBe(0);
     expect(decode(run.stdout)).toMatchObject(expected);
     expect(commands(ha)).toEqual([type]);
@@ -181,12 +187,12 @@ describe("registries label, area and floor writes", () => {
   it("refuses to create a label whose name is already in use", async () => {
     rows["config/label_registry/list"] = [labelCreated];
     const ha = await serve({ "config/label_registry/list": listing("config/label_registry/list") });
-    const run = await runCli(["registries", "labels", "create", "--stdin"], env(ha), JSON.stringify({ name: "HA_AXI_PROBE_LABEL" }));
+    const run = await spawnCli(["registries", "labels", "create", "--stdin"], env(ha), JSON.stringify({ name: "HA_AXI_PROBE_LABEL" }));
     expect([run.code, failure(run.stdout).code]).toEqual([5, "ALREADY_EXISTS"]);
     expect(commands(ha)).toEqual(["config/label_registry/list"]);
   });
 
-  it("rejects a label update whose preview is stale and applies a fresh one", async () => {
+  it("rejects an update whose preview is stale, applies a fresh one and detects a readback mismatch", async () => {
     const type = "config/label_registry";
     const updated = { ...labelCreated, description: "Updated temporary probe label" };
     rows[`${type}/list`] = [labelCreated];
@@ -207,15 +213,9 @@ describe("registries label, area and floor writes", () => {
     const run = await apply(args, ha, fresh.confirm, input);
     expect([run.code, decode(run.stdout)]).toMatchObject([0, { outcome: "executed_verified" }]);
     expect(sends(ha).filter(({ type: name }) => name === `${type}/update`)).toEqual([{ type: `${type}/update`, label_id: "ha_axi_probe_label", description: "Updated temporary probe label" }]);
-  });
 
-  it("reports READBACK_MISMATCH when a label update does not persist", async () => {
-    const type = "config/label_registry";
-    const updated = { ...labelCreated, description: "Updated temporary probe label" };
     rows[`${type}/list`] = [labelCreated];
     const lying = await serve({ [`${type}/list`]: listing(`${type}/list`), [`${type}/update`]: { frames: (id) => [ok(id, updated)] } });
-    const input = JSON.stringify({ description: "Updated temporary probe label" });
-    const args = ["registries", "labels", "update", "ha_axi_probe_label", "--stdin"];
     const again = await confirmFor(args, lying, input);
     const mismatch = await apply(args, lying, again.confirm, input);
     expect([mismatch.code, failure(mismatch.stdout).code]).toEqual([6, "READBACK_MISMATCH"]);
