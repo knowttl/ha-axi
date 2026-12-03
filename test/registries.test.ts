@@ -2,10 +2,10 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decode } from "@toon-format/toon";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, loadFixture, startFakeHa, type WsReply } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { type CliPool, isolatedEnv, startCliPool, writeLog, writeProfile } from "./support/run.ts";
 
 const CANARY = "canary-registries-token-8d1";
 const record = z.record(z.string(), z.unknown());
@@ -19,29 +19,59 @@ const areaCreated = record.parse(writes.area_create.result);
 const floorCreated = record.parse(writes.floor_create.result);
 
 let home = "";
-let fake: FakeHa | undefined;
+let sharedFake: FakeHa | undefined;
+let pool: CliPool | undefined;
+const wsHandlers: Record<string, WsReply> = {};
 let rows: Record<string, Record<string, unknown>[]> = {};
+
+function resetWs(next: Readonly<Record<string, WsReply>> = {}): void {
+  for (const key of Object.keys(wsHandlers)) Reflect.deleteProperty(wsHandlers, key);
+  Object.assign(wsHandlers, next);
+}
+
+beforeAll(async () => {
+  sharedFake = await startFakeHa({ token: CANARY, routes: {}, ws: wsHandlers });
+  pool = await startCliPool({ ...process.env, NODE_EXTRA_CA_CERTS: sharedFake.caFile });
+});
+
+afterAll(async () => {
+  await pool?.close();
+  pool = undefined;
+  await sharedFake?.close();
+  sharedFake = undefined;
+});
 
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "ha-axi-registries-"));
   rows = {};
+  resetWs();
+  if (sharedFake !== undefined) {
+    sharedFake.requests.length = 0;
+    sharedFake.messages.length = 0;
+  }
 });
 
-afterEach(async () => {
-  await fake?.close();
-  fake = undefined;
+afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
+
+const runCli = (args: readonly string[], callEnv?: NodeJS.ProcessEnv, input?: string | Buffer) => {
+  if (pool === undefined) throw new Error("CLI pool not initialized");
+  return pool.run(args, callEnv, input);
+};
 
 const ok = (id: number, result: unknown) => ({ id, type: "result", success: true, result });
 const listing = (name: string): WsReply => ({ frames: (id) => [ok(id, rows[name] ?? [])] });
 const sends = (ha: FakeHa) => ha.messages.map((message) => record.parse(message)).filter(({ type }) => String(type).startsWith("config/")).map((message) => Object.fromEntries(Object.entries(message).filter(([key]) => key !== "id")));
 const commands = (ha: FakeHa) => sends(ha).map(({ type }) => String(type));
 
-async function serve(ws: Record<string, WsReply>, operations: readonly string[] = ["registries.write", "registries.delete"]): Promise<FakeHa> {
-  fake = await startFakeHa({ token: CANARY, routes: {}, ws });
-  writeProfile(home, fake.origin, { allowWrites: true, operations });
-  return fake;
+function serve(ws: Record<string, WsReply>, operations: readonly string[] = ["registries.write", "registries.delete"]): Promise<FakeHa> {
+  if (sharedFake === undefined) throw new Error("FakeHa not initialized");
+  resetWs(ws);
+  sharedFake.requests.length = 0;
+  sharedFake.messages.length = 0;
+  writeProfile(home, sharedFake.origin, { allowWrites: true, operations });
+  return Promise.resolve(sharedFake);
 }
 
 const env = (ha: FakeHa, extra: Readonly<Record<string, string>> = {}) =>
