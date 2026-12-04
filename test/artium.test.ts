@@ -97,7 +97,8 @@ describe("opt-in Artium check", () => {
   const fakeArtium = (exitCode: number, checkout = dir): string => {
     mkdirSync(join(checkout, "tools/inventories"), { recursive: true });
     writeFileSync(join(checkout, "tools/inventories/ha-axi.json"), "{}\n");
-    writeFileSync(join(checkout, "package.json"), JSON.stringify({ private: true, scripts: { check: `node -e "process.exit(${String(exitCode)})"` } }));
+    const { packageManager } = z.object({ packageManager: z.string() }).parse(shippedJson("package.json"));
+    writeFileSync(join(checkout, "package.json"), JSON.stringify({ private: true, packageManager, scripts: { check: `node -e "process.exit(${String(exitCode)})"` } }));
     return checkout;
   };
 
