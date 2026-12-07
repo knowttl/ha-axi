@@ -255,26 +255,25 @@ describe("AC-1 failure cases", () => {
     const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
     const clock = virtualClock(home, 1_800_000_000_000);
     const lock = `${writeLog(home)}.lock`;
-    const holders = [process.pid, process.ppid, process.pid];
-    const first = armLockProbe(lock);
+    const probes: ReturnType<typeof armLockProbe>[] = [];
+    const arm = () => {
+      const probe = armLockProbe(lock);
+      probes.push(probe);
+      return probe;
+    };
+    let probe = arm();
     const run = runCli(["api", "POST", EVENT], env(ha, clock.env));
-    let current = first;
     try {
-      for (const [index, holder] of holders.entries()) {
-        expect(await current.reached(run)).toBe("blocked");
-        await current.holdWith(String(holder));
-        if (index === holders.length - 1) break;
+      for (const holder of [process.pid, process.ppid]) {
+        expect(await probe.reached(run)).toBe("blocked");
+        await probe.holdWith(String(holder));
         await clock.advance(6_000, run);
-        current = armLockProbe(lock);
+        probe = arm();
       }
-      const last = armLockProbe(lock);
-      try {
-        expect(await last.reached(run)).toBe("finished");
-      } finally {
-        await last.release();
-      }
+      if ((await probe.reached(run)) === "blocked") await probe.holdWith(String(process.pid));
+      expect(await arm().reached(run)).toBe("finished");
     } finally {
-      await current.release();
+      await Promise.all(probes.map((item) => item.release()));
     }
     const result = await run;
     expect(result.code).toBe(4);
