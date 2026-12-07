@@ -9,7 +9,7 @@ import type { RestRequest, RestResponse, Session } from "../transport/rest.ts";
 import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
 import { checkRequestId, replay, statusHelp, unknownWrite } from "./coordinator.ts";
 import { canonicalJson, sha256 } from "./digest.ts";
-import { type Entry, type Intent, Journal, OUTCOME_LOCK_WAIT_MS, type Outcome } from "./journal.ts";
+import { type Entry, type Intent, Journal, type Outcome } from "./journal.ts";
 
 export type RawContext = {
   readonly host: Host;
@@ -72,17 +72,14 @@ async function logged<T>(
   const claimed = await journal.locked(() => Promise.resolve(claim(journal, context, redactor.text(label), requestHash)));
   if ("previous" in claimed) return { replayed: replay(claimed.previous) };
   const { intent } = claimed;
-  const record = (outcome: Outcome, error?: AxiError): Promise<void> => {
-    return journal.locked(() => {
-      journal.append({
-        kind: "outcome",
-        entryId: intent.entryId,
-        outcome,
-        ...(error === undefined ? {} : { code: error.code, message: error.message }),
-        timestamp: new Date().toISOString(),
-      });
-      return Promise.resolve();
-    }, OUTCOME_LOCK_WAIT_MS);
+  const record = (outcome: Outcome, error?: AxiError): void => {
+    journal.append({
+      kind: "outcome",
+      entryId: intent.entryId,
+      outcome,
+      ...(error === undefined ? {} : { code: error.code, message: error.message }),
+      timestamp: new Date().toISOString(),
+    });
   };
   let result: T;
   try {
@@ -91,8 +88,8 @@ async function logged<T>(
     if (!(error instanceof AxiError)) throw error;
     const unknown = outcomeUnknown(error);
     try {
-      if (unknown) await record("unknown_outcome");
-      else await record("failed", error);
+      if (unknown) record("unknown_outcome");
+      else record("failed", error);
     } catch {
       throw unknown ? error : unknownWrite(intent, "the outcome could not be journaled");
     }
@@ -100,7 +97,7 @@ async function logged<T>(
   }
   const rejected = rejection(result);
   try {
-    await record(rejected === undefined ? "executed_unverified" : "failed", rejected);
+    record(rejected === undefined ? "executed_unverified" : "failed", rejected);
   } catch {
     throw unknownWrite(intent, "the outcome could not be journaled");
   }

@@ -8,7 +8,6 @@ import type { PrivateFiles } from "../credentials/private-file.ts";
 import { type Redactor, redactPayload } from "../credentials/redact.ts";
 
 const LOCK_WAIT_MS = 10_000;
-export const OUTCOME_LOCK_WAIT_MS = 90_000;
 const LOCK_RETRY_MS = 25;
 
 export const OUTCOMES = ["executed_verified", "executed_unverified", "executed_mismatch", "unknown_outcome", "failed"] as const;
@@ -73,18 +72,13 @@ export class Journal {
     this.#files.append(this.path, this.#defaultDirectory, JSON.stringify(redactPayload(record, this.#redactor)));
   }
 
-  async locked<T>(action: () => Promise<T>, waitMs: number = LOCK_WAIT_MS): Promise<T> {
+  async locked<T>(action: () => Promise<T>): Promise<T> {
     const lock = `${this.path}.lock`;
     this.#files.ensureDirectory(dirname(this.path), this.#defaultDirectory);
-    let deadline = Date.now() + waitMs;
-    let seen: number | "unknown" | undefined;
+    const deadline = Date.now() + LOCK_WAIT_MS;
     for (;;) {
       const holder = acquire(lock);
       if (holder === undefined) break;
-      if (holder !== seen) {
-        seen = holder;
-        deadline = Date.now() + waitMs;
-      }
       if (holder !== "unknown" && !alive(holder)) {
         rmSync(lock, { force: true });
         continue;
