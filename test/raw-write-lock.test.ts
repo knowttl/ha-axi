@@ -12,6 +12,7 @@ import { z } from "zod";
 import { gate, startFakeHa } from "./support/fake-ha.ts";
 
 const line = z.looseObject({ kind: z.string(), outcome: z.string().optional() });
+const NOTHING_SENT: unknown = expect.stringContaining("nothing was sent");
 const TOKEN = "synthetic-node-token";
 
 function layout() {
@@ -53,7 +54,7 @@ describe("journal lock under injected timing", () => {
         })
         .catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(AxiError);
-      expect(refusal).toMatchObject({ code: "WRITE_DISABLED", message: expect.stringContaining("nothing was sent") });
+      expect(refusal).toMatchObject({ code: "WRITE_DISABLED", message: NOTHING_SENT });
       expect(pauses).toEqual([0, 9_999]);
       expect(ran).toBe(false);
     } finally {
