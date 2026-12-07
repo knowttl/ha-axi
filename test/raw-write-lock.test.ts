@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { setImmediate as yieldTurn } from "node:timers/promises";
 import { AxiError } from "../src/core/credentials/errors.ts";
 import { PrivateFiles } from "../src/core/credentials/private-file.ts";
 import { Redactor } from "../src/core/credentials/redact.ts";
@@ -110,6 +109,7 @@ describe("raw outcome appends", () => {
       initial = await holdLock(lock);
       let outcomePhase = false;
       let released = 0;
+      const first = initial;
       let intentPauses = 0;
       let outcomeWaits = 0;
       const timing = {
@@ -121,14 +121,8 @@ describe("raw outcome appends", () => {
             return;
           }
           intentPauses += 1;
-          const current = initial;
-          initial = undefined;
-          if (current === undefined) {
-            await yieldTurn();
-            return;
-          }
           released += 1;
-          await current.release();
+          await first.release();
         },
       };
       const context = {
@@ -140,8 +134,11 @@ describe("raw outcome appends", () => {
         lockTiming: timing,
       };
       const urls = [0, 1, 2].map((index) => `/api/events/probe_${String(index)}`);
-      const writes = urls.map((path) => passthroughRest(context, { method: "POST", path }));
-      await Promise.all(urls.map((path) => ha.requested((request) => request.url === path)));
+      const writes: ReturnType<typeof passthroughRest>[] = [];
+      for (const path of urls) {
+        writes.push(passthroughRest(context, { method: "POST", path }));
+        await ha.requested((request) => request.url === path);
+      }
       outcomePhase = true;
       later = await holdLock(lock);
       held.open();
