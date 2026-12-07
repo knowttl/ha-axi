@@ -1,14 +1,12 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { constants, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, gate, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
-import { virtualClock } from "./support/virtual-clock.ts";
 
 const CANARY = 'canary"rawlog/tok+3';
 const EVENT = "/api/events/ha_axi_probe";
@@ -43,55 +41,6 @@ function journal(): z.infer<typeof line>[] {
   const path = writeLog(home);
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8").split("\n").filter((entry) => entry !== "").map((entry) => line.parse(JSON.parse(entry)));
-}
-
-function liveProcesses(count: number): ChildProcess[] {
-  return Array.from({ length: count }, () => spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] }));
-}
-
-function holdLock(lock: string, holder: ChildProcess): void {
-  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
-  writeFileSync(`${lock}.holder`, String(holder.pid));
-  renameSync(`${lock}.holder`, lock);
-}
-
-let probeCount = 0;
-
-function armLockProbe(lock: string) {
-  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
-  const keep = `${lock}.keep${String((probeCount += 1))}`;
-  execFileSync("mkfifo", [`${lock}.next`]);
-  linkSync(`${lock}.next`, keep);
-  renameSync(`${lock}.next`, lock);
-  const opened = open(lock, "w");
-  let closed = false;
-  return {
-    reached: async (run: Promise<unknown>) => await Promise.race([opened.then(() => "blocked" as const), run.then(() => "finished" as const)]),
-    holdWith: async (holder: ChildProcess): Promise<void> => {
-      holdLock(lock, holder);
-      const writer = await opened;
-      await writer.writeFile(String(holder.pid));
-      closed = true;
-      await writer.close();
-    },
-    release: async (): Promise<void> => {
-      if (!closed) {
-        closed = true;
-        const reader = await open(keep, constants.O_RDONLY | constants.O_NONBLOCK);
-        await (await opened).close();
-        await reader.close();
-      }
-      rmSync(keep, { force: true });
-    },
-  };
-}
-
-async function settled(finished: Promise<unknown>, clock: ReturnType<typeof virtualClock>, stepMs: number): Promise<boolean> {
-  for (let step = 0; step < 200; step += 1) {
-    const done = await Promise.race([finished.then(() => true), clock.advance(stepMs, finished).then(() => false, () => true)]);
-    if (done) return true;
-  }
-  return false;
 }
 
 const callService: WsReply = { frames: (id) => [{ id, type: "result", success: true, result: { context: { id: "ctx" } } }] };
@@ -237,108 +186,25 @@ describe("AC-1 failure cases", () => {
     expect(ha.messages.filter((message) => z.looseObject({ type: z.string() }).parse(message).type === "call_service")).toHaveLength(1);
   });
 
-  it("records a dispatched raw outcome while another process holds the journal lock", async () => {
-    const held = gate();
-    const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED, until: held.closed } });
-    const clock = virtualClock(home, 1_800_000_000_000);
-    const run = runCli(["api", "POST", EVENT], env(ha, clock.env));
-    const [holder] = liveProcesses(1);
-    const lock = `${writeLog(home)}.lock`;
-    try {
-      await ha.requested((request) => request.method === "POST" && request.url === EVENT);
-      if (holder === undefined) throw new Error("no holder");
-      holdLock(lock, holder);
-      held.open();
-      expect(await settled(run, clock, 10_000)).toBe(true);
-      const result = await run;
-      expect(result.code, result.stdout).toBe(0);
-      expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
-      expect(readFileSync(lock, "utf8")).toBe(String(holder.pid));
-    } finally {
-      holder?.kill("SIGKILL");
-      rmSync(lock, { force: true });
-      await run;
-    }
-  });
-
-  it("appends every outcome whole when raw and dedicated writes finish while another process holds the lock", async () => {
-    const held = gate();
+  it("appends whole entries when raw and dedicated writes run concurrently", async () => {
     const ha = await serve({
-      "POST /api/events/*": { json: EVENT_FIRED, until: held.closed },
-      "GET /api/states/sensor.p0": { json: { ...ON, entity_id: "sensor.p0" } },
-      "GET /api/states/sensor.p1": { json: { ...ON, entity_id: "sensor.p1" } },
-      "POST /api/states/sensor.p0": { json: { ...ON, entity_id: "sensor.p0" }, until: held.closed },
-      "POST /api/states/sensor.p1": { json: { ...ON, entity_id: "sensor.p1" }, until: held.closed },
+      [`POST ${EVENT}`]: { json: EVENT_FIRED },
+      "GET /api/states/sensor.probe": { json: ON },
+      "POST /api/states/sensor.probe": { json: ON },
     });
     writeProfile(home, ha.origin, { allowWrites: true, operations: ["states.set"] });
     const base = isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile });
-    const dedicated = ["sensor.p0", "sensor.p1"];
-    const confirms = await Promise.all(dedicated.map(async (entity) => {
-      const preview = await runCli(["states", "set", entity, "on"], base);
-      return z.object({ confirm: z.string() }).parse(decode(preview.stdout)).confirm;
-    }));
-    const clock = virtualClock(home);
-    const running = { ...base, ...clock.env };
-    const runs = [
-      ...[0, 1].map((index) => runCli(["api", "POST", `/api/events/ha_axi_probe_${String(index)}`], running)),
-      ...dedicated.map((entity, index) => runCli(["states", "set", entity, "on", "--execute", "--confirm", confirms[index] ?? "", "--request-id", `dedicated-${String(index)}`], running)),
-    ];
-    const all = Promise.all(runs);
-    const [holder] = liveProcesses(1);
-    const lock = `${writeLog(home)}.lock`;
-    try {
-      await Promise.all([
-        ...[0, 1].map((index) => ha.requested((request) => request.method === "POST" && request.url === `/api/events/ha_axi_probe_${String(index)}`)),
-        ...dedicated.map((entity) => ha.requested((request) => request.method === "POST" && request.url === `/api/states/${entity}`)),
-      ]);
-      if (holder === undefined) throw new Error("no holder");
-      holdLock(lock, holder);
-      held.open();
-      expect(await settled(all, clock, 10_000)).toBe(true);
-      expect((await all).map((run) => run.code)).toEqual([0, 0, 0, 0]);
-    } finally {
-      holder?.kill("SIGKILL");
-      rmSync(lock, { force: true });
-      await all;
-    }
-    const entries = readFileSync(writeLog(home), "utf8").split("\n").map((entry) => line.parse(JSON.parse(entry)));
-    expect(entries.map((entry) => entry.kind).sort()).toEqual([...Array.from({ length: 4 }, () => "intent"), ...Array.from({ length: 4 }, () => "outcome")]);
-    expect(entries.filter((entry) => entry.kind === "outcome").map((entry) => String(entry["outcome"]).startsWith("executed_"))).toEqual([true, true, true, true]);
-  });
-
-  it("refuses at the fixed acquisition deadline under successive live holders and sends nothing", async () => {
-    const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
-    const clock = virtualClock(home, 1_800_000_000_000);
-    const lock = `${writeLog(home)}.lock`;
-    const holders = liveProcesses(3);
-    const probes = [armLockProbe(lock)];
-    const run = runCli(["api", "POST", EVENT], env(ha, clock.env));
-    try {
-      let done = false;
-      for (let turn = 0; turn < 8; turn += 1) {
-        const probe = probes[turn];
-        if (probe === undefined) break;
-        if ((await probe.reached(run)) === "finished") {
-          done = true;
-          break;
-        }
-        const holder = holders[turn % holders.length];
-        if (holder !== undefined) await probe.holdWith(holder);
-        await clock.advance(6_000, run).catch(() => undefined);
-        probes.push(armLockProbe(lock));
-      }
-      expect(done).toBe(true);
-    } finally {
-      for (const probe of probes) await probe.release();
-      for (const holder of holders) holder.kill("SIGKILL");
-      rmSync(lock, { force: true });
-    }
-    const result = await run;
-    expect(result.code).toBe(4);
-    expect(result.stdout).toContain("code: WRITE_DISABLED");
-    expect(result.stdout).toContain("nothing was sent");
-    expect(ha.requests).toEqual([]);
-    expect(existsSync(writeLog(home))).toBe(false);
+    const preview = await runCli(["states", "set", "sensor.probe", "on"], base);
+    const confirm = z.object({ confirm: z.string() }).parse(decode(preview.stdout)).confirm;
+    const runs = await Promise.all([
+      ...Array.from({ length: 5 }, () => runCli(["api", "POST", EVENT], base)),
+      ...Array.from({ length: 5 }, (_unused, index) => runCli(["states", "set", "sensor.probe", "on", "--execute", "--confirm", confirm, "--request-id", `dedicated-${String(index)}`], base)),
+    ]);
+    expect(runs.map((run) => run.code)).toEqual(Array.from({ length: 10 }, () => 0));
+    const raw = readFileSync(writeLog(home), "utf8").split("\n").filter((entry) => entry !== "");
+    expect(raw.map((entry) => line.parse(JSON.parse(entry)).kind).sort()).toEqual([...Array.from({ length: 10 }, () => "intent"), ...Array.from({ length: 10 }, () => "outcome")]);
+    const intents = raw.map((entry) => line.parse(JSON.parse(entry))).filter((entry) => entry.kind === "intent");
+    expect(intents.filter((entry) => entry["target"] === `POST ${EVENT}`)).toHaveLength(5);
   });
 
   it.each([

@@ -44,7 +44,7 @@
     "registry:check": "node scripts/registry.ts",
     "rule-proofs": "node scripts/rule-proofs.ts",
     "check:artium": "node scripts/artium.ts",
-    "test": "vitest run",
+    "test": "vitest run && node --test test/raw-write-lock.nodetest.ts",
     "test:selective": "pnpm run check",
     "prepack": "pnpm run build"
   },

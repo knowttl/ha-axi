@@ -9,8 +9,10 @@ import { PrivateFiles } from "../src/core/credentials/private-file.ts";
 import { Redactor } from "../src/core/credentials/redact.ts";
 import { Journal } from "../src/core/writes/journal.ts";
 import { passthroughRest } from "../src/core/writes/passthrough.ts";
+import { z } from "zod";
 import { gate, startFakeHa } from "./support/fake-ha.ts";
 
+const line = z.looseObject({ kind: z.string(), outcome: z.string().optional() });
 const TOKEN = "synthetic-node-token";
 
 function layout() {
@@ -25,8 +27,8 @@ function holdLock(lock: string, pid: number): void {
   renameSync(`${lock}.holder`, lock);
 }
 
-describe("journal lock under injected timing", () => {
-  it("refuses at exactly the fixed ten second deadline under successive live holders", async () => {
+void describe("journal lock under injected timing", () => {
+  void it("refuses at exactly the fixed ten second deadline under successive live holders", async () => {
     const { home, lock, host } = layout();
     try {
       const holders = [process.pid, process.ppid, process.pid, process.ppid, process.pid];
@@ -60,8 +62,8 @@ describe("journal lock under injected timing", () => {
   });
 });
 
-describe("raw outcome appends", () => {
-  it("record every outcome whole while a live process holds the journal lock", async () => {
+void describe("raw outcome appends", () => {
+  void it("record every outcome whole while a live process holds the journal lock", async () => {
     const { home, log, lock, host } = layout();
     const held = gate();
     const ha = await startFakeHa({ token: TOKEN, routes: { "POST /api/events/*": { json: { message: "fired" }, until: held.closed } }, tls: false });
@@ -95,7 +97,7 @@ describe("raw outcome appends", () => {
       const results = await Promise.all(writes);
       assert.ok(released >= 1);
       assert.equal(results.every((result) => "entryId" in result), true);
-      const entries = readFileSync(log, "utf8").split("\n").map((entry) => JSON.parse(entry) as { kind: string; outcome?: string });
+      const entries = readFileSync(log, "utf8").split("\n").map((entry) => line.parse(JSON.parse(entry)));
       assert.deepEqual(entries.map((entry) => entry.kind).sort(), ["intent", "intent", "intent", "outcome", "outcome", "outcome"]);
       assert.deepEqual(entries.flatMap((entry) => (entry.kind === "outcome" ? [entry.outcome] : [])), ["executed_unverified", "executed_unverified", "executed_unverified"]);
       assert.equal(readFileSync(lock, "utf8"), String(process.ppid));

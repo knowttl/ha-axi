@@ -9,7 +9,7 @@ import type { RestRequest, RestResponse, Session } from "../transport/rest.ts";
 import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
 import { checkRequestId, replay, statusHelp, unknownWrite } from "./coordinator.ts";
 import { canonicalJson, sha256 } from "./digest.ts";
-import { type Entry, type Intent, Journal, type Outcome } from "./journal.ts";
+import { type Entry, type Intent, Journal, type LockTiming, type Outcome } from "./journal.ts";
 
 export type RawContext = {
   readonly host: Host;
@@ -18,6 +18,7 @@ export type RawContext = {
   readonly session: Session;
   readonly readOnly: boolean;
   readonly requestId?: string | undefined;
+  readonly lockTiming?: LockTiming | undefined;
 };
 export type Replayed = { readonly replayed: Record<string, unknown> };
 export type Logged<T> = { readonly result: T; readonly entryId: string };
@@ -67,7 +68,7 @@ async function logged<T>(
   requireWriteEnabled(context.readOnly, label);
   const { redactor } = context;
   checkRequestId(context.requestId, redactor);
-  const journal = new Journal(context.host, context.files, redactor);
+  const journal = new Journal(context.host, context.files, redactor, context.lockTiming);
   const requestHash = sha256(canonicalJson({ origin: context.session.origin, normalizedRequest }));
   const claimed = await journal.locked(() => Promise.resolve(claim(journal, context, redactor.text(label), requestHash)));
   if ("previous" in claimed) return { replayed: replay(claimed.previous) };
