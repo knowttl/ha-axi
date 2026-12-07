@@ -72,13 +72,16 @@ async function logged<T>(
   const claimed = await journal.locked(() => Promise.resolve(claim(journal, context, redactor.text(label), requestHash)));
   if ("previous" in claimed) return { replayed: replay(claimed.previous) };
   const { intent } = claimed;
-  const record = (outcome: Outcome, error?: AxiError): void => {
-    journal.append({
-      kind: "outcome",
-      entryId: intent.entryId,
-      outcome,
-      ...(error === undefined ? {} : { code: error.code, message: error.message }),
-      timestamp: new Date().toISOString(),
+  const record = (outcome: Outcome, error?: AxiError): Promise<void> => {
+    return journal.locked(() => {
+      journal.append({
+        kind: "outcome",
+        entryId: intent.entryId,
+        outcome,
+        ...(error === undefined ? {} : { code: error.code, message: error.message }),
+        timestamp: new Date().toISOString(),
+      });
+      return Promise.resolve();
     });
   };
   let result: T;
@@ -88,8 +91,8 @@ async function logged<T>(
     if (!(error instanceof AxiError)) throw error;
     const unknown = outcomeUnknown(error);
     try {
-      if (unknown) record("unknown_outcome");
-      else record("failed", error);
+      if (unknown) await record("unknown_outcome");
+      else await record("failed", error);
     } catch {
       throw unknown ? error : unknownWrite(intent, "the outcome could not be journaled");
     }
@@ -97,7 +100,7 @@ async function logged<T>(
   }
   const rejected = rejection(result);
   try {
-    record(rejected === undefined ? "executed_unverified" : "failed", rejected);
+    await record(rejected === undefined ? "executed_unverified" : "failed", rejected);
   } catch {
     throw unknownWrite(intent, "the outcome could not be journaled");
   }

@@ -86,6 +86,7 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   if (method === "CONNECT") throw new AxiError("INVALID_ARGUMENT", "CONNECT is unavailable for raw REST requests");
   const file = values["body-file"];
   const target = classifyRest(method, raw, file !== undefined || values.stdin === true);
+  if (target.kind !== "write") rejectReadRequestId(values["request-id"]);
   const query = pairs(values.query, "=", "--query");
   const headers = pairs(values.header, ":", "--header");
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --body-file and --stdin");
@@ -103,7 +104,6 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
     if ("replayed" in sent) return { request: `${method} ${target.path}`, ...sent.replayed };
     ({ result: response, entryId } = sent);
   } else {
-    rejectReadRequestId(requestId);
     response = target.kind === "read-get"
       ? await readRest(session, { ...base, method: "GET", path: target.path })
       : await readRest(session, { ...base, method: "POST", path: target.path });
@@ -126,6 +126,7 @@ const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) =>
   const [type = ""] = positionals;
   const payload = (await readPayload(values, stdin, "raw")) ?? {};
   const target = classifyWs(type, payload);
+  if (target.kind === "read") rejectReadRequestId(values["request-id"]);
   const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
@@ -134,7 +135,6 @@ const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) =>
   let entryId: string | undefined;
   let reply: WsResult;
   if (target.kind === "read") {
-    rejectReadRequestId(requestId);
     reply = await readWs(session, { ...request, type: target.type });
   } else {
     const sent = await passthroughWs({ host, files, redactor, session, readOnly: selection.readOnly, requestId }, request);

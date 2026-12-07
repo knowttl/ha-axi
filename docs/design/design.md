@@ -170,8 +170,8 @@ They normalize and validate inputs, refuse deferred families for all methods, th
 Every other allowed request is classified as a write.
 After resolving credentials and before opening a connection, the CLI checks whether `HA_AXI_READ_ONLY` is `true` or `1` and returns `WRITE_DISABLED` (exit `4`) for writes in that mode.
 Raw calls never enter the write coordinator: no grant check, preview or confirmation digest.
-Raw writes are `api` calls with a method other than `GET` or an allowlisted `POST`, and `ws` calls the classifier marks as writes.
-After the read-only check passes, each raw write appends a redacted `intent` entry to `writes.log` under the existing journal lock before dispatch, then an `outcome` entry after it, so `ha-axi writes status <entryId>` and `ha-axi writes pending` work for raw writes.
+Raw writes are the `api` and `ws` calls the classifier marks as writes: every `api` call outside the closed read-safe allowlist (including a `GET` outside it or with a body) and every `ws` call outside the read-safe types.
+After the read-only check passes, each raw write appends a redacted `intent` entry to `writes.log` under the existing journal lock before dispatch, then an `outcome` entry after it, also under that lock, so `ha-axi writes status <entryId>` and `ha-axi writes pending` work for raw writes.
 The entry uses the dedicated-write fields (`entryId`, optional `requestId`, `target`, `origin`, `requestHash`, `timestamp`) and omits `grantId` and `digest`, which raw calls do not have.
 The target is `<METHOD> <path>` for `api` and `WebSocket command <type>` for `ws`, redacted like every journal entry.
 The outcome is `executed_unverified` when Home Assistant acknowledges the write (HTTP 2xx or WebSocket `success: true`), `failed` for a vendor rejection or a failure before dispatch, and `unknown_outcome` for a timeout or a lost connection after dispatch.
