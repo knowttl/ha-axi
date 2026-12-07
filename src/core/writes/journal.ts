@@ -83,16 +83,16 @@ export class Journal {
     const deadline = this.#timing.now() + LOCK_WAIT_MS;
     for (;;) {
       const holder = acquire(lock);
-      if (holder === undefined) break;
+      if (holder === undefined) {
+        if (this.#timing.now() < deadline) break;
+        rmSync(lock, { force: true });
+        throw refusal(lock, holder);
+      }
       if (holder !== "unknown" && !alive(holder)) {
         rmSync(lock, { force: true });
         continue;
       }
-      if (this.#timing.now() >= deadline) {
-        throw new AxiError("WRITE_DISABLED", `${lock} is held by another ha-axi write${holder === "unknown" ? "" : ` (process ${String(holder)})`}; nothing was sent`, [
-          "Wait for that write to finish, or remove the lock file once no ha-axi process is running",
-        ]);
-      }
+      if (this.#timing.now() >= deadline) throw refusal(lock, holder);
       await this.#timing.pause(LOCK_RETRY_MS);
     }
     try {
@@ -101,6 +101,13 @@ export class Journal {
       rmSync(lock, { force: true });
     }
   }
+}
+
+function refusal(lock: string, holder: number | "unknown" | undefined): AxiError {
+  const detail = holder === undefined ? "was not acquired before the deadline" : `is held by another ha-axi write${holder === "unknown" ? "" : ` (process ${String(holder)})`}`;
+  return new AxiError("WRITE_DISABLED", `${lock} ${detail}; nothing was sent`, [
+    "Wait for that write to finish, or remove the lock file once no ha-axi process is running",
+  ]);
 }
 
 function acquire(lock: string): number | "unknown" | undefined {
