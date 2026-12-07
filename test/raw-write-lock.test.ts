@@ -53,8 +53,9 @@ describe("journal lock under injected timing", () => {
           return Promise.resolve();
         })
         .catch(refusal);
+      const holderMessage: unknown = expect.stringContaining(`process ${String(pids[2])}`);
       expect(failure).toBeInstanceOf(AxiError);
-      expect(failure).toMatchObject({ code: "WRITE_DISABLED", message: expect.stringContaining(`process ${String(pids[2])}`) });
+      expect(failure).toMatchObject({ code: "WRITE_DISABLED", message: holderMessage });
       expect(new Set(pids).size).toBe(3);
       expect(pauses).toEqual([0, 9_999]);
       expect(ran).toBe(false);

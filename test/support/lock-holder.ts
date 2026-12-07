@@ -18,11 +18,17 @@ export type LockHolder = { readonly pid: number; readonly release: () => Promise
 
 export async function holdLock(lock: string): Promise<LockHolder> {
   const child = spawn(process.execPath, ["-e", HOLDER, lock], { stdio: ["pipe", "pipe", "inherit"] });
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  const exited = new Promise<void>((resolve) => child.once("exit", () => {
+    resolve();
+  }));
   await new Promise<void>((resolve, reject) => {
-    child.stdout.once("data", () => resolve());
+    child.stdout.once("data", () => {
+      resolve();
+    });
     child.once("error", reject);
-    child.once("exit", () => reject(new Error("the lock holder exited before holding the lock")));
+    child.once("exit", () => {
+      reject(new Error("the lock holder exited before holding the lock"));
+    });
   });
   return {
     pid: child.pid ?? 0,
