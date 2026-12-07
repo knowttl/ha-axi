@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, gate, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { virtualClock } from "./support/virtual-clock.ts";
 
 const CANARY = 'canary"rawlog/tok+3';
 const EVENT = "/api/events/ha_axi_probe";
@@ -42,6 +43,31 @@ function journal(): z.infer<typeof line>[] {
   const path = writeLog(home);
   if (!existsSync(path)) return [];
   return readFileSync(path, "utf8").split("\n").filter((entry) => entry !== "").map((entry) => line.parse(JSON.parse(entry)));
+}
+
+function armLockProbe(fifo: string) {
+  execFileSync("mkfifo", [fifo]);
+  const opened = open(fifo, "w");
+  let settled = false;
+  void opened.then(() => {
+    settled = true;
+  }, () => {
+    settled = true;
+  });
+  return {
+    reached: async (run: Promise<unknown>) => await Promise.race([opened.then(() => "blocked" as const), run.then(() => "finished" as const)]),
+    holdWith: async (lock: string, holder: string): Promise<void> => {
+      const replacement = `${lock}.holder`;
+      writeFileSync(replacement, holder);
+      renameSync(replacement, lock);
+      const writer = await opened;
+      await writer.writeFile(holder);
+      await writer.close();
+    },
+    release: (): void => {
+      if (!settled) closeSync(openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK));
+    },
+  };
 }
 
 const callService: WsReply = { frames: (id) => [{ id, type: "result", success: true, result: { context: { id: "ctx" } } }] };
@@ -212,15 +238,44 @@ describe("AC-1 failure cases", () => {
     const run = runCli(["api", "POST", EVENT], env(ha));
     await ha.requested((request) => request.method === "POST" && request.url === EVENT);
     const lock = `${writeLog(home)}.lock`;
-    execFileSync("mkfifo", [lock]);
-    const probed = open(lock, "w");
-    held.open();
-    const finished = run.then(() => "finished" as const);
-    const first = await Promise.race([probed.then(() => "blocked" as const), finished]);
-    expect(first).toBe("blocked");
-    expect(journal().map((entry) => entry.kind)).toEqual(["intent"]);
-    await (await probed).writeFile(String(process.pid));
-    await (await probed).close();
+    const probe = armLockProbe(lock);
+    try {
+      held.open();
+      expect(await probe.reached(run)).toBe("blocked");
+      expect(journal().map((entry) => entry.kind)).toEqual(["intent"]);
+      await probe.holdWith(lock, String(process.pid));
+    } finally {
+      probe.release();
+    }
+    rmSync(lock);
+    expect((await run).code).toBe(0);
+    expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
+  });
+
+  it("keeps waiting for the journal lock beyond the acquisition limit before journaling the outcome", async () => {
+    const held = gate();
+    const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED, until: held.closed } });
+    const clock = virtualClock(home, 1_800_000_000_000);
+    const run = runCli(["api", "POST", EVENT], env(ha, clock.env));
+    await ha.requested((request) => request.method === "POST" && request.url === EVENT);
+    const lock = `${writeLog(home)}.lock`;
+    const first = armLockProbe(lock);
+    try {
+      held.open();
+      expect(await first.reached(run)).toBe("blocked");
+      await first.holdWith(lock, String(process.pid));
+    } finally {
+      first.release();
+    }
+    await clock.advance(40_000, run);
+    const second = armLockProbe(`${lock}.next`);
+    try {
+      renameSync(`${lock}.next`, lock);
+      expect(await second.reached(run)).toBe("blocked");
+      await second.holdWith(lock, String(process.pid));
+    } finally {
+      second.release();
+    }
     rmSync(lock);
     expect((await run).code).toBe(0);
     expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
