@@ -4,7 +4,7 @@ import type { Host } from "../credentials/paths.ts";
 import type { PrivateFiles } from "../credentials/private-file.ts";
 import type { Redactor } from "../credentials/redact.ts";
 import { mutateRest, outcomeUnknown } from "../transport/mutate.ts";
-import { mutateWs } from "../transport/mutate-ws.ts";
+import { mutateWs, wirePayload } from "../transport/mutate-ws.ts";
 import type { RestRequest, RestResponse, Session } from "../transport/rest.ts";
 import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
 import { checkRequestId, replay, statusHelp, unknownWrite } from "./coordinator.ts";
@@ -122,7 +122,7 @@ export async function passthroughWs(context: RawContext, request: WsRequest): Pr
   return await logged(
     context,
     label,
-    { transport: "ws", type: request.type, payload: request.payload },
+    { transport: "ws", type: request.type, payload: wirePayload(request.payload) },
     () => mutateWs(context.session, request, "write"),
     (reply) => (reply.success ? undefined : wsFailure(label, reply.error, context.redactor)),
   );

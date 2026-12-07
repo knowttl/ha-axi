@@ -5,7 +5,7 @@ import { z } from "zod";
 import { AxiError, errnoCode } from "../credentials/errors.ts";
 import { authFailed, DEFAULT_TIMEOUT_MS, rejectedStatus, transportError, UNKNOWN_OUTCOME } from "./mutate.ts";
 import { type Session, statusError } from "./rest.ts";
-import type { WsRequest, WsResult } from "./ws.ts";
+import type { WsPayload, WsRequest, WsResult } from "./ws.ts";
 
 const MAX_WS_MESSAGE_BYTES = 16 * 1024 * 1024;
 const COMMAND_ID = 1;
@@ -53,6 +53,16 @@ async function handshakeError(response: IncomingMessage, label: string, remainin
   return statusError(status, body, label, UPGRADE_HELP);
 }
 
+export function wirePayload(payload: WsPayload): WsPayload {
+  try {
+    const wire: unknown = JSON.parse(JSON.stringify(payload));
+    if (typeof wire === "object" && wire !== null && !Array.isArray(wire)) return Object.fromEntries(Object.entries(wire));
+  } catch {
+    throw new AxiError("INVALID_ARGUMENT", "Payload cannot be serialized");
+  }
+  throw new AxiError("INVALID_ARGUMENT", "Payload cannot be serialized");
+}
+
 export function mutateWs(session: Session, request: WsRequest, effect: "read" | "write"): Promise<WsResult> {
   const url = new URL("/api/websocket", session.origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -60,9 +70,9 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
   return new Promise<WsResult>((resolve, reject) => {
     let command: string;
     try {
-      command = JSON.stringify({ ...request.payload, id: COMMAND_ID, type: request.type });
-    } catch {
-      reject(new AxiError("INVALID_ARGUMENT", "Payload cannot be serialized"));
+      command = JSON.stringify({ ...wirePayload(request.payload), id: COMMAND_ID, type: request.type });
+    } catch (error) {
+      reject(error instanceof AxiError ? error : new AxiError("INVALID_ARGUMENT", "Payload cannot be serialized"));
       return;
     }
     let phase: "connecting" | "authenticating" | "sent" | "settled" = "connecting";
