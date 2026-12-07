@@ -1,5 +1,6 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { decode } from "@toon-format/toon";
@@ -211,10 +212,15 @@ describe("AC-1 failure cases", () => {
     const run = runCli(["api", "POST", EVENT], env(ha));
     await ha.requested((request) => request.method === "POST" && request.url === EVENT);
     const lock = `${writeLog(home)}.lock`;
-    writeFileSync(lock, String(process.pid));
+    execFileSync("mkfifo", [lock]);
+    const probed = open(lock, "w");
     held.open();
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    const finished = run.then(() => "finished" as const);
+    const first = await Promise.race([probed.then(() => "blocked" as const), finished]);
+    expect(first).toBe("blocked");
     expect(journal().map((entry) => entry.kind)).toEqual(["intent"]);
+    await (await probed).writeFile(String(process.pid));
+    await (await probed).close();
     rmSync(lock);
     expect((await run).code).toBe(0);
     expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
