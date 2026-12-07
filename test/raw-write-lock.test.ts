@@ -115,7 +115,7 @@ describe("raw outcome appends", () => {
         pause: async (): Promise<void> => {
           if (outcomePhase) {
             outcomeWaits += 1;
-            await yieldTurn();
+            await later?.release();
             return;
           }
           const current = initial;
