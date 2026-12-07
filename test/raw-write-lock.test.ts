@@ -100,7 +100,7 @@ describe("journal lock under injected timing", () => {
 });
 
 describe("raw outcome appends", () => {
-  it("record every outcome whole while another process holds the journal lock", async () => {
+  it("records every outcome whole while another process holds the journal lock and the one waiting intent never spins", async () => {
     const { home, log, lock, host } = layout();
     const held = gate();
     const ha = await startFakeHa({ token: TOKEN, routes: { "POST /api/events/*": { json: { message: "fired" }, until: held.closed } }, tls: false });
@@ -110,6 +110,7 @@ describe("raw outcome appends", () => {
       initial = await holdLock(lock);
       let outcomePhase = false;
       let released = 0;
+      let intentPauses = 0;
       let outcomeWaits = 0;
       const timing = {
         now: () => 0,
@@ -119,6 +120,7 @@ describe("raw outcome appends", () => {
             await later?.release();
             return;
           }
+          intentPauses += 1;
           const current = initial;
           initial = undefined;
           if (current === undefined) {
@@ -146,6 +148,7 @@ describe("raw outcome appends", () => {
       const results = await Promise.all(writes);
       expect(outcomeWaits).toBe(0);
       expect(released).toBe(1);
+      expect(intentPauses).toBe(1);
       expect(results.every((result) => "entryId" in result)).toBe(true);
       const entries = readFileSync(log, "utf8").split("\n").map((entry) => line.parse(JSON.parse(entry)));
       expect(entries.map((entry) => entry.kind).sort()).toEqual(["intent", "intent", "intent", "outcome", "outcome", "outcome"]);
