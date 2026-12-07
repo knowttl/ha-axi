@@ -120,8 +120,9 @@ describe("AC-1 raw writes are journaled", () => {
     const target = `/api/events/journal.${CANARY}`;
     const run = await runCli(["api", "POST", target], env(ha));
     expect(run.code, run.stdout).toBe(0);
-    const log = readFileSync(writeLog(home), "utf8");
-    expect(log).not.toContain("canary");
+    const entries = journal();
+    expect(entries.map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
+    expect(readFileSync(writeLog(home), "utf8")).not.toContain("canary");
   });
 
   it("marks a raw write whose connection resets after dispatch as unknown_outcome", async () => {

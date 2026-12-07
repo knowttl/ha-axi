@@ -1,14 +1,13 @@
-import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, it } from "node:test";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { AxiError } from "../src/core/credentials/errors.ts";
 import { PrivateFiles } from "../src/core/credentials/private-file.ts";
 import { Redactor } from "../src/core/credentials/redact.ts";
 import { Journal } from "../src/core/writes/journal.ts";
 import { passthroughRest } from "../src/core/writes/passthrough.ts";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { gate, startFakeHa } from "./support/fake-ha.ts";
 
@@ -27,8 +26,8 @@ function holdLock(lock: string, pid: number): void {
   renameSync(`${lock}.holder`, lock);
 }
 
-void describe("journal lock under injected timing", () => {
-  void it("refuses at exactly the fixed ten second deadline under successive live holders", async () => {
+describe("journal lock under injected timing", () => {
+  it("refuses at exactly the fixed ten second deadline under successive live holders", async () => {
     const { home, lock, host } = layout();
     try {
       const holders = [process.pid, process.ppid, process.pid, process.ppid, process.pid];
@@ -47,23 +46,24 @@ void describe("journal lock under injected timing", () => {
       };
       const journal = new Journal(host, new PrivateFiles(), new Redactor(), timing);
       let ran = false;
-      await assert.rejects(
-        journal.locked(() => {
+      const refusal = await journal
+        .locked(() => {
           ran = true;
           return Promise.resolve();
-        }),
-        (error: unknown) => error instanceof AxiError && error.code === "WRITE_DISABLED" && error.message.includes("nothing was sent"),
-      );
-      assert.deepEqual(pauses, [0, 9_999]);
-      assert.equal(ran, false);
+        })
+        .catch((error: unknown) => error);
+      expect(refusal).toBeInstanceOf(AxiError);
+      expect(refusal).toMatchObject({ code: "WRITE_DISABLED", message: expect.stringContaining("nothing was sent") });
+      expect(pauses).toEqual([0, 9_999]);
+      expect(ran).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
   });
 });
 
-void describe("raw outcome appends", () => {
-  void it("record every outcome whole while a live process holds the journal lock", async () => {
+describe("raw outcome appends", () => {
+  it("record every outcome whole while a live process holds the journal lock", async () => {
     const { home, log, lock, host } = layout();
     const held = gate();
     const ha = await startFakeHa({ token: TOKEN, routes: { "POST /api/events/*": { json: { message: "fired" }, until: held.closed } }, tls: false });
@@ -71,11 +71,12 @@ void describe("raw outcome appends", () => {
       holdLock(lock, process.ppid);
       let outcomePhase = false;
       let released = 0;
+      let outcomeWaits = 0;
       const timing = {
         now: () => 0,
         pause: async (): Promise<void> => {
-          if (outcomePhase) throw new Error("an outcome waited on the journal lock");
-          released += 1;
+          if (outcomePhase) outcomeWaits += 1;
+          else released += 1;
           rmSync(lock, { force: true });
           await yieldTurn();
         },
@@ -95,17 +96,18 @@ void describe("raw outcome appends", () => {
       holdLock(lock, process.ppid);
       held.open();
       const results = await Promise.all(writes);
-      assert.ok(released >= 1);
-      assert.equal(results.every((result) => "entryId" in result), true);
+      expect(outcomeWaits).toBe(0);
+      expect(released).toBeGreaterThanOrEqual(1);
+      expect(results.every((result) => "entryId" in result)).toBe(true);
       const entries = readFileSync(log, "utf8").split("\n").map((entry) => line.parse(JSON.parse(entry)));
-      assert.deepEqual(entries.map((entry) => entry.kind).sort(), ["intent", "intent", "intent", "outcome", "outcome", "outcome"]);
-      assert.deepEqual(entries.flatMap((entry) => (entry.kind === "outcome" ? [entry.outcome] : [])), ["executed_unverified", "executed_unverified", "executed_unverified"]);
-      assert.equal(readFileSync(lock, "utf8"), String(process.ppid));
+      expect(entries.map((entry) => entry.kind).sort()).toEqual(["intent", "intent", "intent", "outcome", "outcome", "outcome"]);
+      expect(entries.flatMap((entry) => (entry.kind === "outcome" ? [entry.outcome] : []))).toEqual(["executed_unverified", "executed_unverified", "executed_unverified"]);
+      expect(readFileSync(lock, "utf8")).toBe(String(process.ppid));
     } finally {
       held.open();
       await ha.close();
       rmSync(home, { recursive: true, force: true });
-      assert.equal(existsSync(home), false);
+      expect(existsSync(home)).toBe(false);
     }
   });
 });
