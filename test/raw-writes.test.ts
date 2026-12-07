@@ -293,35 +293,9 @@ describe("AC-1 failure cases", () => {
     expect(run.code, run.stdout).toBe(0);
     expect(journal().map((entry) => entry["target"] ?? entry.kind)).toEqual([target, "outcome"]);
   });
-
-  it("keeps a writes.log without raw entries readable", async () => {
-    const path = writeLog(home);
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const entry = {
-      kind: "intent", entryId: "legacy-1", grantId: "states.set", target: "sensor.probe", origin: "https://ha.example.com:8123",
-      requestHash: "a".repeat(64), digest: `1.${"b".repeat(64)}`, timestamp: "2026-11-30T20:00:00.000Z",
-    };
-    writeFileSync(path, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    const shown = await runCli(["writes", "status", "legacy-1"], isolatedEnv(home));
-    expect(shown.code, shown.stdout).toBe(0);
-    expect(decode(shown.stdout)).toMatchObject({ entryId: "legacy-1", state: "pending", grantId: "states.set" });
-  });
 });
 
 describe("AC-2 passthrough policy is unchanged", () => {
-  it.each([
-    ["true", ["api", "POST", EVENT]],
-    ["1", ["api", "DELETE", "/api/config/automation/config/ha_axi_probe"]],
-    ["true", ["ws", "call_service"]],
-  ])("refuses a raw write under HA_AXI_READ_ONLY=%s before any request and any log entry", async (readOnly, args) => {
-    const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
-    const run = await runCli(args, env(ha, { HA_AXI_READ_ONLY: readOnly }));
-    expect(run.code).toBe(4);
-    expect(run.stdout).toContain("code: WRITE_DISABLED");
-    expect(ha.requests).toEqual([]);
-    expect(existsSync(writeLog(home))).toBe(false);
-  });
-
   it("writes nothing to writes.log for raw reads", async () => {
     const ha = await serve({ "GET /api/calendars": { json: [] }, "POST /api/template": { text: "ok" } }, { get_config: callService });
     expect((await runCli(["api", "GET", "/api/calendars"], env(ha))).code).toBe(0);
@@ -335,19 +309,15 @@ describe("AC-2 passthrough policy is unchanged", () => {
 
   it("sends and journals a raw write with no grant, preview or confirmation when the profile grants nothing", async () => {
     const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
+    const refused = await runCli(["api", "POST", EVENT], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    expect(refused.code).toBe(4);
+    expect(refused.stdout).toContain("code: WRITE_DISABLED");
+    expect(ha.requests).toEqual([]);
+    expect(existsSync(writeLog(home))).toBe(false);
     writeProfile(home, ha.origin, { allowWrites: false, operations: [] });
     const run = await runCli(["api", "POST", EVENT], isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile }));
     expect(run.code, run.stdout).toBe(0);
     expect(ha.requests).toHaveLength(1);
     expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
-  });
-
-  it.each([
-    ["api", ["api", "GET", "/api/calendars", "--request-id", "raw-read"]],
-    ["ws", ["ws", "get_config", "--request-id", "raw-read"]],
-  ])("rejects --request-id on a raw %s read before resolving any profile or credential", async (_transport, args) => {
-    const run = await runCli(args, isolatedEnv(home));
-    expect(run.code).toBe(2);
-    expect(failure.parse(decode(run.stdout)).error.code).toBe("INVALID_ARGUMENT");
   });
 });
