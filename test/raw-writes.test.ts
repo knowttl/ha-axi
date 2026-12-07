@@ -168,9 +168,11 @@ describe("AC-1 raw writes are journaled", () => {
   it("keeps secrets out of the journaled target", async () => {
     const path = "/api/events/journal.canary%22rawlog%2Ftok%2B3";
     const ha = await serve({ [`POST ${path}`]: { json: EVENT_FIRED } });
-    const run = await runCli(["api", "POST", `/api/events/journal.${CANARY}`], env(ha));
+    const target = `/api/events/journal.${CANARY}`;
+    const run = await runCli(["api", "POST", target], env(ha));
     expect(run.code, run.stdout).toBe(0);
-    expect(readFileSync(writeLog(home), "utf8")).not.toContain("canary");
+    const log = readFileSync(writeLog(home), "utf8");
+    expect(log).not.toContain("canary");
   });
 
   it("marks a raw write whose connection resets after dispatch as unknown_outcome", async () => {
