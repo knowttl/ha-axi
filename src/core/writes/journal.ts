@@ -76,10 +76,15 @@ export class Journal {
   async locked<T>(action: () => Promise<T>, waitMs: number = LOCK_WAIT_MS): Promise<T> {
     const lock = `${this.path}.lock`;
     this.#files.ensureDirectory(dirname(this.path), this.#defaultDirectory);
-    const deadline = Date.now() + waitMs;
+    let deadline = Date.now() + waitMs;
+    let seen: number | "unknown" | undefined;
     for (;;) {
       const holder = acquire(lock);
       if (holder === undefined) break;
+      if (holder !== seen) {
+        seen = holder;
+        deadline = Date.now() + waitMs;
+      }
       if (holder !== "unknown" && !alive(holder)) {
         rmSync(lock, { force: true });
         continue;
