@@ -11,6 +11,7 @@ const CANARY = 'canary"raw/tok+9';
 const VERSION = z.object({ version: z.string() }).parse(JSON.parse(readFileSync("package.json", "utf8"))).version;
 const CALENDARS = loadFixture("raw-api-calendars.json");
 const EVENT_FIRED = { message: "Event ha_axi_probe fired." };
+const ENTRY_ID: unknown = expect.any(String);
 let home = "";
 let fake: FakeHa | undefined;
 
@@ -88,7 +89,7 @@ describe("AC-023 raw api reads", () => {
     const ha = await serve({});
     const result = await runCli(["api", "GET", "/api/error_log", "--query", "filter= a=b "], env(ha));
     expect(result.code).toBe(0);
-    expect(decode(result.stdout)).toEqual({ request: "GET /api/error_log", status: 404, body: "404: Not Found" });
+    expect(decode(result.stdout)).toEqual({ request: "GET /api/error_log", status: 404, entryId: ENTRY_ID, body: "404: Not Found" });
     expect(ha.requests.map((request) => request.url)).toEqual(["/api/error_log?filter=+a%3Db+"]);
   });
 
@@ -367,7 +368,7 @@ describe("AC-024 raw api write passthrough", () => {
 
       const sent = await runCli(args, env(ha), input);
       expect(sent.code).toBe(0);
-      expect(decode(sent.stdout)).toEqual({ request: "GET /api/states", status: 200, body: [] });
+      expect(decode(sent.stdout)).toEqual({ request: "GET /api/states", status: 200, entryId: ENTRY_ID, body: [] });
       expect(ha.requests.map((request) => [request.method, request.url, request.body, request.headers["content-length"]])).toEqual([
         ["GET", "/api/states", body, String(body.length)],
       ]);
@@ -378,7 +379,7 @@ describe("AC-024 raw api write passthrough", () => {
     const ha = await serve({});
     const result = await runCli(["api", "GET", path], env(ha));
     expect(result.code).toBe(0);
-    expect(decode(result.stdout)).toEqual({ request: `GET ${path}`, status: 404, body: "404: Not Found" });
+    expect(decode(result.stdout)).toEqual({ request: `GET ${path}`, status: 404, entryId: ENTRY_ID, body: "404: Not Found" });
     expect(ha.requests.map((request) => request.url)).toEqual([path]);
   });
 
@@ -391,7 +392,7 @@ describe("AC-024 raw api write passthrough", () => {
     expect(ha.requests).toEqual([]);
     const sent = await runCli(args, env(ha));
     expect(sent.code).toBe(0);
-    expect(decode(sent.stdout)).toEqual({ request: "HEAD /api/", status: 204, body: "" });
+    expect(decode(sent.stdout)).toEqual({ request: "HEAD /api/", status: 204, entryId: ENTRY_ID, body: "" });
     expect(ha.requests.map(({ method, url }) => [method, url])).toEqual([["HEAD", "/api/"]]);
   });
 
@@ -403,7 +404,7 @@ describe("AC-024 raw api write passthrough", () => {
     const args = source === "--stdin" ? ["--stdin"] : ["--body-file", file];
     const result = await runCli(["api", "POST", "/api/events/ha_axi_probe", ...args], env(ha), source === "--stdin" ? payload : undefined);
     expect(result.code).toBe(0);
-    expect(decode(result.stdout)).toEqual({ request: "POST /api/events/ha_axi_probe", status: 200, body: EVENT_FIRED });
+    expect(decode(result.stdout)).toEqual({ request: "POST /api/events/ha_axi_probe", status: 200, entryId: ENTRY_ID, body: EVENT_FIRED });
     expect(ha.requests.map((request) => [request.method, request.url, request.headers["content-type"], request.body])).toEqual([
       ["POST", "/api/events/ha_axi_probe", "application/json", Buffer.from(payload)],
     ]);

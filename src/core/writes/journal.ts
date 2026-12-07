@@ -10,17 +10,20 @@ import { type Redactor, redactPayload } from "../credentials/redact.ts";
 const LOCK_WAIT_MS = 10_000;
 const LOCK_RETRY_MS = 25;
 
+export type LockTiming = { readonly now: () => number; readonly pause: (ms: number) => Promise<void> };
+const realTiming: LockTiming = { now: () => Date.now(), pause: (ms) => delay(ms) };
+
 export const OUTCOMES = ["executed_verified", "executed_unverified", "executed_mismatch", "unknown_outcome", "failed"] as const;
 
 const intentSchema = z.object({
   kind: z.literal("intent"),
   entryId: z.string(),
   requestId: z.string().optional(),
-  grantId: z.string(),
+  grantId: z.string().optional(),
   target: z.string(),
   origin: z.string(),
   requestHash: z.string(),
-  digest: z.string(),
+  digest: z.string().optional(),
   timestamp: z.string(),
 });
 const outcomeSchema = z.object({
@@ -43,8 +46,10 @@ export class Journal {
   readonly #defaultDirectory: boolean;
   readonly #files: PrivateFiles;
   readonly #redactor: Redactor;
+  readonly #timing: LockTiming;
 
-  constructor(host: Host, files: PrivateFiles, redactor: Redactor) {
+  constructor(host: Host, files: PrivateFiles, redactor: Redactor, timing: LockTiming = realTiming) {
+    this.#timing = timing;
     this.path = writeLogPath(host);
     this.#defaultDirectory = defaultWriteLog(host);
     this.#files = files;
@@ -75,20 +80,20 @@ export class Journal {
   async locked<T>(action: () => Promise<T>): Promise<T> {
     const lock = `${this.path}.lock`;
     this.#files.ensureDirectory(dirname(this.path), this.#defaultDirectory);
-    const deadline = Date.now() + LOCK_WAIT_MS;
+    const deadline = this.#timing.now() + LOCK_WAIT_MS;
     for (;;) {
       const holder = acquire(lock);
-      if (holder === undefined) break;
+      if (holder === undefined) {
+        if (this.#timing.now() < deadline) break;
+        rmSync(lock, { force: true });
+        throw refusal(lock, holder);
+      }
       if (holder !== "unknown" && !alive(holder)) {
         rmSync(lock, { force: true });
         continue;
       }
-      if (Date.now() >= deadline) {
-        throw new AxiError("WRITE_DISABLED", `${lock} is held by another ha-axi write${holder === "unknown" ? "" : ` (process ${String(holder)})`}; nothing was sent`, [
-          "Wait for that write to finish, or remove the lock file once no ha-axi process is running",
-        ]);
-      }
-      await delay(LOCK_RETRY_MS);
+      if (this.#timing.now() >= deadline) throw refusal(lock, holder);
+      await this.#timing.pause(LOCK_RETRY_MS);
     }
     try {
       return await action();
@@ -96,6 +101,13 @@ export class Journal {
       rmSync(lock, { force: true });
     }
   }
+}
+
+function refusal(lock: string, holder: number | "unknown" | undefined): AxiError {
+  const detail = holder === undefined ? "was not acquired before the deadline" : `is held by another ha-axi write${holder === "unknown" ? "" : ` (process ${String(holder)})`}`;
+  return new AxiError("WRITE_DISABLED", `${lock} ${detail}; nothing was sent`, [
+    "Wait for that write to finish, or remove the lock file once no ha-axi process is running",
+  ]);
 }
 
 function acquire(lock: string): number | "unknown" | undefined {

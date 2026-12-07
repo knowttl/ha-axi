@@ -15,6 +15,7 @@ const CALL_SERVICE = frame.parse(loadFixture("call-service-result.json"));
 const UNKNOWN_COMMAND = frame.parse(loadFixture("ws-unknown-command.json"));
 const AUTH_HELP = "Create a new long-lived access token";
 const UNKNOWN_OUTCOME = "The write outcome is unknown";
+const ENTRY_ID: unknown = expect.any(String);
 let home = "";
 let fake: FakeHa | undefined;
 
@@ -83,6 +84,7 @@ describe("AC-025 raw ws reads", () => {
     expect(decode(run.stdout)).toEqual({
       command: type,
       success: false,
+      entryId: ENTRY_ID,
       error: UNKNOWN_COMMAND["error"],
       help: ["Home Assistant does not recognise this command type; check the spelling and that its integration is loaded"],
     });
@@ -125,7 +127,7 @@ describe("AC-025 raw ws write passthrough", () => {
     const args = source === "--stdin" ? [source] : [source, file];
     const run = await runCli(["ws", "call_service", ...args], env(ha), source === "--stdin" ? JSON.stringify(service) : undefined);
     expect(run.code).toBe(0);
-    expect(decode(run.stdout)).toEqual({ command: "call_service", success: true, result: CALL_SERVICE["result"] });
+    expect(decode(run.stdout)).toEqual({ command: "call_service", success: true, entryId: ENTRY_ID, result: CALL_SERVICE["result"] });
     expect(commands(ha)).toEqual([{ ...service, id: 1, type: "call_service" }]);
   });
 
@@ -279,7 +281,7 @@ describe("raw ws transport", () => {
     const ha = await serve({ ping: { frames: (id) => [{ id, type: "pong" }] } });
     const run = await runCli(["ws", "ping", "--timeout", "1000"], env(ha));
     expect(run.code).toBe(0);
-    expect(decode(run.stdout)).toEqual({ command: "ping", success: true, result: null });
+    expect(decode(run.stdout)).toEqual({ command: "ping", success: true, entryId: ENTRY_ID, result: null });
     expect(commands(ha)).toEqual([{ id: 1, type: "ping" }]);
   });
 

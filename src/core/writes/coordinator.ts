@@ -50,13 +50,19 @@ export type WriteContext = {
 };
 type Output = Record<string, unknown>;
 
-const statusHelp = (entryId: string): string => `Run \`ha-axi writes status ${entryId}\` to see the journal entry`;
+export const statusHelp = (entryId: string): string => `Run \`ha-axi writes status ${entryId}\` to see the journal entry`;
 const nowEpoch = (): number => Math.floor(Date.now() / 1000);
 
 function normalized(plan: WritePlan): unknown {
   if ("ws" in plan) return { transport: "ws", type: plan.ws.type, payload: plan.ws.payload };
   const { method, path, query = [], headers = [], body } = plan.rest;
   return { transport: "rest", method, path, query, headers, body: body?.toString("base64") ?? null };
+}
+
+export function checkRequestId(requestId: string | undefined, redactor: Redactor): void {
+  if (requestId !== undefined && (!REQUEST_ID.test(requestId) || redactor.text(requestId) !== requestId)) {
+    throw new AxiError("INVALID_ARGUMENT", "--request-id must match ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ and must not look like a credential");
+  }
 }
 
 function validate(options: WriteOptions, redactor: Redactor): void {
@@ -67,9 +73,7 @@ function validate(options: WriteOptions, redactor: Redactor): void {
   if (options.confirm !== undefined && parseToken(options.confirm) === undefined) {
     throw new AxiError("INVALID_ARGUMENT", "--confirm must be the <issuedAtEpoch>.<sha256> token printed by the preview");
   }
-  if (requestId !== undefined && (!REQUEST_ID.test(requestId) || redactor.text(requestId) !== requestId)) {
-    throw new AxiError("INVALID_ARGUMENT", "--request-id must match ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ and must not look like a credential");
-  }
+  checkRequestId(requestId, redactor);
 }
 
 function gate(plan: WritePlan, selection: Selection): void {
@@ -82,7 +86,7 @@ function gate(plan: WritePlan, selection: Selection): void {
   }
 }
 
-function replay(entry: Entry): Output {
+export function replay(entry: Entry): Output {
   const { intent, outcome } = entry;
   if (outcome === undefined || outcome.outcome === "unknown_outcome") {
     throw new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} for request ${intent.requestId ?? ""} has no known outcome; it was not sent again`, [
@@ -93,7 +97,7 @@ function replay(entry: Entry): Output {
   if (outcome.code !== undefined && isErrorCode(outcome.code)) {
     throw new AxiError(outcome.code, `Write ${intent.entryId} already ended with ${outcome.outcome}: ${outcome.message ?? ""}`, [statusHelp(intent.entryId)]);
   }
-  return { outcome: outcome.outcome, entryId: intent.entryId, grantId: intent.grantId, target: intent.target, replayed: true, help: [statusHelp(intent.entryId)] };
+  return { outcome: outcome.outcome, entryId: intent.entryId, ...(intent.grantId === undefined ? {} : { grantId: intent.grantId }), target: intent.target, replayed: true, help: [statusHelp(intent.entryId)] };
 }
 
 function baseStateHash(before: Before | undefined): string {
@@ -148,7 +152,7 @@ async function readback(verify: () => Promise<Readback>): Promise<Readback> {
   }
 }
 
-function unknown(intent: Intent, cause: string): AxiError {
+export function unknownWrite(intent: Intent, cause: string): AxiError {
   return new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} was sent but its outcome is unknown (${cause})`, [statusHelp(intent.entryId), UNKNOWN_OUTCOME]);
 }
 
@@ -167,7 +171,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     result = await dispatch(plan, session, redactor);
   } catch (error) {
     if (!(error instanceof AxiError) || outcomeUnknown(error)) {
-      const failure = unknown(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
+      const failure = unknownWrite(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
       try {
         record("unknown_outcome");
       } catch {
@@ -178,7 +182,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     try {
       record("failed", error);
     } catch {
-      throw unknown(intent, "the outcome could not be journaled");
+      throw unknownWrite(intent, "the outcome could not be journaled");
     }
     throw new AxiError(error.code, error.message, [...error.help, statusHelp(intent.entryId)]);
   }
@@ -188,13 +192,13 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
   try {
     record(result.outcome, mismatch);
   } catch {
-    throw unknown(intent, "the outcome could not be journaled");
+    throw unknownWrite(intent, "the outcome could not be journaled");
   }
   if (mismatch !== undefined) throw mismatch;
   return {
     outcome: result.outcome,
     entryId: intent.entryId,
-    grantId: intent.grantId,
+    ...(intent.grantId === undefined ? {} : { grantId: intent.grantId }),
     target: intent.target,
     ...(intent.requestId === undefined ? {} : { requestId: intent.requestId }),
     ...(result.details === undefined ? {} : { details: redactPayload(result.details, redactor) }),

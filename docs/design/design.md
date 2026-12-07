@@ -28,7 +28,7 @@ Where this section and older text in the approved pack disagree, this section an
 1. **Public repository, MIT:** The product repository is `knowttl/ha-axi`, public, under the MIT licence.
    Only sanitized, synthetic or already-published material may be committed; raw private captures stay in the private pack.
 2. **Raw fallbacks follow the axi passthrough policy:** `ha-axi api` and `ha-axi ws` send writes through exactly like reads.
-   There is no write grant, no preview, no `--confirm` digest and no intent journal on the raw fallbacks.
+   There is no write grant, no preview and no `--confirm` digest on the raw fallbacks, but every raw write is recorded in `writes.log` with an intent entry before dispatch and an outcome entry after.
    The only refusal of a raw write is an operator-set `HA_AXI_READ_ONLY` with the explicit value `true` (or `1`), which fails with `WRITE_DISABLED` (exit `4`) before any request is sent.
    The dedicated commands keep the approved preview, `--execute --confirm <digest>` and pre-dispatch intent-journal design unchanged.
    The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, integration config flows, user and auth management, and YAML file edits) stay out of scope: the raw fallbacks still refuse them for reads and writes alike, as a scope boundary rather than a write gate.
@@ -45,6 +45,7 @@ Consequences for the typed contracts:
 - `AC-024` (amended) exercises pre-credential validation, deferred-route refusal, redirects, read-only enforcement and single-dispatch behavior as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - `AC-025` (amended) exercises WebSocket authentication, reply correlation, vendor errors, pre-credential validation, deferred-family refusal, read-only enforcement and single dispatch as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - The private pack's `manifest.json` still carries the pre-amendment `AC-024` and `AC-025` text and the `api.raw.write`/`ws.raw.write` wording; it is reconciled in the pack, not in this repository.
+- `AC-024` and `AC-025` (raw-write logging amendment) also cover the `writes.log` entries for raw writes described under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier): the intent before dispatch, the outcome after, `writes status` lookup, the orphaned intent after a crash, `--request-id` replay, concurrent appends and the absence of entries for raw reads and read-only refusals.
 
 ## 2. Scope: v1 capabilities and v2 exclusions
 
@@ -60,7 +61,7 @@ Every selected v1 capability ships its reads and documented writes together in t
 | **Registries** | List entity, device, area, floor, and label registries (`WS config/*_registry/list`) | CRUD labels, areas, and floors; update entity and device metadata (`WS config/*_registry/{create,update,delete}`) | `OP-015` to `OP-017` |
 | **Helpers** | List all 9 helper types (`input_boolean`, `input_number`, `input_text`, `input_select`, `input_datetime`, `input_button`, `counter`, `timer`, `schedule`) | Create, read-modify-write update, and delete across all 9 helper types (live CRUD verified for all 9 types in `S8` standalone commissioning) | `OP-018` to `OP-019` |
 | **Dashboards (Lovelace)** | List dashboards, inspect config (`views` and `strategy` shapes, plus `url_path: null` for default overview), list resources | Create, update metadata (`lovelace/dashboards/update`), and delete storage dashboards; save dashboard config with strategy-overwrite guard | `OP-020` to `OP-021` |
-| **Raw Fallbacks** | `ha-axi api` (REST under `/api/`) and `ha-axi ws` (WebSocket commands) | Same commands under the axi passthrough policy: writes go through like reads with no grant, preview, confirmation or journal, and are refused only when `HA_AXI_READ_ONLY=true` | `OP-022` to `OP-023` |
+| **Raw Fallbacks** | `ha-axi api` (REST under `/api/`) and `ha-axi ws` (WebSocket commands) | Same commands under the axi passthrough policy: writes go through like reads with no grant, preview or confirmation, are recorded in `writes.log`, and are refused with `WRITE_DISABLED` before any request when `HA_AXI_READ_ONLY=true` or when the journal lock cannot be acquired within its fixed 10-second deadline | `OP-022` to `OP-023` |
 
 ### Deferred to v2 (refused as out of scope on raw fallbacks in v1, for reads and writes alike)
 
@@ -128,7 +129,7 @@ Every dedicated write command maps to exactly one grant ID checked by `TYPE-005`
 
 ### Write lifecycle: preview, confirmation, pre-dispatch intent, and crash recovery
 
-This lifecycle applies to the dedicated write commands only; the raw fallbacks follow the passthrough policy below.
+This lifecycle applies to the dedicated write commands; the raw fallbacks follow the passthrough policy below and share only the journal, its lock and its redaction.
 
 
 1. **Preview (allowed under `HA_AXI_READ_ONLY=true`):** Any mutating command without `--execute` validates arguments, performs only the read calls needed to capture before-state (showing diffs for updates), computes a self-describing confirmation token `<issuedAtEpoch>.<sha256>` where `<sha256>` is the canonical RFC 8785 JSON hash over `(grantId, origin, normalizedRequest, baseStateHash, issuedAtEpoch)` with a **5-minute TTL** (stateless writes like `events fire` use `baseStateHash: "none"`), prints the preview, token, and `expiresAt`, and exits `0` with **zero mutating requests sent**. (Write grants are the security control; the token is a confirmation and drift guardrail.)
@@ -168,7 +169,17 @@ The raw fallbacks apply the same classification policy.
 They normalize and validate inputs, refuse deferred families for all methods, then match the closed read-safe allowlist.
 Every other allowed request is classified as a write.
 After resolving credentials and before opening a connection, the CLI checks whether `HA_AXI_READ_ONLY` is `true` or `1` and returns `WRITE_DISABLED` (exit `4`) for writes in that mode.
-Raw calls never enter the write coordinator: no grant check, preview, confirmation digest or `writes.log` intent.
+Raw calls never enter the write coordinator: no grant check, preview or confirmation digest.
+Raw writes are the `api` and `ws` calls the classifier marks as writes: every `api` call outside the closed read-safe allowlist (including a `GET` outside it or with a body) and every `ws` call outside the read-safe types.
+After the read-only check passes, each raw write appends a redacted `intent` entry to `writes.log` under the existing journal lock, with the same fixed 10-second acquisition deadline that never restarts and a `WRITE_DISABLED` refusal that sends nothing, before dispatch, then an `outcome` entry after it that never takes the lock and is appended as one whole JSONL line in a single `O_APPEND` write with fsync, exactly as dedicated outcomes are (step 5 of the lifecycle), so `ha-axi writes status <entryId>` and `ha-axi writes pending` work for raw writes.
+The entry uses the dedicated-write fields (`entryId`, optional `requestId`, `target`, `origin`, `requestHash`, `timestamp`) and omits `grantId` and `digest`, which raw calls do not have.
+The target is `<METHOD> <path>` for `api` and `WebSocket command <type>` for `ws`, redacted like every journal entry.
+The outcome is `executed_unverified` when Home Assistant acknowledges the write (HTTP 2xx or WebSocket `success: true`), `failed` for a vendor rejection or a failure before dispatch, and `unknown_outcome` for a timeout or a lost connection after dispatch.
+A crash between the two entries leaves a `pending` intent that `writes status` reports as with dedicated writes.
+Raw writes print the `entryId` beside the vendor reply.
+`--request-id <id>` is accepted on raw writes with the dedicated rules: the same ID with the same request replays the recorded outcome without a second dispatch or entry, the same ID with a different request returns `INVALID_ARGUMENT`, and an ID whose recorded outcome is pending or unknown returns `UNKNOWN_OUTCOME`.
+`--request-id` on a raw read returns `INVALID_ARGUMENT`.
+Refused writes (`HA_AXI_READ_ONLY`) and raw reads append nothing.
 Both transports send `User-Agent: ha-axi/<version>` and accept a `--timeout` of 1 to 600,000 milliseconds, defaulting to 30,000.
 The CLI dispatches the command at most once.
 When a dispatched write times out or loses its connection, the error says the outcome is unknown and tells the caller to check Home Assistant state before sending it again.
