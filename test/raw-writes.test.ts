@@ -203,6 +203,16 @@ describe("AC-1 failure cases", () => {
     expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
   });
 
+  it("hashes a non-finite raw ws payload exactly as the null frame it sends", async () => {
+    const ha = await serve({}, { call_service: callService });
+    const args = ["ws", "call_service", "--stdin", "--request-id", "raw-ws-null"];
+    expect((await runCli(args, env(ha), '{"level":1e309}')).code).toBe(0);
+    const same = await runCli(args, env(ha), '{"level":null}');
+    expect(same.code, same.stdout).toBe(0);
+    expect(decode(same.stdout)).toMatchObject({ replayed: true });
+    expect(ha.messages.slice(1)).toEqual([{ id: 1, type: "call_service", level: null }]);
+  });
+
   it("refuses to resend a raw ws write whose recorded outcome is unknown", async () => {
     const ha = await serve({}, { call_service: { drop: true } });
     const args = ["ws", "call_service", "--request-id", "raw-ws-1"];
