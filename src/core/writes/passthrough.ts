@@ -9,7 +9,7 @@ import type { RestRequest, RestResponse, Session } from "../transport/rest.ts";
 import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
 import { checkRequestId, replay, statusHelp, unknownWrite } from "./coordinator.ts";
 import { canonicalJson, sha256 } from "./digest.ts";
-import { type Entry, type Intent, Journal, type Outcome } from "./journal.ts";
+import { type Entry, type Intent, Journal, OUTCOME_LOCK_WAIT_MS, type Outcome } from "./journal.ts";
 
 export type RawContext = {
   readonly host: Host;
@@ -82,7 +82,7 @@ async function logged<T>(
         timestamp: new Date().toISOString(),
       });
       return Promise.resolve();
-    });
+    }, OUTCOME_LOCK_WAIT_MS);
   };
   let result: T;
   try {
