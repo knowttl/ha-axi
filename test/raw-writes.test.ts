@@ -86,10 +86,19 @@ describe("AC-1 raw writes are journaled", () => {
   });
 
   it("journals a raw ws write and shows it through writes status", async () => {
-    const ha = await serve({}, { call_service: callService });
+    let kindsAtDispatch: string[] = [];
+    const ha = await serve({}, {
+      call_service: {
+        frames: (id) => {
+          kindsAtDispatch = journal().map((entry) => entry.kind);
+          return [{ id, type: "result", success: true, result: { context: { id: "ctx" } } }];
+        },
+      },
+    });
     const payload = '{"domain":"light","service":"turn_on"}';
     const run = await runCli(["ws", "call_service", "--stdin"], env(ha), payload);
     expect(run.code, run.stdout).toBe(0);
+    expect(kindsAtDispatch).toEqual(["intent"]);
     const [intent, outcome] = journal();
     expect(intent).toMatchObject({ kind: "intent", target: "WebSocket command call_service", origin: ha.origin });
     expect(intent?.["requestHash"]).toMatch(HASH);
@@ -196,6 +205,31 @@ describe("AC-1 failure cases", () => {
     expect(intents.filter((entry) => entry["target"] === `POST ${EVENT}`)).toHaveLength(5);
   });
 
+  it("appends the outcome under the journal lock", async () => {
+    const held = gate();
+    const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED, until: held.closed } });
+    const run = runCli(["api", "POST", EVENT], env(ha));
+    await ha.requested((request) => request.method === "POST" && request.url === EVENT);
+    const lock = `${writeLog(home)}.lock`;
+    writeFileSync(lock, String(process.pid));
+    held.open();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(journal().map((entry) => entry.kind)).toEqual(["intent"]);
+    rmSync(lock);
+    expect((await run).code).toBe(0);
+    expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
+  });
+
+  it.each([
+    ["a GET outside the read allowlist", ["api", "GET", "/api/error_log"], "GET /api/error_log", undefined],
+    ["an allowlisted GET with a body", ["api", "GET", "/api/states", "--stdin"], "GET /api/states", "{}"],
+  ])("journals %s as a raw write", async (_case, args, target, input) => {
+    const ha = await serve({ "GET /api/error_log": { text: "log" }, "GET /api/states": { json: [] } });
+    const run = await runCli(args, env(ha), input);
+    expect(run.code, run.stdout).toBe(0);
+    expect(journal().map((entry) => entry["target"] ?? entry.kind)).toEqual([target, "outcome"]);
+  });
+
   it("keeps a writes.log without raw entries readable", async () => {
     const path = writeLog(home);
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -212,9 +246,9 @@ describe("AC-1 failure cases", () => {
 
 describe("AC-2 passthrough policy is unchanged", () => {
   it.each([
-    ["true", ["api", "POST", EVENT]],
-    ["1", ["api", "DELETE", "/api/config/automation/config/ha_axi_probe"]],
-    ["true", ["ws", "call_service"]],
+    ["true", ["api", "POST", EVENT, "--request-id", "ro-1"]],
+    ["1", ["api", "DELETE", "/api/config/automation/config/ha_axi_probe", "--request-id", "ro-2"]],
+    ["true", ["ws", "call_service", "--request-id", "ro-3"]],
   ])("refuses a raw write under HA_AXI_READ_ONLY=%s before any request and any log entry", async (readOnly, args) => {
     const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
     const run = await runCli(args, env(ha, { HA_AXI_READ_ONLY: readOnly }));
@@ -230,19 +264,26 @@ describe("AC-2 passthrough policy is unchanged", () => {
     expect((await runCli(["api", "POST", "/api/template"], env(ha))).code).toBe(0);
     expect((await runCli(["ws", "get_config"], env(ha))).code).toBe(0);
     expect(existsSync(writeLog(home))).toBe(false);
+    expect((await runCli(["api", "POST", EVENT], env(ha))).code).toBe(0);
+    expect((await runCli(["api", "GET", "/api/calendars"], env(ha))).code).toBe(0);
+    expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
   });
 
-  it("sends a raw write with no grant, preview or confirmation from an empty profile", async () => {
+  it("sends and journals a raw write with no grant, preview or confirmation when the profile grants nothing", async () => {
     const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
-    const run = await runCli(["api", "POST", EVENT], env(ha));
-    expect(run.code).toBe(0);
+    writeProfile(home, ha.origin, { allowWrites: false, operations: [] });
+    const run = await runCli(["api", "POST", EVENT], isolatedEnv(home, { HA_AXI_TOKEN: CANARY, NODE_EXTRA_CA_CERTS: ha.caFile }));
+    expect(run.code, run.stdout).toBe(0);
     expect(ha.requests).toHaveLength(1);
+    expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
   });
 
-  it("rejects --request-id on a raw read", async () => {
-    const ha = await serve({ "GET /api/calendars": { json: [] } });
-    const run = await runCli(["api", "GET", "/api/calendars", "--request-id", "raw-read"], env(ha));
+  it.each([
+    ["api", ["api", "GET", "/api/calendars", "--request-id", "raw-read"]],
+    ["ws", ["ws", "get_config", "--request-id", "raw-read"]],
+  ])("rejects --request-id on a raw %s read before resolving any profile or credential", async (_transport, args) => {
+    const run = await runCli(args, isolatedEnv(home));
     expect(run.code).toBe(2);
-    expect(ha.requests).toEqual([]);
+    expect(failure.parse(decode(run.stdout)).error.code).toBe("INVALID_ARGUMENT");
   });
 });
