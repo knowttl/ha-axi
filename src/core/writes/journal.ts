@@ -16,11 +16,11 @@ const intentSchema = z.object({
   kind: z.literal("intent"),
   entryId: z.string(),
   requestId: z.string().optional(),
-  grantId: z.string(),
+  grantId: z.string().optional(),
   target: z.string(),
   origin: z.string(),
   requestHash: z.string(),
-  digest: z.string(),
+  digest: z.string().optional(),
   timestamp: z.string(),
 });
 const outcomeSchema = z.object({

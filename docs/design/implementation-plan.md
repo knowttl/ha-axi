@@ -18,6 +18,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
 
 - **Raw passthrough:** Raw `api` and `ws` writes follow the axi passthrough policy ([design.md](design.md#amendments-2026-11-30)), so they move out of `S1e` and ship with their read paths: `S1c` delivers the complete `OP-022` (`AC-024` amended) and `S1d` the complete `OP-023` (`AC-025` amended).
   `S1e` keeps the write coordinator, intent journal and crash recovery for the dedicated commands only, and its gate matrix drops the raw-grant dimension.
+  A later slice logs every raw write in `writes.log` with an intent entry before dispatch and an outcome entry after, reusing the journal, its lock and its redaction without routing raw calls through the coordinator; `AC-024` and `AC-025` cover it (see the [raw fallback contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier)).
 - **Public MIT repository:** Units deliver to `knowttl/ha-axi` (public, MIT) by direct pull request; nothing private from the pack is committed.
 - **WSL development:** The gate runs on Linux under WSL 2; `S1b` verifies the native Windows DACL path with Windows Node against the same checkout, or records it as unverified when Windows Node is unavailable.
 - **`S1a` as built:** `TYPE-003` also gets a static rule-proof in `S1a` (external JSON typed as anything but `unknown` fails ESLint with `@typescript-eslint/no-unsafe-assignment`), so all nine `TYPE` cases have rule-proofs; the runtime `INVALID_RESPONSE` proof stays in `S1c` and `S3`.
@@ -30,7 +31,7 @@ Units `S2` to `S7` also plan to re-sync `tools/inventories/ha-axi.json` in the l
   Actual size: about 790 hand-written source lines plus about 490 credential test lines, above the ~450 estimate and within the ~800 ceiling.
 - **`S1c` as built:** The foundation's boundary rule (only `src/core/writes` may import `src/core/transport/mutate*`) still holds for raw writes.
   `src/core/transport/rest.ts` exposes only typed read entry points (`GET`, plus `POST` on `/api/config/core/check_config` and `/api/template`); the general sender lives in `src/core/transport/mutate.ts`.
-  Raw `api` writes go through `src/core/writes/passthrough.ts`, which applies the single read-only gate after token resolution.
+  Raw `api` writes go through `src/core/writes/passthrough.ts`, which applies the single read-only gate after token resolution and journals the write.
   `S1e` builds the dedicated write coordinator beside it.
   The [raw REST contract](design.md#raw-api-fallbacks-passthrough-policy-single-classifier) describes the CLI behavior.
   REST attaches the bearer after constructing the request.

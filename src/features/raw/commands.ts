@@ -4,7 +4,7 @@ import { AxiError } from "../../core/credentials/errors.ts";
 import { type Redactor, redactPayload } from "../../core/credentials/redact.ts";
 import { type Handler, parse, PAYLOAD, payload as readPayload, readInput, SELECT, secretName, selector } from "../../core/output/command.ts";
 import { connect, MAX_REST_RESPONSE_BYTES, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
-import { readWs } from "../../core/transport/ws.ts";
+import { readWs, type WsResult } from "../../core/transport/ws.ts";
 import { passthroughRest, passthroughWs } from "../../core/writes/passthrough.ts";
 import { classifyRest, classifyWs } from "./classify.ts";
 
@@ -14,7 +14,7 @@ const FORBIDDEN_HEADERS = new Set([
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const MAX_TIMEOUT_MS = 600_000;
-const WS_OPTIONS = { ...SELECT, ...PAYLOAD, timeout: { type: "string" } } as const;
+const WS_OPTIONS = { ...SELECT, ...PAYLOAD, timeout: { type: "string" }, "request-id": { type: "string" } } as const;
 const OPTIONS = {
   ...SELECT,
   query: { type: "string", multiple: true },
@@ -23,6 +23,7 @@ const OPTIONS = {
   stdin: { type: "boolean" },
   "max-bytes": { type: "string" },
   timeout: { type: "string" },
+  "request-id": { type: "string" },
 } as const;
 
 function pairs(items: readonly string[] | undefined, separator: string, flag: string): Pairs {
@@ -73,6 +74,10 @@ function vendorBody(response: RestResponse, redactor: Redactor): { body: unknown
   return { body: text, text };
 }
 
+function rejectReadRequestId(requestId: string | undefined): void {
+  if (requestId !== undefined) throw new AxiError("INVALID_ARGUMENT", "--request-id applies to raw writes only; this request is a read", ["Remove --request-id"]);
+}
+
 const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, OPTIONS, 2);
   const [verb = "", raw = ""] = positionals;
@@ -90,17 +95,25 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
   const base = { query, headers, ...(timeoutMs === undefined ? {} : { timeoutMs }), ...(body === undefined ? {} : { body }) };
-  const response =
-    target.kind === "read-get"
+  const requestId = values["request-id"];
+  let entryId: string | undefined;
+  let response: RestResponse;
+  if (target.kind === "write") {
+    const sent = await passthroughRest({ host, files, redactor, session, readOnly: selection.readOnly, requestId }, { ...base, method, path: target.path });
+    if ("replayed" in sent) return { request: `${method} ${target.path}`, ...sent.replayed };
+    ({ result: response, entryId } = sent);
+  } else {
+    rejectReadRequestId(requestId);
+    response = target.kind === "read-get"
       ? await readRest(session, { ...base, method: "GET", path: target.path })
-      : target.kind === "read-post"
-        ? await readRest(session, { ...base, method: "POST", path: target.path })
-        : await passthroughRest(session, selection.readOnly, { ...base, method, path: target.path });
+      : await readRest(session, { ...base, method: "POST", path: target.path });
+  }
   const { body: redactedBody, text } = vendorBody(response, redactor);
   const truncated = Buffer.byteLength(text) > maxBytes;
   return {
     request: `${method} ${target.path}`,
     status: response.status,
+    ...(entryId === undefined ? {} : { entryId }),
     body: truncated ? new StringDecoder("utf8").write(Buffer.from(text).subarray(0, maxBytes)) : redactedBody,
     ...(truncated
       ? { truncated: true, help: [`The body was cut at ${String(maxBytes)} bytes (set by --max-bytes)`] }
@@ -117,13 +130,23 @@ const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) =>
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
   const request = { type, payload, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
-  const reply = target.kind === "read"
-    ? await readWs(session, { ...request, type: target.type })
-    : await passthroughWs(session, selection.readOnly, request);
-  if (reply.success) return { command: type, success: true, result: redactPayload(reply.result, redactor) };
+  const requestId = values["request-id"];
+  let entryId: string | undefined;
+  let reply: WsResult;
+  if (target.kind === "read") {
+    rejectReadRequestId(requestId);
+    reply = await readWs(session, { ...request, type: target.type });
+  } else {
+    const sent = await passthroughWs({ host, files, redactor, session, readOnly: selection.readOnly, requestId }, request);
+    if ("replayed" in sent) return { command: type, ...sent.replayed };
+    ({ result: reply, entryId } = sent);
+  }
+  const logged = entryId === undefined ? {} : { entryId };
+  if (reply.success) return { command: type, success: true, ...logged, result: redactPayload(reply.result, redactor) };
   return {
     command: type,
     success: false,
+    ...logged,
     error: redactPayload(reply.error, redactor),
     ...(reply.error.code === "unknown_command"
       ? { help: ["Home Assistant does not recognise this command type; check the spelling and that its integration is loaded"] }

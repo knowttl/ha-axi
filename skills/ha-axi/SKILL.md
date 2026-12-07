@@ -187,8 +187,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The preview shows the kind of the current and new config, and a change to the stored config between preview and execution returns `CONFIRMATION_MISMATCH`.
   The readback reads the config again and requires it to equal the saved one.
 - `ha-axi dashboards delete --url-path <path>` (grant `dashboards.delete`) previews the dashboard with `after: null` and returns `executed_verified` when the dashboard list no longer has it, or `READBACK_MISMATCH` when it does.
-- `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body.
-- `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`.
+- `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--request-id <id>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body; raw writes are recorded in the write journal and print an `entryId`.
+- `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--request-id <id>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`; raw writes are recorded in the write journal and print an `entryId`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
 

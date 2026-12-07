@@ -25,7 +25,7 @@ const writesStatus: Handler = (args, { host, files, redactor }) => {
   return {
     entryId: intent.entryId,
     state: state(entry),
-    grantId: intent.grantId,
+    ...(intent.grantId === undefined ? {} : { grantId: intent.grantId }),
     target: intent.target,
     origin: intent.origin,
     ...(intent.requestId === undefined ? {} : { requestId: intent.requestId }),
@@ -41,7 +41,7 @@ const writesPending: Handler = (args, { host, files, redactor }) => {
   const journal = new Journal(host, files, redactor);
   const pending = journal.entries()
     .filter((entry) => ["pending", "unknown_outcome"].includes(state(entry)))
-    .map((entry) => ({ entryId: entry.intent.entryId, state: state(entry), grantId: entry.intent.grantId, target: entry.intent.target, intentAt: entry.intent.timestamp }));
+    .map((entry) => ({ entryId: entry.intent.entryId, state: state(entry), ...(entry.intent.grantId === undefined ? {} : { grantId: entry.intent.grantId }), target: entry.intent.target, intentAt: entry.intent.timestamp }));
   return {
     writeLog: journal.path,
     count: pending.length,
