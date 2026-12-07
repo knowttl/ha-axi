@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { constants, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -45,27 +45,27 @@ function journal(): z.infer<typeof line>[] {
   return readFileSync(path, "utf8").split("\n").filter((entry) => entry !== "").map((entry) => line.parse(JSON.parse(entry)));
 }
 
-function armLockProbe(fifo: string) {
-  execFileSync("mkfifo", [fifo]);
-  const opened = open(fifo, "w");
-  let settled = false;
-  void opened.then(() => {
-    settled = true;
-  }, () => {
-    settled = true;
-  });
+function armLockProbe(lock: string) {
+  execFileSync("mkfifo", [`${lock}.next`]);
+  renameSync(`${lock}.next`, lock);
+  const opened = open(lock, "w");
+  let closed = false;
   return {
     reached: async (run: Promise<unknown>) => await Promise.race([opened.then(() => "blocked" as const), run.then(() => "finished" as const)]),
-    holdWith: async (lock: string, holder: string): Promise<void> => {
-      const replacement = `${lock}.holder`;
-      writeFileSync(replacement, holder);
-      renameSync(replacement, lock);
+    holdWith: async (holder: string): Promise<void> => {
+      writeFileSync(`${lock}.holder`, holder);
+      renameSync(`${lock}.holder`, lock);
       const writer = await opened;
       await writer.writeFile(holder);
+      closed = true;
       await writer.close();
     },
-    release: (): void => {
-      if (!settled) closeSync(openSync(fifo, constants.O_RDONLY | constants.O_NONBLOCK));
+    release: async (): Promise<void> => {
+      if (closed) return;
+      closed = true;
+      const reader = await open(lock, constants.O_RDONLY | constants.O_NONBLOCK);
+      await (await opened).close();
+      await reader.close();
     },
   };
 }
@@ -243,9 +243,9 @@ describe("AC-1 failure cases", () => {
       held.open();
       expect(await probe.reached(run)).toBe("blocked");
       expect(journal().map((entry) => entry.kind)).toEqual(["intent"]);
-      await probe.holdWith(lock, String(process.pid));
+      await probe.holdWith(String(process.pid));
     } finally {
-      probe.release();
+      await probe.release();
     }
     rmSync(lock);
     expect((await run).code).toBe(0);
@@ -263,18 +263,41 @@ describe("AC-1 failure cases", () => {
     try {
       held.open();
       expect(await first.reached(run)).toBe("blocked");
-      await first.holdWith(lock, String(process.pid));
+      await first.holdWith(String(process.pid));
     } finally {
-      first.release();
+      await first.release();
     }
     await clock.advance(40_000, run);
-    const second = armLockProbe(`${lock}.next`);
+    const second = armLockProbe(lock);
     try {
-      renameSync(`${lock}.next`, lock);
       expect(await second.reached(run)).toBe("blocked");
-      await second.holdWith(lock, String(process.pid));
+      await second.holdWith(String(process.pid));
     } finally {
-      second.release();
+      await second.release();
+    }
+    rmSync(lock);
+    expect((await run).code).toBe(0);
+    expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
+  });
+
+  it("keeps waiting for the journal lock while successive holders take it in turn", async () => {
+    const held = gate();
+    const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED, until: held.closed } });
+    const clock = virtualClock(home, 1_800_000_000_000);
+    const run = runCli(["api", "POST", EVENT], env(ha, clock.env));
+    await ha.requested((request) => request.method === "POST" && request.url === EVENT);
+    const lock = `${writeLog(home)}.lock`;
+    const holders = [process.pid, process.ppid, process.pid];
+    for (const [index, holder] of holders.entries()) {
+      const probe = armLockProbe(lock);
+      try {
+        if (index === 0) held.open();
+        expect(await probe.reached(run)).toBe("blocked");
+        await probe.holdWith(String(holder));
+      } finally {
+        await probe.release();
+      }
+      if (index < holders.length - 1) await clock.advance(60_000, run);
     }
     rmSync(lock);
     expect((await run).code).toBe(0);
@@ -307,9 +330,9 @@ describe("AC-1 failure cases", () => {
 
 describe("AC-2 passthrough policy is unchanged", () => {
   it.each([
-    ["true", ["api", "POST", EVENT, "--request-id", "ro-1"]],
-    ["1", ["api", "DELETE", "/api/config/automation/config/ha_axi_probe", "--request-id", "ro-2"]],
-    ["true", ["ws", "call_service", "--request-id", "ro-3"]],
+    ["true", ["api", "POST", EVENT]],
+    ["1", ["api", "DELETE", "/api/config/automation/config/ha_axi_probe"]],
+    ["true", ["ws", "call_service"]],
   ])("refuses a raw write under HA_AXI_READ_ONLY=%s before any request and any log entry", async (readOnly, args) => {
     const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
     const run = await runCli(args, env(ha, { HA_AXI_READ_ONLY: readOnly }));
