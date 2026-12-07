@@ -231,11 +231,29 @@ describe("AC-2 passthrough policy is unchanged", () => {
     expect(journal().map((entry) => entry.kind)).toEqual(["intent", "outcome"]);
   });
 
+  it.each([
+    ["api", ["api", "GET", "/api/calendars", "--request-id", "read-1"]],
+    ["ws", ["ws", "get_config", "--request-id", "read-1"]],
+  ])("rejects --request-id on a raw %s read, sends nothing and journals nothing", async (_transport, args) => {
+    const ha = await serve({ "GET /api/calendars": { json: [] } }, { get_config: callService });
+    const run = await runCli(args, env(ha));
+    expect(run.code).toBe(2);
+    expect(run.stdout).toContain("code: INVALID_ARGUMENT");
+    expect(run.stdout).toContain("--request-id applies to raw writes only");
+    expect(ha.requests).toEqual([]);
+    expect(existsSync(writeLog(home))).toBe(false);
+  });
+
   it("sends and journals a raw write with no grant, preview or confirmation when the profile grants nothing", async () => {
     const ha = await serve({ [`POST ${EVENT}`]: { json: EVENT_FIRED } });
     const refused = await runCli(["api", "POST", EVENT], env(ha, { HA_AXI_READ_ONLY: "true" }));
     expect(refused.code).toBe(4);
     expect(refused.stdout).toContain("code: WRITE_DISABLED");
+    expect(ha.requests).toEqual([]);
+    expect(existsSync(writeLog(home))).toBe(false);
+    const refusedWs = await runCli(["ws", "call_service"], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    expect(refusedWs.code).toBe(4);
+    expect(refusedWs.stdout).toContain("code: WRITE_DISABLED");
     expect(ha.requests).toEqual([]);
     expect(existsSync(writeLog(home))).toBe(false);
     writeProfile(home, ha.origin, { allowWrites: false, operations: [] });
