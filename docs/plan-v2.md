@@ -141,7 +141,7 @@ Estimated hand-written product lines added: 15
 Done when:
 - `grantIdSchema` contains the three new grant IDs and no command uses them yet
 - pnpm run registry:generate output is committed and pnpm run registry:check passes
-- The three IDs appear in `artium-inventory.json` and `axi-credential.schema.json`
+- The regenerated registry, inventory and credential schema show no drift; the inventory's `confirmedWrites` gains the three IDs only in the units that register the first write command using each grant (S2.6, S3.1, S3.2), because the generator derives it from registered write commands
 - The TYPE-005 rule-proof still passes
 - No new or changed source file has comments (TYPE-006) or exceeds 1,000 code lines (TYPE-007)
 - pnpm install --frozen-lockfile --config.confirm-modules-purge=false && pnpm run check passes at the unit's head
@@ -237,6 +237,7 @@ Done when:
 - A pure renderer handles form, menu, external, external_done, progress, progress_done, abort and create_entry fixtures
 - A form renders fields[N]{name,type,required,secret,default,visible}, flattens nested section schemas to dotted names with a `nested: true` note, and renders an empty or null data_schema as a confirmation-only form
 - A field is flagged secret when its selector is a text selector of type password or its name matches SECRET_KEY
+- The default of every field flagged secret renders as `[SECRET default]`, including a password-selector field named `pin` whose name the key-based redactor does not match, and the real default never reaches stdout
 - A menu with string[] or Record options renders options[N]{stepId,label} without HA's next_step_id schema
 - external prints the URL through the S2.4 exemption plus handoff help and never launches a browser; progress prints progressAction plus a resume command; progress_done prints a resume hint
 - abort with reason reconfigure_successful prints `completed: true` with exit 0 and a `get` or `subentries list` hint; any other abort prints its reason
@@ -288,7 +289,7 @@ Boundary: src/features/integrations/commands.ts and flows.ts
 Estimated hand-written product lines added: 330
 
 Done when:
-- `flows step <flow_id>` takes `--menu-option`, or `--payload-file`/`--stdin`, plus repeatable `--secret-env` and `--secret-file`; `--menu-option` is exclusive with the others and an empty body is allowed for confirmation-only forms
+- `flows step <flow_id>` takes `--kind` and `--entry-id` (the subentries readback needs `--entry-id`), and `--menu-option`, or `--payload-file`/`--stdin`, plus repeatable `--secret-env` and `--secret-file`; `--menu-option` is exclusive with the others and an empty body is allowed for confirmation-only forms
 - Preview is stateless, never calls `GET .../flow/{flow_id}`, and prints each secret-bound field only as `[SECRET env:VAR]` or `[SECRET file:/path]`
 - Resolved secrets are merged into the canonical JSON body in memory for the digest and the dispatch and never reach stdout, stderr, argv, `--confirm`, `flow_id` or writes.log, including a four-character PIN
 - Changing a secret value between preview and execute fails with CONFIRMATION_MISMATCH
@@ -312,7 +313,8 @@ Boundary: src/features/integrations/commands.ts and flows.ts
 Estimated hand-written product lines added: 250
 
 Done when:
-- `flows resume <flow_id>` and `flows abort <flow_id>` accept `--kind` and `--entry-id`, default to kind config when `--kind` is omitted, and use stateless previews that never call `GET .../flow/{flow_id}`
+- `flows resume <flow_id>` accepts `--kind` and `--entry-id`, defaults to kind config when `--kind` is omitted, and uses a stateless preview that never calls `GET .../flow/{flow_id}`
+- `flows abort <flow_id>` accepts `--kind` only, defaults to kind config when it is omitted, and uses the same stateless preview
 - A 404 on a flow of the wrong kind exits 5 with a hint to retry with `--kind`
 - `flows abort` prints aborted, flowId and kind; `flows ignore <flow_id> --title <title>` prints ignored, flowId and title; ignore of a flow with no unique_id exits 5 with NOT_EDITABLE
 - All three commands use the integrations.flow grant and the D1 preview and `--confirm` flow
@@ -386,7 +388,7 @@ Estimated hand-written product lines added: 0
 Done when:
 - `SKILL.md` documents every registered integrations command, the preview, `--execute --confirm` flow, the secret flags and the undo commands
 - `SKILL.md` and docs/design/design.md state that `integrations update` is not in v2.0 and that backups are a separate v2.1 design
-- docs/design/design.md states that Artium confines `--secret-file` to the per-call TMPDIR and blocks `--secret-env`, and the generated inventory marks the new write commands accordingly
+- docs/design/design.md states the hosted contract that the Artium adapter confines `--secret-file` to the per-call TMPDIR and blocks `--secret-env`; the inventory has no option policy, so enforcement and its proof live in the Artium adapter and are not proven by this repository (see Gaps)
 - pnpm run registry:generate output is committed and pnpm run registry:check passes
 - pnpm run check:artium passes when ARTIUM_AXI_REPO is set and prints `skip artium` otherwise
 - pnpm install --frozen-lockfile --config.confirm-modules-purge=false && pnpm run check passes at the unit's head
@@ -422,7 +424,7 @@ Boundary: scripts/probe-config-flows.ts
 Estimated hand-written product lines added: 380
 
 Done when:
-- The script binds only `127.0.0.1:0:8123`, mounts a configuration.yaml without `default_config:`, and loads only config, local_todo, group, workday and ha_axi_probe
+- The script binds only `127.0.0.1:0:8123`, mounts a configuration.yaml without `default_config:`, and loads only config, local_todo, group and workday
 - It uses a temp HA_AXI_CONFIG with allowInsecureHttp for the loopback URL and a temp HA_AXI_WRITE_LOG, and never reads or writes ~/.config/ha-axi/ or ~/.local/state/ha-axi/
 - The throwaway token is written to a 0600 temp file and never printed
 - try/finally and SIGINT/SIGTERM handlers run `docker rm -f` and delete the temp directories, shown by a test that kills the script mid-run
@@ -467,7 +469,7 @@ Boundary: scripts/probe-config-flows.ts and the ha_axi_probe custom component
 Estimated hand-written product lines added: 420
 
 Done when:
-- The component is self-contained, makes no external network call and is MIT-licensed
+- The mounted configuration.yaml adds `ha_axi_probe:` to the harness's module list, and the component is self-contained, makes no external network call and is MIT-licensed
 - The probe covers external with a loopback callback then `flows resume`, progress then `flows resume`, subentries add, reconfigure, list and delete, a password field bound with `--secret-env` and `--secret-file`, reconfigure ending in abort reconfigure_successful, next_flow chaining, and discovery flows with and without a unique_id through list, resume and ignore
 - The secret value used in the probe appears nowhere in the probe output, the container-side writes.log or the summary
 - All traffic stays on 127.0.0.1 and the container is removed afterwards
@@ -504,7 +506,7 @@ Evidence:
 3. Stateless previews for `step`, `resume` and `abort` have no before-state. Assumption: the digest covers the normalized REST request (method, path, canonical JSON body with resolved secrets merged) and the base-state hash is empty. Source: design lines 48, 183, 192.
 4. When `--kind` is omitted on `resume`, `step` or `abort`, the command defaults to kind `config` and does not fail locally. A 404 prints a hint to retry with `--kind`. `flows ignore` takes no `--kind` because it is a WebSocket command. Source: design lines 160-163, 200.
 5. `ignorable` in `flows list` means the flow context carries a `unique_id`. Source: design lines 126, 155, 203.
-6. For hosted Artium, `--secret-env` is blocked and `--secret-file` is confined to the per-call TMPDIR, taking the stricter of the design's "allowlists or blocks". Source: design lines 43, 184.
+6. For hosted Artium, `--secret-env` is blocked and `--secret-file` is confined to the per-call TMPDIR, taking the stricter of the design's "allowlists or blocks". The inventory has no option policy, so this is a documented contract enforced by the Artium adapter, not proven in this repository. Source: design lines 43, 184.
 7. The `state=` JWT exemption is a typed flag on the `url` field of an `external` result printed by a dedicated integrations command. Raw `api` and `ws` output keeps global redaction. Source: design lines 50, 173.
 8. The live probe is opt-in and never part of `pnpm run check`. S4.1 is a spike because whether the pinned image boots and onboards within a bounded time is answered by one measured run. If Docker is unavailable in the build environment, S4.5 records the run as unverified and slice 4 stays open. Source: design lines 226-246.
 9. A unit's `pnpm run check` run includes `check:artium` only as the project's gate defines it, which skips when `ARTIUM_AXI_REPO` is unset. Source: docs/testing.md.
@@ -521,4 +523,5 @@ None. Each question the builder check raised is recorded above as an assumption 
 - `VISION.md`: missing. `/vision` would create it.
 - Glossary: missing. `/glossary` would create it.
 - Verification kit under `.agents/skills/verify-<app>/`: missing, so user-facing units name checks. `/verification` would create it.
+- Artium adapter enforcement of the `--secret-env` block and `--secret-file` TMPDIR confinement: the ha-axi inventory cannot express option policy and `check:artium` only runs the supplied checkout's own check, so a hand-off to the Artium adapter owner is needed for a deterministic proof.
 - `/maintenance create` can register this plan for drift checks.
