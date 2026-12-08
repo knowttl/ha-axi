@@ -10,6 +10,7 @@ A change is complete only when `pnpm install --frozen-lockfile --config.confirm-
 The gate runs all nine checks on the live tree even if one fails.
 It calls rule-proofs only when all nine pass, then the [opt-in Artium check](#opt-in-artium-check) only when rule-proofs pass.
 The gate prints `check passed` or `check failed` after the applicable steps finish.
+The maintainer's merge gate runs this command and an independent review.
 
 | Step | Command | Case |
 |---|---|---|
