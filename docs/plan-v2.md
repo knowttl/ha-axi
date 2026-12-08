@@ -289,7 +289,7 @@ Boundary: src/features/integrations/commands.ts and flows.ts
 Estimated hand-written product lines added: 330
 
 Done when:
-- `flows step <flow_id>` takes `--kind` and `--entry-id` (the subentries readback needs `--entry-id`), and `--menu-option`, or `--payload-file`/`--stdin`, plus repeatable `--secret-env` and `--secret-file`; `--menu-option` is exclusive with the others and an empty body is allowed for confirmation-only forms
+- `flows step <flow_id>` takes `--kind` and `--entry-id` (the subentries readback needs `--entry-id`), and `--menu-option`, or `--payload-file`/`--stdin`, plus repeatable `--secret-env` and `--secret-file`; `--menu-option` is exclusive with `--payload-file`, `--stdin`, `--secret-env` and `--secret-file` (it combines with `--kind` and `--entry-id`), and an empty body is allowed for confirmation-only forms
 - Preview is stateless, never calls `GET .../flow/{flow_id}`, and prints each secret-bound field only as `[SECRET env:VAR]` or `[SECRET file:/path]`
 - Resolved secrets are merged into the canonical JSON body in memory for the digest and the dispatch and never reach stdout, stderr, argv, `--confirm`, `flow_id` or writes.log, including a four-character PIN
 - Changing a secret value between preview and execute fails with CONFIRMATION_MISMATCH
@@ -389,6 +389,7 @@ Done when:
 - `SKILL.md` documents every registered integrations command, the preview, `--execute --confirm` flow, the secret flags and the undo commands
 - `SKILL.md` and docs/design/design.md state that `integrations update` is not in v2.0 and that backups are a separate v2.1 design
 - docs/design/design.md states the hosted contract that the Artium adapter confines `--secret-file` to the per-call TMPDIR and blocks `--secret-env`; the inventory has no option policy, so enforcement and its proof live in the Artium adapter and are not proven by this repository (see Gaps)
+- The hand-off to the Artium adapter owner is filed with two fake-only adapter checks: a hosted `integrations flows step` call with `--secret-env` is refused, and one with a `--secret-file` path outside the per-call TMPDIR is refused; docs/design/design.md and `SKILL.md` state that integrations write commands must not be offered through Artium until both checks pass in the Artium adapter, so this unit does not claim either restriction is proven
 - pnpm run registry:generate output is committed and pnpm run registry:check passes
 - pnpm run check:artium passes when ARTIUM_AXI_REPO is set and prints `skip artium` otherwise
 - pnpm install --frozen-lockfile --config.confirm-modules-purge=false && pnpm run check passes at the unit's head
@@ -523,5 +524,5 @@ None. Each question the builder check raised is recorded above as an assumption 
 - `VISION.md`: missing. `/vision` would create it.
 - Glossary: missing. `/glossary` would create it.
 - Verification kit under `.agents/skills/verify-<app>/`: missing, so user-facing units name checks. `/verification` would create it.
-- Artium adapter enforcement of the `--secret-env` block and `--secret-file` TMPDIR confinement: the ha-axi inventory cannot express option policy and `check:artium` only runs the supplied checkout's own check, so a hand-off to the Artium adapter owner is needed for a deterministic proof.
+- Artium adapter enforcement of the `--secret-env` block and `--secret-file` TMPDIR confinement: the ha-axi inventory cannot express option policy and `check:artium` only runs the supplied checkout's own check, so a hand-off to the Artium adapter owner is needed for a deterministic proof. S3.3 files it with the two named checks, and hosting integrations writes through Artium waits until they pass.
 - `/maintenance create` can register this plan for drift checks.
