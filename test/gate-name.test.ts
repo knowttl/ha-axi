@@ -1,28 +1,26 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-
-const GATE_NAME = /(?<![.\w/-])no-mistakes(?![\w-])/i;
-const ROOT_FILES = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md"];
-
-function markdownUnder(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return path === join("docs", "design") ? [] : markdownUnder(path);
-    return entry.name.endsWith(".md") && !/^CHANGELOG/i.test(entry.name) ? [path] : [];
-  });
-}
+import { findGateNameOffenders } from "./support/gate-name.ts";
 
 describe("retired gate name", () => {
   it("is absent from instruction files and docs, and its config file is gone", () => {
-    const files = [...ROOT_FILES.filter((file) => existsSync(file)), ...markdownUnder("docs")];
-    const offenders = files.flatMap((file) =>
-      readFileSync(file, "utf8")
-        .split("\n")
-        .flatMap((line, index) => (GATE_NAME.test(line) ? [`${file}:${String(index + 1)}`] : [])),
-    );
-    if (existsSync(".no-mistakes.yaml")) offenders.push(".no-mistakes.yaml exists");
+    const offenders = findGateNameOffenders(".");
     expect(offenders, `retired gate still referenced: ${offenders.join(", ")}`).toEqual([]);
+  });
+
+  it("scans guides named like a changelog and uppercase markdown extensions", () => {
+    const root = mkdtempSync(join(tmpdir(), "ha-axi-gate-"));
+    try {
+      mkdirSync(join(root, "docs", "design"), { recursive: true });
+      writeFileSync(join(root, "docs", "changelogging-guide.md"), "ok\nrun no-mistakes\n");
+      writeFileSync(join(root, "docs", "guide.MD"), "no-mistakes gate\n");
+      writeFileSync(join(root, "docs", "CHANGELOG.md"), "no-mistakes\n");
+      writeFileSync(join(root, "docs", "design", "d.md"), "no-mistakes\n");
+      expect(findGateNameOffenders(root).sort()).toEqual(["docs/changelogging-guide.md:2", "docs/guide.MD:1"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });
