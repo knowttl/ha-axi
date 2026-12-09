@@ -10,6 +10,17 @@ describe("retired gate name", () => {
     expect(offenders, `retired gate still referenced: ${offenders.join(", ")}`).toEqual([]);
   });
 
+  it("flags the gate name after a dot", () => {
+    const root = mkdtempSync(join(tmpdir(), "ha-axi-gate-"));
+    try {
+      mkdirSync(join(root, "docs"), { recursive: true });
+      writeFileSync(join(root, "docs", "dot.md"), "ok\nsee .no-mistakes.yaml\n");
+      expect(findGateNameOffenders(root)).toEqual(["docs/dot.md:2"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("scans guides named like a changelog and every markdown extension", () => {
     const root = mkdtempSync(join(tmpdir(), "ha-axi-gate-"));
     try {
