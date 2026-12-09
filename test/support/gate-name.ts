@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const GATE_NAME = /(?<![.\w/-])no-mistakes(?![\w-])/i;
+const GATE_NAME = /(?<![\w/-])no-mistakes(?![\w-])/i;
 const ROOT_FILES = ["AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md"];
 
 function markdownUnder(root: string, dir: string): string[] {
