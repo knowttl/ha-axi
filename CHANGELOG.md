@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.0-alpha.7](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.6...ha-axi-v0.1.0-alpha.7) (2026-12-09)
+
+
+### Features
+
+* **writes:** log raw api and ws writes in writes.log (supersedes [#37](https://github.com/knowttl/ha-axi/issues/37)) ([#38](https://github.com/knowttl/ha-axi/issues/38)) ([0f95c90](https://github.com/knowttl/ha-axi/commit/0f95c9002728627766b2a563d942087bcd053eab))
+
+
+### Bug Fixes
+
+* retired-gate guard flags the gate name after a dot ([#44](https://github.com/knowttl/ha-axi/issues/44)) ([b4f328b](https://github.com/knowttl/ha-axi/commit/b4f328b364a9df248d5502fa171da07196f023da))
+* **writes:** hash raw ws payload as the sender serializes it ([#41](https://github.com/knowttl/ha-axi/issues/41)) ([131866c](https://github.com/knowttl/ha-axi/commit/131866c2baaae426b42cbd16bdc0dcab2ec2f373))
+
 ## [0.1.0-alpha.6](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.5...ha-axi-v0.1.0-alpha.6) (2026-12-01)
 
 
