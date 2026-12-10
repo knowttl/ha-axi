@@ -91,11 +91,8 @@ export async function openArtiumDispatcher(config: ArtiumConfig, env: NodeJS.Pro
 
   const close = async (): Promise<void> => {
     for (const session of sessions.values()) {
-      try {
-        await spawnClient(session.env, ["logout"]);
-      } finally {
-        rmSync(session.home, { recursive: true, force: true });
-      }
+      await spawnClient(session.env, ["logout"]).catch(() => undefined);
+      rmSync(session.home, { recursive: true, force: true });
     }
     sessions.clear();
   };
