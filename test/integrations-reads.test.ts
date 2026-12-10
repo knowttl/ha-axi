@@ -41,12 +41,15 @@ it("reads integration entries, handlers and discovery flows through the CLI", as
 
 it("allows raw flow reads only through the write policy and progress as a read", async () => {
   const home = mkdtempSync(join(tmpdir(), "integrations-raw-"));
-  const ha = await startFakeHa({ token: "fake-token", routes: { "POST /api/config/config_entries/flow": { json: { type: "form" } } }, ws: { "config_entries/flow/progress": { frames: (id) => [{ id, type: "result", success: true, result: [] }] } } });
+  const ha = await startFakeHa({ token: "fake-token", routes: { "POST /api/config/config_entries/flow": { json: { type: "form" } } }, ws: { "config_entries/flow/progress": { frames: (id) => [{ id, type: "result", success: true, result: [] }] }, "config_entries/flow/ignore": { frames: (id) => [{ id, type: "result", success: true, result: null }] } } });
   try {
     const env = isolatedEnv(home, { HA_AXI_ORIGIN: ha.origin, HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile, HA_AXI_READ_ONLY: "true" });
     const read = await runCli(["ws", "config_entries/flow/progress"], env);
     expect(read.code, read.stdout).toBe(0);
     const enabled = isolatedEnv(home, { HA_AXI_ORIGIN: ha.origin, HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile });
+    const wsWrite = await runCli(["ws", "config_entries/flow/ignore"], enabled);
+    expect(wsWrite.code, wsWrite.stdout).toBe(0);
+    expect(ha.messages).toContainEqual({ id: 1, type: "config_entries/flow/ignore" });
     const dispatched = await runCli(["api", "POST", "/api/config/config_entries/flow"], enabled);
     expect(dispatched.code, dispatched.stdout).toBe(0);
     expect(decode(dispatched.stdout)).toMatchObject({ status: 200, body: { type: "form" } });
