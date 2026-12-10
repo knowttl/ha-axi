@@ -22,7 +22,7 @@ export type Reply = {
   readonly reset?: boolean;
   readonly handle?: (request: Recorded) => Reply;
 };
-export type WsReply = { readonly frames?: (id: number) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean };
+export type WsReply = { readonly frames?: (id: number, message: unknown) => readonly unknown[]; readonly raw?: string | Buffer; readonly binary?: boolean; readonly drop?: boolean };
 export type FakeHa = {
   readonly origin: string;
   readonly caFile: string;
@@ -112,10 +112,10 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
     const id = frame.id ?? 0;
     const reply = options.ws?.[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
     if (reply.drop === true) {
-      reply.frames?.(id);
+      reply.frames?.(id, message);
       client.terminate();
     } else if (reply.raw !== undefined) client.send(reply.raw, { binary: reply.binary ?? false });
-    else for (const item of reply.frames?.(id) ?? []) send(item);
+    else for (const item of reply.frames?.(id, message) ?? []) send(item);
   });
 }
 

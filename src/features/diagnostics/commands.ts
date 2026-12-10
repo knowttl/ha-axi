@@ -28,7 +28,6 @@ const repairsSchema = z.object({
     ignored: z.boolean(),
   })),
 });
-const configEntriesSchema = z.array(z.object({ entry_id: z.string(), domain: z.string(), title: z.string(), state: z.string() }));
 const templateErrorSchema = z.object({ message: z.string() });
 const historySchema = z.array(z.array(z.object({ state: z.string(), last_changed: z.string() })));
 const logbookSchema = z.array(z.object({
@@ -85,13 +84,6 @@ const repairsList: Handler = async (args, context) => {
     ignored: issue.ignored,
   }));
   return { ...listing("issues", rows, "no repair issues"), active: issues.filter((issue) => !issue.ignored).length };
-};
-
-const integrationsList: Handler = async (args, context) => {
-  const { values } = parse(args, SELECT, 0);
-  const entries = await readWsJson(open(values, context), { type: "config_entries/get", payload: {} }, configEntriesSchema, context.redactor);
-  const rows = entries.map((entry) => ({ domain: entry.domain, title: context.redactor.text(entry.title), state: entry.state, entryId: entry.entry_id }));
-  return { ...listing("integrations", rows, "no integration config entries"), loaded: entries.filter((entry) => entry.state === "loaded").length };
 };
 
 function templateErrorMessage(text: string): string {
@@ -170,7 +162,6 @@ const logbookList: Handler = async (args, context) => {
 export const handlers: Readonly<Record<string, Handler>> = {
   "logs list": logsList,
   "repairs list": repairsList,
-  "integrations list": integrationsList,
   "template render": templateRender,
   "history get": historyGet,
   "logbook list": logbookList,

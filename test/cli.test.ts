@@ -13,9 +13,10 @@ const commands = [
   ...["help", "auth status", "profile list", "profile set", "profile remove", "config path", "doctor", "status", "config check", "writes status", "writes pending"].map((name) => ({ name, effect: "read" })),
   ...["dashboards list", "dashboards get", "dashboards resources"].map((name) => ({ name, effect: "read" })),
   ...["create", "update", "save", "delete"].map((name) => ({ name: `dashboards ${name}`, effect: "write" })),
-  ...["logs list", "repairs list", "integrations list", "template render", "history get", "logbook list"].map((name) => ({ name, effect: "read" })),
+  ...["logs list", "repairs list", "template render", "history get", "logbook list"].map((name) => ({ name, effect: "read" })),
   { name: "helpers list", effect: "read" },
   ...["create", "update", "delete"].map((name) => ({ name: `helpers ${name}`, effect: "write" })),
+  ...["integrations list", "integrations get", "integrations handlers", "integrations flows list", "integrations subentries list"].map (name => ({ name, effect: "read" })),
   { name: "api", effect: "passthrough" },
   { name: "ws", effect: "passthrough" },
   ...["entities", "devices", "areas", "floors", "labels"].flatMap((group) => [

@@ -30,7 +30,11 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   The filter is case-insensitive.
   Output includes the matched `count` and the unfiltered `total`.
 - `ha-axi repairs list`: list repair issues with domain, issue ID, severity, `fixable` and `ignored`, plus the count of active (not ignored) issues.
-- `ha-axi integrations list`: list integration config entries with domain, title, state and entry ID, plus the count of `loaded` entries.
+- `ha-axi integrations list [--domain <domain>]`: list integration config entries with domain, title, state and entry ID, plus the count of `loaded` entries.
+- `ha-axi integrations get <entry_id>`: show entry details and subentries.
+- `ha-axi integrations handlers [--type <type>] [--search <query>] [--all]`: list available flow handlers, capped at 100 unless `--all` is set.
+- `ha-axi integrations flows list`: list discovery and reauthentication flows.
+- `ha-axi integrations subentries list <entry_id>`: list an entry's subentries.
 - `ha-axi template render <template>`: render a Jinja2 template and print the text `result`; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
   HTTP `400` returns `INVALID_ARGUMENT` with the redacted Home Assistant message, using the response text if there is no JSON string `message`.
   If the HTTP `400` response exceeds 16 MiB, the diagnostic reports the size limit.
