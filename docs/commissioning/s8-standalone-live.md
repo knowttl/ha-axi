@@ -156,8 +156,9 @@ To enforce the safety lessons in code rather than relying on prose checklists, l
    - `runId` must be a 1 to 32 character lowercase slug (`^[a-z0-9][a-z0-9_]{0,31}$`), validated before any network request.
    - Cleanup scopes for every write case (`AC-011`, `AC-029`, `AC-013`, `AC-017`, `AC-018`, `P-017D`, `AC-010`, `AC-020`, `AC-022`, `AC-030` and `AC-025W`) are armed before dispatch, embed a unique per-attempt ownership marker in every created object, recover created objects by that marker even when a response drops after commit, delete only when the stored object carries positive evidence of that exact marker, and stop with an unresolved-cleanup `UNEXPECTED_STATE_CHANGE` error if a foreign object (missing or wrong marker) is found during cleanup.
    - After cleanup, probes verify runtime absence (`/api/states`) and entity registry absence by each probe type's `(domain, platform, unique_id)` identity (`platform: "homeassistant"` for YAML-config scenes in `AC-030`, `platform: "automation"` for `AC-013`, `platform: "script"` for `AC-029`, and the helper domain for helper probes) plus candidate entity IDs in addition to stored absence, waiting a bounded window for Home Assistant's asynchronous post-write hooks and reporting unresolved cleanup together with any original error on timeout.
+   - Before the first write of any run, in either dispatch mode, the harness requests a fresh full backup with `backup/generate`, waits for it to complete and records its ID in the run summary as `backupId`; if the backup fails or yields no ID, the run stops before any write.
    - Before the first write of any run that selects YAML-backed probes (`AC-013`, `AC-029`, `AC-030`), the harness checks that `python3` (or `HA_AXI_COMMISSIONING_PYTHON`) provides `PyYAML==6.0.3` (pinned in `scripts/commissioning/requirements.txt` to match Home Assistant Core 2026.11), refusing otherwise.
-   - Strict backup binding for YAML-backed probes: the harness captures its own startup clock (caller-supplied `backupId`, `backupArchivePath` and `runStartedAt` are rejected) and requests a fresh pre-write backup via `backup/generate`. Once `backup/generate` returns, a single shared bounded deadline starts and covers Supervisor job polling, `backup/info` polling and every backup download attempt and retry. When `backup/generate` returns `backup_job_id`, the harness polls `supervisor/api` `GET /jobs/<backup_job_id>` on HA OS, requiring `uuid` equal to `backup_job_id` and an empty `errors` array until `done` is `true` and a `reference` `backup_id` is reported, or binds `backup_id` directly to `backup_job_id` on Core-only installations where `supervisor/api` returns `unknown_command`; on legacy `backup/generate` responses that return `backup_id` or `slug` without `backup_job_id`, it binds directly to that returned ID. While polling `backup/info`, the harness checks `last_action_event` failure and completion state before accepting any row, requires the matching `backup_id` row to have an `agents` map containing the requested target agent (treating a missing `agents` field or missing target agent as not ready) and `state` no longer `create_backup`, and verifies the row's `date` is at or after the harness's own run start and not in the future (requiring `date` on `backup_job_id` runs and validating it whenever present on legacy runs) before sending any download request so colliding older rows are refused with zero downloads. It checks the shared deadline before and after every poll, before every download attempt, and before any download retry backoff so no download attempt starts after expiry, then downloads that exact backup ID, verifies a complete tar archive with POSIX end blocks and expected config entries dated at or after run start and not in the future, rejects ambiguous include files (such as `.yaml` and `.yml` sharing a stem), refuses if any stored automation or scene lacks an `id` or if the target file does not round-trip byte-identically, and re-verifies byte-identical content after delete.
+   - Strict backup binding for YAML-backed probes: the harness captures its own startup clock (caller-supplied `backupId`, `backupArchivePath` and `runStartedAt` are rejected) and uses the same fresh pre-write backup. Once `backup/generate` returns, a single shared bounded deadline starts and covers Supervisor job polling, `backup/info` polling and every backup download attempt and retry. When `backup/generate` returns `backup_job_id`, the harness polls `supervisor/api` `GET /jobs/<backup_job_id>` on HA OS, requiring `uuid` equal to `backup_job_id` and an empty `errors` array until `done` is `true` and a `reference` `backup_id` is reported, or binds `backup_id` directly to `backup_job_id` on Core-only installations where `supervisor/api` returns `unknown_command`; on legacy `backup/generate` responses that return `backup_id` or `slug` without `backup_job_id`, it binds directly to that returned ID. While polling `backup/info`, the harness checks `last_action_event` failure and completion state before accepting any row, requires the matching `backup_id` row to have an `agents` map containing the requested target agent (treating a missing `agents` field or missing target agent as not ready) and `state` no longer `create_backup`, and verifies the row's `date` is at or after the harness's own run start and not in the future (requiring `date` on `backup_job_id` runs and validating it whenever present on legacy runs) before sending any download request so colliding older rows are refused with zero downloads. It checks the shared deadline before and after every poll, before every download attempt, and before any download retry backoff so no download attempt starts after expiry, then downloads that exact backup ID, verifies a complete tar archive with POSIX end blocks and expected config entries dated at or after run start and not in the future, rejects ambiguous include files (such as `.yaml` and `.yml` sharing a stem), refuses if any stored automation or scene lacks an `id` or if the target file does not round-trip byte-identically, and re-verifies byte-identical content after delete.
    - Before firing any probe event (`AC-024`, `AC-028`), the harness reads `/api/events` and refuses without sending the event if either the probe event type or the wildcard `'*'` (`MATCH_ALL`) entry reports a non-zero `listener_count`.
    - `AC-022` derives a unique, run-specific dashboard `url_path` slug to make collision with any orphaned `lovelace.<canonical_id>` store negligible; its post-delete check verifies absence from `lovelace/dashboards/list` and that `lovelace/config` serves no registered config at that path.
 
@@ -170,7 +171,7 @@ The commissioning harness limits side effects and refuses unsafe preconditions, 
 - Probe events are refused when `/api/events` reports a non-zero `listener_count` for either the probe event type or `'*'` at preflight time; a listener added after that check is not prevented, and a fired event cannot be undone.
 - The pre-run backup is the restore path.
 
-Offline tests in `test/live-commissioning.test.ts`, `test/live-commissioning-cases.test.ts`, `test/live-commissioning-regressions.test.ts`, `test/live-commissioning-attempt9.test.ts`, `test/live-commissioning-attempt11.test.ts`, `test/live-commissioning-attempt12.test.ts`, `test/live-commissioning-attempt13.test.ts`, `test/live-commissioning-attempt14.test.ts` and `test/live-commissioning-attempt15.test.ts` prove these guards and the `modified_at` exclusion against the fake HTTPS and WebSocket Home Assistant server.
+Offline tests in `test/live-commissioning.test.ts`, `test/live-commissioning-artium.test.ts`, `test/live-commissioning-cases.test.ts`, `test/live-commissioning-regressions.test.ts`, `test/live-commissioning-attempt9.test.ts`, `test/live-commissioning-attempt11.test.ts`, `test/live-commissioning-attempt12.test.ts`, `test/live-commissioning-attempt13.test.ts`, `test/live-commissioning-attempt14.test.ts` and `test/live-commissioning-attempt15.test.ts` prove these guards and the `modified_at` exclusion against the fake HTTPS and WebSocket Home Assistant server.
 
 ## What remains for the Artium half
 
@@ -178,3 +179,43 @@ Offline tests in `test/live-commissioning.test.ts`, `test/live-commissioning-cas
 - Live `CRED-008`: `doctor` and a preview under `HA_AXI_READ_ONLY=true` through Artium's HTTPS path, which needs an HTTPS origin for the instance because hosted Artium refuses `http://`.
 - The Artium dispatch proof for the dedicated writes: execution refused under `HA_AXI_READ_ONLY=true` and on a wrong grant, and authorized execution with the exact grant.
 - Re-run the write cycles above through Artium with a new run ID, using the same backup-first and verify-restore procedure.
+
+### Artium dispatch mode
+
+The harness runs the Artium half with one explicit configuration option: `"dispatch": "artium"` with an `artium` block.
+Without it, or with `"dispatch": "local"`, every `ha-axi` command runs through the local CLI as before.
+
+| `artium` field | Meaning |
+|---|---|
+| `url` | The Artium server's HTTPS URL. |
+| `credentialFile` | A file holding the delegated Artium token for the run. |
+| `caFile` | Optional private CA file for the Artium server. |
+| `instance` | Optional `ha-axi` instance name, passed as `--instance`. |
+| `expectedToolVersion` | The `ha-axi` version Artium must pin for `ART-RESYNC`; defaults to this repository's package version. |
+| `readOnlyInstance` | Optional read-only instance name for `ART-RO-INSTANCE`. |
+| `readOnlyCredentialFile` | Optional file holding a read-only delegated token for `ART-RO-TOKEN`. |
+| `readGrantCredentialFile` | Optional file holding a delegated token with only an `ha-axi` read grant for `ART-READ-GRANT`. |
+
+In Artium mode, the harness gives each credential its own temporary client home, signs in once there with `artium-axi login --token-stdin`, and dispatches every `ha-axi` command as `artium-axi ha-axi ...` with that home.
+At the end of the run, even after a failure, it runs `artium-axi logout` and deletes each home with its session.
+Credentials are read only from the configured files and passed only on the client's standard input; the run summary is refused and error output is redacted if either credential would appear in them.
+Artium forwards no standard input, so a command that takes `--stdin` is sent with its input in a private temporary file as `--payload-file` (or `--body-file` for `api`), which the client uploads.
+
+Every write a case makes goes through Artium: dedicated writes run as `ha-axi` commands, and the case's direct WebSocket `create`, `update` and `delete` commands and REST writes run as `ha-axi ws` and `ha-axi api` passthrough writes.
+The guard reads (persistent notifications, touched objects and registry readback), every case read and every cleanup readback go directly to Home Assistant with the run's token, so they do not depend on Artium.
+A case WebSocket command that is neither a recognised read nor a `create`, `update` or `delete` is refused in Artium mode.
+No case cleanup needs a direct write; the only direct write is the harness's own pre-write backup, because the pinned `ha-axi` refuses the `backup/*` family by design.
+
+Artium mode adds the S8 Artium checklist cases, each recording Artium's response and the Home Assistant readback in the summary's `evidence`:
+
+| Case | What it proves |
+|---|---|
+| `ART-CRED` | Hosted credential handling (`CRED-008`): a hosted `doctor` succeeds and a hosted `states set` preview returns a confirmation while the probe state stays absent. |
+| `ART-RESYNC` | Artium lists `ha-axi` as `ok` at the expected pinned version. |
+| `ART-READ` | A hosted `ws get_config` read matches the direct read. |
+| `ART-WRITE` | A hosted dedicated `states set` preview and execution ends `executed_verified`, reads back directly, and is deleted through Artium and verified absent. |
+| `ART-RO-INSTANCE` | A hosted label create on the read-only instance is refused with `FLAG_BLOCKED` and no label appears. |
+| `ART-RO-TOKEN` | The same write with the read-only token is refused with `DELEGATED_SCOPE_DENIED` and no label appears. |
+| `ART-READ-GRANT` | The same write with the read-grant token is refused with `DELEGATED_SCOPE_DENIED` and no label appears. |
+
+If Artium accepts a write that a refusal case expected it to refuse, the case deletes the label through Artium and stops the run with `UNEXPECTED_STATE_CHANGE`.
