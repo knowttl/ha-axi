@@ -204,6 +204,7 @@ Artium forwards no standard input, so a command that takes `--stdin` is sent wit
 Every write a case makes goes through Artium: dedicated writes run as `ha-axi` commands, and the case's direct WebSocket `create`, `update` and `delete` commands and REST writes run as `ha-axi ws` and `ha-axi api` passthrough writes.
 The guard reads (persistent notifications, touched objects and registry readback), every case read and every cleanup readback go directly to Home Assistant with the run's token, so they do not depend on Artium.
 A case WebSocket command that is neither a recognised read nor a `create`, `update` or `delete` is refused in Artium mode.
+`AC-024` and `AC-025W` prove the local `HA_AXI_READ_ONLY=true` refusal, which Artium cannot apply to a write, so Artium mode leaves them out of the default case set and refuses any write dispatched with the local read-only switch before it is sent; the `ART-RO-INSTANCE`, `ART-RO-TOKEN` and `ART-READ-GRANT` cases cover the hosted read-only refusals instead.
 No case cleanup needs a direct write; the only direct write is the harness's own pre-write backup, because the pinned `ha-axi` refuses the `backup/*` family by design.
 
 Artium mode adds the S8 Artium checklist cases, each recording Artium's response and the Home Assistant readback in the summary's `evidence`:

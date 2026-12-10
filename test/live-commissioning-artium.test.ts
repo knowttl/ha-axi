@@ -250,6 +250,20 @@ describe("live commissioning through Artium", () => {
     expect(readdirSync(run.scratch).filter((name) => name.startsWith("ha-axi-commissioning-artium-"))).toEqual([]);
   });
 
+  it("refuses a local read-only refusal probe in Artium mode before it can write", { timeout: 60_000 }, async () => {
+    const dir = tempDir();
+    const ha = await startHome();
+    const artium = await startArtium(ha);
+
+    const run = await runHarness(dir, ha, { runId: "20261210_ro", allowWrites: true, cases: ["AC-025W"], ...artiumConfig(dir, artium) });
+
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("INVALID_CONFIG: Refused Artium dispatch of ha-axi ws config/label_registry/create");
+    expect(artium.runs).toEqual([]);
+    expect(wsFrames(ha, "config/label_registry/create")).toHaveLength(0);
+    expect(artium.revoked).toHaveLength(1);
+  });
+
   it("refuses Artium mode without an Artium block before any request", { timeout: 30_000 }, async () => {
     const dir = tempDir();
     const ha = await startHome();

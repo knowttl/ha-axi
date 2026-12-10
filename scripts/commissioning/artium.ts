@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import { CommissioningError, type ArtiumConfig, type AxiCliResult, type AxiCliRunOptions, type AxiCliRunner } from "./harness.ts";
+import { isHostedWrite } from "./hosted.ts";
 
 export type ArtiumSessionName = "primary" | "readOnlyToken" | "readGrant";
 
@@ -134,6 +135,12 @@ export async function openArtiumDispatcher(config: ArtiumConfig, env: NodeJS.Pro
     const session = sessions.get(target?.session ?? "primary");
     if (session === undefined) {
       throw new CommissioningError("INVALID_CONFIG", `No Artium credential is configured for the ${target?.session ?? "primary"} session`);
+    }
+    if (runOptions?.readOnly === true && isHostedWrite(args)) {
+      throw new CommissioningError(
+        "INVALID_CONFIG",
+        `Refused Artium dispatch of ha-axi ${args.slice(0, 3).join(" ")}: Artium cannot run a write under the local read-only switch; the ART refusal cases cover hosted read-only refusals`,
+      );
     }
     const instance = target?.instance ?? config.instance;
     const forwarded = hostedArgs(session, args, runOptions);

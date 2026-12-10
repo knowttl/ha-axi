@@ -2,6 +2,7 @@ import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import { isReadPost } from "../../src/core/transport/rest.ts";
 import { isWsRead } from "../../src/core/transport/ws.ts";
+import { classifyRest, classifyWs } from "../../src/features/raw/classify.ts";
 import { CommissioningError, type AxiCliResult, type AxiCliRunner, type LiveRestRequest, type LiveRestResponse } from "./harness.ts";
 
 export type HostedRoute = "direct" | "hosted";
@@ -30,6 +31,17 @@ export function routeHostedRest(request: LiveRestRequest): HostedRoute {
   if (method === "GET" && request.body === undefined) return "direct";
   if (method === "POST" && isReadPost(request.path)) return "direct";
   return "hosted";
+}
+
+export function isHostedWrite(args: readonly string[]): boolean {
+  if (args.includes("--execute")) return true;
+  try {
+    if (args[0] === "api") return classifyRest((args[1] ?? "").toUpperCase(), args[2] ?? "", args.includes("--stdin") || args.includes("--body-file")).kind === "write";
+    if (args[0] === "ws") return classifyWs(args[1] ?? "", {}).kind === "write";
+  } catch {
+    return true;
+  }
+  return false;
 }
 
 function decodeOutput(result: AxiCliResult, label: string): unknown {

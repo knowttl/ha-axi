@@ -187,7 +187,8 @@ export function buildS8Cases(config: CommissioningConfig, artium?: ArtiumDispatc
   const wantAll = config.cases === undefined;
   if (wantAll) {
     const reads = [...readCases, ...artiumCases.filter((item) => !item.writes)];
-    return config.allowWrites ? [...reads, ...writeCases.filter((item) => item.id !== "P-017D"), ...artiumCases.filter((item) => item.writes)] : reads;
+    const localOnly = new Set(artium === undefined ? ["P-017D"] : ["P-017D", "AC-024", "AC-025W"]);
+    return config.allowWrites ? [...reads, ...writeCases.filter((item) => !localOnly.has(item.id)), ...artiumCases.filter((item) => item.writes)] : reads;
   }
   return [...readCases, ...writeCases, ...artiumCases];
 }
