@@ -1,14 +1,17 @@
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
-import { isReadPost } from "../../src/core/transport/rest.ts";
-import { isWsRead } from "../../src/core/transport/ws.ts";
-import { classifyRest, classifyWs } from "../../src/features/raw/classify.ts";
 import { CommissioningError, type AxiCliResult, type AxiCliRunner, type LiveRestRequest, type LiveRestResponse } from "./harness.ts";
 
 export type HostedRoute = "direct" | "hosted";
 
 const WS_WRITE = /\/(?:create|update|delete)$/;
 const WS_READ = /\/(?:list|get)$/;
+const WS_READS = new Set(["get_config", "get_states", "get_services", "repairs/list_issues", "lovelace/config", "lovelace/resources"]);
+const READ_POSTS = new Set(["/api/config/core/check_config", "/api/template"]);
+
+function isWsRead(type: string): boolean {
+  return WS_READS.has(type) || WS_READ.test(type);
+}
 
 const errorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 const wsOutputSchema = z.discriminatedUnion("success", [
@@ -19,7 +22,7 @@ const apiOutputSchema = z.object({ status: z.number().int(), body: z.unknown() }
 
 export function routeHostedWs(type: string): HostedRoute {
   if (WS_WRITE.test(type)) return "hosted";
-  if (isWsRead(type) || WS_READ.test(type)) return "direct";
+  if (isWsRead(type)) return "direct";
   throw new CommissioningError(
     "INVALID_CONFIG",
     `Refused WebSocket ${type} in Artium mode: a case command must be a read sent directly to Home Assistant or a create, update or delete dispatched through Artium`,
@@ -29,18 +32,18 @@ export function routeHostedWs(type: string): HostedRoute {
 export function routeHostedRest(request: LiveRestRequest): HostedRoute {
   const method = request.method.toUpperCase();
   if (method === "GET" && request.body === undefined) return "direct";
-  if (method === "POST" && isReadPost(request.path)) return "direct";
+  if (method === "POST" && READ_POSTS.has(request.path)) return "direct";
   return "hosted";
 }
 
 export function isHostedWrite(args: readonly string[]): boolean {
   if (args.includes("--execute")) return true;
-  try {
-    if (args[0] === "api") return classifyRest((args[1] ?? "").toUpperCase(), args[2] ?? "", args.includes("--stdin") || args.includes("--body-file")).kind === "write";
-    if (args[0] === "ws") return classifyWs(args[1] ?? "", {}).kind === "write";
-  } catch {
-    return true;
+  if (args[0] === "api") {
+    const method = (args[1] ?? "").toUpperCase();
+    const body = args.includes("--stdin") || args.includes("--body-file");
+    return !((method === "GET" && !body) || (method === "POST" && READ_POSTS.has(args[2] ?? "")));
   }
+  if (args[0] === "ws") return !isWsRead(args[1] ?? "");
   return false;
 }
 
