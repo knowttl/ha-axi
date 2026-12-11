@@ -15,6 +15,7 @@ import { handlers as dashboardsHandlers } from "./features/dashboards/commands.t
 import { handlers as coreHandlers } from "./features/core/commands.ts";
 import { home } from "./features/core/home.ts";
 import { handlers as diagnosticsHandlers } from "./features/diagnostics/commands.ts";
+import { handlers as integrationsHandlers } from "./features/integrations/commands.ts";
 import { handlers as helpersHandlers } from "./features/helpers/commands.ts";
 import { handlers as rawHandlers } from "./features/raw/commands.ts";
 import { handlers as registriesHandlers } from "./features/registries/commands.ts";
@@ -26,6 +27,7 @@ const packageSchema = z.object({ version: z.string() });
 const handlers: Readonly<Record<string, Handler>> = {
   ...coreHandlers,
   ...diagnosticsHandlers,
+  ...integrationsHandlers,
   ...statesHandlers,
   ...actionsHandlers,
   ...automationsHandlers,

@@ -31,7 +31,7 @@ Where this section and older text in the approved pack disagree, this section an
    There is no write grant, no preview and no `--confirm` digest on the raw fallbacks, but every raw write is recorded in `writes.log` with an intent entry before dispatch and an outcome entry after.
    The only refusal of a raw write is an operator-set `HA_AXI_READ_ONLY` with the explicit value `true` (or `1`), which fails with `WRITE_DISABLED` (exit `4`) before any request is sent.
    The dedicated commands keep the approved preview, `--execute --confirm <digest>` and pre-dispatch intent-journal design unchanged.
-   The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, integration config flows, user and auth management, and YAML file edits) stay out of scope: the raw fallbacks still refuse them for reads and writes alike, as a scope boundary rather than a write gate.
+   The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, user and auth management, and YAML file edits) stay out of scope: the raw fallbacks still refuse them for reads and writes alike, as a scope boundary rather than a write gate.
    The former raw grants `api.raw.write` and `ws.raw.write` are removed from the grant vocabulary.
    Raw dangerous-service blocks that are outside deferred families (`homeassistant.restart`, `homeassistant.stop`, `execute_script`) no longer apply to the raw fallbacks.
    See the [`actions.call` grant](#authoritative-write-grant-vocabulary-single-owner) for the dedicated command's separate policy.
@@ -68,7 +68,6 @@ Every selected v1 capability ships its reads and documented writes together in t
 - **Supervisor add-ons & OS management:** REST `/api/hassio`, `/api/hassio/*`, `/api/hassio_ingress/*`; WS `hassio/*`, `supervisor/*`
 - **Backups:** REST `/api/backup`, `/api/backup/*`; WS `backup/*`
 - **HACS & custom repository management:** REST `/api/hacs`, `/api/hacs/*`; WS `hacs/*`
-- **Integration config flows:** REST `/api/config/config_entries/flow`, `/api/config/config_entries/flow/*`, `/api/config/config_entries/options/flow*`, `/api/config/config_entries/subentries/flow*`; WS `config_entries/flow/*`
 - **User & auth management:** WS `auth/*`, `config/auth/*`, `config/auth_provider/*`
 - **Direct `/config/*.yaml` file edits:** Not exposed by HA Core REST/WS APIs.
 

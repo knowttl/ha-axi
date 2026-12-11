@@ -161,11 +161,6 @@
       "summary": "List repair issues with domain, severity and whether each is fixable or ignored"
     },
     {
-      "name": "integrations list",
-      "effect": "read",
-      "summary": "List integration config entries with domain, title and load state"
-    },
-    {
       "name": "template render",
       "effect": "read",
       "summary": "Render a Jinja2 template and print the text result (read-only POST)"
@@ -202,6 +197,31 @@
       "effect": "write",
       "grantId": "helpers.delete",
       "summary": "Delete a helper and confirm it is gone from the helper list"
+    },
+    {
+      "name": "integrations list",
+      "effect": "read",
+      "summary": "List integration config entries with domain, title and load state"
+    },
+    {
+      "name": "integrations get",
+      "effect": "read",
+      "summary": "Show an integration entry and its capabilities"
+    },
+    {
+      "name": "integrations handlers",
+      "effect": "read",
+      "summary": "List available integration flow handlers"
+    },
+    {
+      "name": "integrations flows list",
+      "effect": "read",
+      "summary": "List discovery and reauthentication flows"
+    },
+    {
+      "name": "integrations subentries list",
+      "effect": "read",
+      "summary": "List an integration entry's subentries"
     },
     {
       "name": "api",

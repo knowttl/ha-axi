@@ -10,18 +10,15 @@ export type RestTarget =
 
 export type WsTarget = { readonly kind: "read"; readonly type: WsRead } | { readonly kind: "write" };
 
-const WS_DEFERRED_PREFIXES = ["hassio/", "supervisor/", "auth/", "config/auth/", "config/auth_provider/", "backup/", "hacs/", "config_entries/flow/"];
+const WS_DEFERRED_PREFIXES = ["hassio/", "supervisor/", "auth/", "config/auth/", "config/auth_provider/", "backup/", "hacs/"];
 const RESERVED_FIELDS = ["id", "type"];
 const DEFERRED_PREFIXES = [
   "/api/hassio",
   "/api/backup",
   "/api/hacs",
-  "/api/config/config_entries/flow",
-  "/api/config/config_entries/options/flow",
-  "/api/config/config_entries/subentries/flow",
   "/api/services/hassio/",
 ];
-const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?)$/;
+const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?|config\/config_entries\/(?:entry|flow_handlers))$/;
 const UNSAFE = /[?#\\]|\p{Cc}/u;
 
 const invalid = (problem: string, help: readonly string[] = []): AxiError =>
@@ -57,7 +54,7 @@ export function classifyRest(method: string, raw: string, hasBody: boolean): Res
   if (!path.startsWith("/api/") || !decoded.startsWith("/api/")) throw invalid("is not under /api/");
   const lower = decoded.toLowerCase();
   if (DEFERRED_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
-    throw invalid("is in a family deferred to v2 (Supervisor, backups, HACS or integration config flows) and is refused for every method");
+    throw invalid("is in a family deferred to v2 (Supervisor, backups or HACS) and is refused for every method");
   }
   if (method === "GET" && !hasBody && READ_GETS.test(path)) return { kind: "read-get", path };
   if (method === "POST" && isReadPost(path)) return { kind: "read-post", path };
@@ -78,7 +75,7 @@ export function classifyWs(type: string, payload: WsPayload): WsTarget {
   const domain = payload["domain"];
   const hassioService = family === "call_service/" && typeof domain === "string" && domain.toLowerCase() === "hassio";
   if (hassioService || WS_DEFERRED_PREFIXES.some((prefix) => family.startsWith(prefix))) {
-    throw new AxiError("INVALID_ARGUMENT", `Command ${type} is in a family deferred to v2 (Supervisor, backups, HACS, integration config flows, or user and auth management) and is refused for reads and writes`);
+    throw new AxiError("INVALID_ARGUMENT", `Command ${type} is in a family deferred to v2 (Supervisor, backups, HACS, or user and auth management) and is refused for reads and writes`);
   }
   return isWsRead(type) ? { kind: "read", type } : { kind: "write" };
 }

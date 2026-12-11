@@ -177,8 +177,6 @@ describe("AC-025 raw ws request validation", () => {
     ["config/auth_provider/homeassistant/create", {}, "deferred to v2"],
     ["backup/info", {}, "deferred to v2"],
     ["hacs/repositories/list", {}, "deferred to v2"],
-    ["config_entries/flow/progress", {}, "deferred to v2"],
-    ["config_entries/flow", {}, "deferred to v2"],
     ["call_service", { domain: "hassio", service: "addon_start" }, "deferred to v2"],
     ["CALL_SERVICE", { domain: "HaSsIo", service: "addon_stop" }, "deferred to v2"],
     ["", {}, "Command type must not be empty"],
