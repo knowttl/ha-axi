@@ -35,6 +35,25 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi integrations handlers [--type <type>] [--search <query>] [--all]`: list available flow handlers, capped at 100 unless `--all` is set.
 - `ha-axi integrations flows list`: list discovery and reauthentication flows.
 - `ha-axi integrations subentries list <entry_id>`: list an entry's subentries.
+- `ha-axi integrations flows start <domain> [--reconfigure <entry_id>]`: start a config or reconfigure flow.
+- `ha-axi integrations options start <entry_id>`: start an options flow.
+- `ha-axi integrations subentries start <entry_id> <type> [--reconfigure <subentry_id>]`: start a subentry flow.
+- `ha-axi integrations flows resume <flow_id> [--kind <config|options|subentries>] [--entry-id <entry_id>]`: continue an external or progress flow.
+- `ha-axi integrations flows step <flow_id> [--kind <config|options|subentries>] [--entry-id <entry_id>] [--menu-option <step>] [--payload-file <path> | --stdin] [--secret-env <field>=<VAR>]... [--secret-file <field>=<path>]...`: submit a flow step.
+- `ha-axi integrations flows abort <flow_id> [--kind <config|options|subentries>]`: abort a flow.
+- `ha-axi integrations flows ignore <flow_id> --title <title>`: ignore a discovery flow with a unique ID.
+- `ha-axi integrations reload <entry_id>`, `ha-axi integrations disable <entry_id>`, and `ha-axi integrations enable <entry_id>`: manage an entry with the `integrations.manage` grant.
+- `ha-axi integrations remove <entry_id>` and `ha-axi integrations subentries delete <entry_id> <subentry_id>`: remove entries with the `integrations.delete` grant.
+  A created entry or subentry prints its undo command; preview that command before executing it.
+  Removal requires recreating the entry to undo it.
+- Flow writes require `integrations.flow`.
+  All integration writes preview first and require `--execute --confirm <digest>`, an enabled write profile and the matching grant; execution is recorded in `writes.log` and `HA_AXI_READ_ONLY=true` blocks it.
+  `integrations update` is not part of v2.0 and backups are a separate v2.1 design.
+- Flow secrets use `--secret-env` or an absolute private `--secret-file` path, with field names including dotted section paths.
+  `HA_AXI_` environment names are refused, secret values are masked in previews, and private files must have secure permissions and no symlink.
+  For an OAuth external step, read the protected local handoff file and give its complete URL to a human, then resume or abort the flow; do not automate login.
+- Artium must block `--secret-env` and confine `--secret-file` to its per-call private `TMPDIR`.
+  The inventory does not express this policy, and integrations writes must not be offered through Artium until its adapter tests prove both restrictions.
 - `ha-axi template render <template>`: render a Jinja2 template and print the text `result`; this `POST` is read-only and works under `HA_AXI_READ_ONLY=true`.
   HTTP `400` returns `INVALID_ARGUMENT` with the redacted Home Assistant message, using the response text if there is no JSON string `message`.
   If the HTTP `400` response exceeds 16 MiB, the diagnostic reports the size limit.

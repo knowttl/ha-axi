@@ -5,6 +5,7 @@ import { AxiError } from "../../core/credentials/errors.ts";
 import { type Context, type Handler, listing, parse, SELECT, selector } from "../../core/output/command.ts";
 import { connect, readJson } from "../../core/transport/rest.ts";
 import { readWsJson } from "../../core/transport/ws.ts";
+import { reload, disable, enable, remove, deleteSubentry } from "./lifecycle.ts";
 import { flowsAbort, flowsIgnore, flowsResume, flowsStart, flowsStep, optionsStart, subentriesStart } from "./flows.ts";
 
 type Selector = { readonly config?: string | undefined; readonly profile?: string | undefined };
@@ -53,6 +54,11 @@ const flowsList: Handler = async (args, context) => {
   return { ...listing("flows", rows, "no integration flows"), help: ["Run ha-axi integrations flows resume <flow_id> to continue a flow", ...(rows.some((row) => row.ignorable) ? ["Run ha-axi integrations flows ignore <flow_id> --title <title> to ignore a flow"] : [])] };
 };
 export const handlers: Readonly<Record<string, Handler>> = {
+  "integrations reload": reload,
+  "integrations disable": disable,
+  "integrations enable": enable,
+  "integrations remove": remove,
+  "integrations subentries delete": deleteSubentry,
   "integrations list": list,
   "integrations get": get,
   "integrations handlers": handlersList,

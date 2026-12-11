@@ -260,6 +260,36 @@ export const registry: Registry = {
           "summary": "List an integration entry's subentries"
         },
         {
+          "name": "integrations reload",
+          "effect": "write",
+          "grantId": "integrations.manage",
+          "summary": "Reload an integration entry"
+        },
+        {
+          "name": "integrations disable",
+          "effect": "write",
+          "grantId": "integrations.manage",
+          "summary": "Disable an integration entry"
+        },
+        {
+          "name": "integrations enable",
+          "effect": "write",
+          "grantId": "integrations.manage",
+          "summary": "Enable an integration entry"
+        },
+        {
+          "name": "integrations remove",
+          "effect": "write",
+          "grantId": "integrations.delete",
+          "summary": "Remove an integration entry"
+        },
+        {
+          "name": "integrations subentries delete",
+          "effect": "write",
+          "grantId": "integrations.delete",
+          "summary": "Delete an integration subentry"
+        },
+        {
           "name": "integrations flows start",
           "effect": "write",
           "grantId": "integrations.flow",

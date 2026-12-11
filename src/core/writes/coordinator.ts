@@ -41,7 +41,7 @@ type Base = {
   readonly target: string;
   readonly before?: () => Promise<Before>;
   readonly preview?: Output;
-  readonly prepare?: () => Promise<void>;
+  readonly prepare?: () => Promise<void> | Promise<Readback | undefined>;
   readonly unknownHelp?: readonly string[];
 };
 export type WritePlan = Base & (
@@ -165,7 +165,8 @@ async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash"
 }
 
 async function dispatch(plan: WritePlan, session: Session, redactor: Redactor): Promise<Readback> {
-  await plan.prepare?.();
+  const prepared = await plan.prepare?.();
+  if (prepared !== undefined) return prepared;
   if ("ws" in plan) {
     const request = plan.send?.() ?? plan.ws;
     const result = await mutateWs(session, request, "write");

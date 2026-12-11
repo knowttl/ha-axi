@@ -17,7 +17,7 @@ const commands = [
   { name: "helpers list", effect: "read" },
   ...["create", "update", "delete"].map((name) => ({ name: `helpers ${name}`, effect: "write" })),
   ...["integrations list", "integrations get", "integrations handlers", "integrations flows list", "integrations subentries list"].map((name) => ({ name, effect: "read" })),
-  ...["integrations flows start", "integrations options start", "integrations subentries start", "integrations flows resume", "integrations flows step", "integrations flows abort", "integrations flows ignore"].map((name) => ({ name, effect: "write" })),
+  ...["integrations reload", "integrations disable", "integrations enable", "integrations remove", "integrations subentries delete", "integrations flows start", "integrations options start", "integrations subentries start", "integrations flows resume", "integrations flows step", "integrations flows abort", "integrations flows ignore"].map((name) => ({ name, effect: "write" })),
   { name: "api", effect: "passthrough" },
   { name: "ws", effect: "passthrough" },
   ...["entities", "devices", "areas", "floors", "labels"].flatMap((group) => [
@@ -42,6 +42,13 @@ describe("ha-axi help contract", () => {
     const result = await runCli(["--help"]);
     expect(result.code).toBe(0);
     expect(helpSchema.parse(decode(result.stdout)).commands).toEqual(commands);
+  });
+
+  it("documents every integration command in the packaged skill", async () => {
+    const result = await runCli(["--help"]);
+    const entries = helpSchema.parse(decode(result.stdout)).commands.filter((command) => command.name.startsWith("integrations "));
+    const skill = readFileSync("skills/ha-axi/SKILL.md", "utf8");
+    for (const entry of entries) expect(skill).toContain(`ha-axi ${entry.name}`);
   });
 
   it("prints the package version", async () => {
