@@ -740,16 +740,17 @@ export async function waitForBackupCompletion(
   }
 }
 
-export async function createAndLoadRunBackup(
-  client: LiveClient,
-  options: {
-    readonly runId: string;
-    readonly agentId: string;
-    readonly runStartedAtMs: number;
-    readonly waitTimeoutMs?: number;
-    readonly pollMs?: number;
-  },
-): Promise<{ readonly backupId: string; readonly files: ReadonlyMap<string, string> }> {
+export type RunBackupOptions = {
+  readonly runId: string;
+  readonly agentId: string;
+  readonly runStartedAtMs: number;
+  readonly waitTimeoutMs?: number;
+  readonly pollMs?: number;
+};
+
+export type RunBackup = { readonly backupId: string; readonly deadline: number; readonly timeoutMs: number };
+
+export async function createRunBackup(client: LiveClient, options: RunBackupOptions): Promise<RunBackup> {
   const generated = await client.ws("backup/generate", {
     name: `ha-axi S8 pre-commissioning ${options.runId}`,
     agent_ids: [options.agentId],
@@ -793,6 +794,15 @@ export async function createAndLoadRunBackup(
     pollMs,
     caseId: "pre-write backup",
   });
+  return { backupId, deadline, timeoutMs };
+}
+
+export async function loadRunBackupFiles(
+  client: LiveClient,
+  backup: RunBackup,
+  options: Pick<RunBackupOptions, "agentId" | "runStartedAtMs">,
+): Promise<ReadonlyMap<string, string>> {
+  const { backupId, deadline, timeoutMs } = backup;
   const archive = await downloadBackupArchive(client, {
     backupId,
     agentId: options.agentId,
@@ -800,13 +810,20 @@ export async function createAndLoadRunBackup(
     timeoutMs,
     caseId: "pre-write backup",
   });
-  const files = loadHomeAssistantBackupFiles(archive, {
+  return loadHomeAssistantBackupFiles(archive, {
     expectedBackupId: backupId,
     minCreatedAtMs: options.runStartedAtMs,
     maxCreatedAtMs: Date.now(),
     caseId: "pre-write backup",
   });
-  return { backupId, files };
+}
+
+export async function createAndLoadRunBackup(
+  client: LiveClient,
+  options: RunBackupOptions,
+): Promise<{ readonly backupId: string; readonly files: ReadonlyMap<string, string> }> {
+  const backup = await createRunBackup(client, options);
+  return { backupId: backup.backupId, files: await loadRunBackupFiles(client, backup, options) };
 }
 
 export async function verifyStoredConfigIdsFromBackup(
