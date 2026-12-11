@@ -195,6 +195,11 @@ export const secretSource = (ref: SecretRef): string => ("env" in ref ? `env:${r
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MIN_REDACT_LENGTH = 8;
 
+function registerFlowSecret(redactor: Redactor, value: string): void {
+  if (value.length >= MIN_REDACT_LENGTH) redactor.register(value);
+  else redactor.registerShort(value);
+}
+
 export function resolveFlowSecret(ref: SecretRef, host: Host, files: PrivateFiles, redactor: Redactor): string {
   if ("env" in ref) {
     if (!ENV_NAME.test(ref.env)) {
@@ -207,7 +212,7 @@ export function resolveFlowSecret(ref: SecretRef, host: Host, files: PrivateFile
     if (value === undefined || value === "") {
       throw new AxiError("INVALID_ARGUMENT", `No secret found at env:${ref.env}`);
     }
-    if (value.length >= MIN_REDACT_LENGTH) redactor.register(value);
+    registerFlowSecret(redactor, value);
     return value;
   }
   const problem = filePathProblem(ref.file, host.platform);
@@ -222,7 +227,7 @@ export function resolveFlowSecret(ref: SecretRef, host: Host, files: PrivateFile
   if (value === "") {
     throw new AxiError("INVALID_ARGUMENT", `Secret file ${ref.file} is empty`);
   }
-  if (value.length >= MIN_REDACT_LENGTH) redactor.register(value);
+  registerFlowSecret(redactor, value);
   return value;
 }
 

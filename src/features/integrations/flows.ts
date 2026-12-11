@@ -2,6 +2,7 @@ import { z } from "zod";
 import { resolveFlowSecret, type SecretRef, secretSource, selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { handoffPath } from "../../core/credentials/paths.ts";
+import type { Redactor } from "../../core/credentials/redact.ts";
 import { type Context, type Handler, isDomain, parse, PAYLOAD, payload, SELECT, selector } from "../../core/output/command.ts";
 import { connect, type RestResponse, type Session, validate } from "../../core/transport/rest.ts";
 import { readWsJson } from "../../core/transport/ws.ts";
@@ -101,13 +102,20 @@ function formatFieldErrors(errors: Readonly<Record<string, string | readonly str
     .join("; ");
 }
 
-function flowRestError(response: RestResponse, method: string, path: string, kind: FlowKind, flowId?: string): AxiError | undefined {
+function flowRestError(
+  response: RestResponse,
+  method: string,
+  path: string,
+  kind: FlowKind,
+  redactor: Redactor,
+  flowId?: string,
+): AxiError | undefined {
   if (response.status === 400) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(response.text);
     } catch {
-      const trimmed = response.text.trim();
+      const trimmed = redactor.untrustedText(response.text.trim());
       if (trimmed.startsWith("Failed dependencies")) {
         return new AxiError("UPSTREAM_ERROR", trimmed);
       }
@@ -115,13 +123,13 @@ function flowRestError(response: RestResponse, method: string, path: string, kin
     }
     const fieldErrors = errorBodySchema.safeParse(parsed);
     if (fieldErrors.success) {
-      return new AxiError("INVALID_ARGUMENT", `Flow validation failed: ${formatFieldErrors(fieldErrors.data.errors)}`, [
+      return new AxiError("INVALID_ARGUMENT", `Flow validation failed: ${redactor.untrustedText(formatFieldErrors(fieldErrors.data.errors))}`, [
         "Fix the field errors and run the step again",
       ]);
     }
     const messageBody = messageBodySchema.safeParse(parsed);
     if (messageBody.success) {
-      return new AxiError("INVALID_ARGUMENT", messageBody.data.message);
+      return new AxiError("INVALID_ARGUMENT", redactor.untrustedText(messageBody.data.message));
     }
   }
   if (response.status === 404) {
@@ -152,7 +160,9 @@ function registerExternalState(urlText: string, context: Context): void {
   try {
     const parsed = new URL(urlText);
     const state = parsed.searchParams.get("state");
-    if (state !== null && state.length >= 8) context.redactor.register(state);
+    if (state === null || state === "") return;
+    if (state.length >= 8) context.redactor.register(state);
+    else context.redactor.registerShort(state);
   } catch {
     return;
   }
@@ -257,7 +267,7 @@ export const flowsStart: Handler = async (args, context) => {
     preview: { kind: "config", handler: domain, ...(reconfigure === undefined ? {} : { reconfigure }) },
     unknownHelp: UNKNOWN_FLOW_HELP,
     rest: { method: "POST", path, body: jsonBody(body) },
-    onError: (response: RestResponse) => flowRestError(response, "POST", path, "config"),
+    onError: (response: RestResponse) => flowRestError(response, "POST", path, "config", context.redactor),
     verify: async (response: RestResponse) => await verifyFlowResult(parseFlowResponse(response, `POST ${path}`), "config", reconfigure, undefined, ctx.session, context),
   }, values, ctx);
 };
@@ -273,7 +283,7 @@ export const optionsStart: Handler = async (args, context) => {
     preview: { kind: "options", entryId },
     unknownHelp: UNKNOWN_FLOW_HELP,
     rest: { method: "POST", path, body: jsonBody({ handler: entryId }) },
-    onError: (response: RestResponse) => flowRestError(response, "POST", path, "options"),
+    onError: (response: RestResponse) => flowRestError(response, "POST", path, "options", context.redactor),
     verify: async (response: RestResponse) => await verifyFlowResult(parseFlowResponse(response, `POST ${path}`), "options", entryId, undefined, ctx.session, context),
   }, values, ctx);
 };
@@ -298,7 +308,7 @@ export const subentriesStart: Handler = async (args, context) => {
       beforeSubentries = await snapshotSubentries(ctx.session, entryId, context);
     },
     rest: { method: "POST", path, body: jsonBody(body) },
-    onError: (response: RestResponse) => flowRestError(response, "POST", path, "subentries"),
+    onError: (response: RestResponse) => flowRestError(response, "POST", path, "subentries", context.redactor),
     verify: async (response: RestResponse) => await verifyFlowResult(parseFlowResponse(response, `POST ${path}`), "subentries", entryId, beforeSubentries, ctx.session, context),
   }, values, ctx);
 };
@@ -353,7 +363,7 @@ export const flowsStep: Handler = async (args, context) => {
     rest: { method: "POST", path, body: jsonBody(dispatchPayload) },
     onError: (response: RestResponse) => {
       if (response.status === 404) context.files.remove(handoffPath(context.host, kind, flowId));
-      return flowRestError(response, "POST", path, kind, flowId);
+      return flowRestError(response, "POST", path, kind, context.redactor, flowId);
     },
     verify: async (response: RestResponse) => await verifyFlowResult(parseFlowResponse(response, `POST ${path}`), kind, entryId, beforeSubentries, ctx.session, context),
   }, values, ctx);
@@ -387,7 +397,7 @@ export const flowsResume: Handler = async (args, context) => {
     rest: { method: "GET", path },
     onError: (response: RestResponse) => {
       if (response.status === 404) context.files.remove(handoffPath(context.host, kind, flowId));
-      return flowRestError(response, "GET", path, kind, flowId);
+      return flowRestError(response, "GET", path, kind, context.redactor, flowId);
     },
     verify: async (response: RestResponse) => await verifyFlowResult(parseFlowResponse(response, `GET ${path}`), kind, entryId, beforeSubentries, ctx.session, context),
   }, values, ctx);
@@ -411,7 +421,7 @@ export const flowsAbort: Handler = async (args, context) => {
     rest: { method: "DELETE", path },
     onError: (response: RestResponse) => {
       if (response.status === 404) context.files.remove(handoffPath(context.host, kind, flowId));
-      return flowRestError(response, "DELETE", path, kind, flowId);
+      return flowRestError(response, "DELETE", path, kind, context.redactor, flowId);
     },
     verify: () => {
       context.files.remove(handoffPath(context.host, kind, flowId));

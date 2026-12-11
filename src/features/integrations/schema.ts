@@ -187,7 +187,7 @@ function flattenFields(
     }
     const secret = isPasswordSelector(item["selector"]) || isSecretKey(rawName) || isSecretKey(fullName);
     const hasDefault = Object.hasOwn(item, "default") && item["default"] !== undefined;
-    const defaultValue = !hasDefault ? null : secret ? "[SECRET default]" : redactPayload(item["default"], redactor);
+    const defaultValue = !hasDefault ? null : secret ? "[SECRET default]" : redactPayload(item["default"], redactor, true);
     rows.push({
       name: fullName,
       type: inferType(item),
@@ -197,7 +197,7 @@ function flattenFields(
       visible: formatVisible(item["visible"]),
     });
     const constraint = extractConstraints(item);
-    if (constraint !== undefined) constraints[fullName] = redactPayload(constraint, redactor);
+    if (constraint !== undefined) constraints[fullName] = redactPayload(constraint, redactor, true);
   }
   return nested;
 }
@@ -208,7 +208,7 @@ function compactPlaceholders(raw: Record<string, unknown> | null | undefined, re
   if (entries.length === 0) return undefined;
   const result: Output = {};
   for (const [key, value] of entries) {
-    const safe = redactPayload(value, redactor);
+    const safe = redactPayload(value, redactor, true);
     if (typeof safe === "string" && safe.length > MAX_PLACEHOLDER_LENGTH) {
       result[key] = `${safe.slice(0, MAX_PLACEHOLDER_LENGTH - 3)}...`;
     } else {
@@ -248,10 +248,10 @@ export function renderFlowResult(result: FlowResult, meta: RenderMeta, redactor:
           ...(rows.length === 0 ? { confirmationOnly: true, fields: [] } : { fields: rows }),
           ...(nested ? { nested: true } : {}),
           ...(Object.keys(constraints).length > 0 ? { constraints } : {}),
-          ...(hasErrors ? { errors: redactPayload(result.errors, redactor) } : {}),
+          ...(hasErrors ? { errors: redactPayload(result.errors, redactor, true) } : {}),
           ...(placeholders === undefined ? {} : { descriptionPlaceholders: placeholders }),
           ...(typeof result.last_step === "boolean" ? { lastStep: result.last_step } : {}),
-          ...(typeof result.preview === "string" ? { preview: redactor.text(result.preview) } : {}),
+          ...(typeof result.preview === "string" ? { preview: redactor.untrustedText(result.preview) } : {}),
         },
         help: hasErrors ? [`Fix the form errors and retry: ${stepCmd}`] : [stepCmd],
       };
@@ -259,7 +259,7 @@ export function renderFlowResult(result: FlowResult, meta: RenderMeta, redactor:
     case "menu": {
       const options = Array.isArray(result.menu_options)
         ? result.menu_options.map((stepId) => ({ stepId, label: stepId }))
-        : Object.entries(result.menu_options).map(([stepId, label]) => ({ stepId, label: redactor.text(label) }));
+        : Object.entries(result.menu_options).map(([stepId, label]) => ({ stepId, label: redactor.untrustedText(label) }));
       const placeholders = compactPlaceholders(result.description_placeholders, redactor);
       return {
         details: {
@@ -354,7 +354,7 @@ export function renderFlowResult(result: FlowResult, meta: RenderMeta, redactor:
         details: {
           type: "create_entry",
           flowId: result.flow_id,
-          ...(typeof result.title === "string" ? { title: redactor.text(result.title) } : {}),
+          ...(typeof result.title === "string" ? { title: redactor.untrustedText(result.title) } : {}),
           ...(result.result != null ? { entry: redactPayload(result.result, redactor) } : {}),
           ...(nextKind !== undefined && nextFlowId !== undefined ? { nextFlow: { kind: nextKind, flowId: nextFlowId } } : {}),
         },
