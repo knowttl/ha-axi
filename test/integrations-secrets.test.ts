@@ -245,3 +245,83 @@ it("enforces D1 write gates on every mutating flow command, expires confirmation
     rmSync(home, { recursive: true, force: true });
   }
 }, 20000);
+
+it("redacts echoed short PINs from HA validation errors and writes.log while preserving confirmation tokens and flow IDs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "int-short-pin-"));
+  const shortPin = "4829";
+  const flowId = `flow${shortPin}`;
+  let stepCalls = 0;
+  const ha = await startFakeHa({
+    token: "fake-token",
+    routes: {
+      [`POST /api/config/config_entries/flow/${flowId}`]: {
+        handle: () => {
+          stepCalls += 1;
+          if (stepCalls === 1) {
+            return { status: 400, json: { errors: { pin: `Invalid PIN ${shortPin}` } } };
+          }
+          return {
+            json: {
+              type: "form",
+              flow_id: flowId,
+              handler: "example",
+              step_id: "pin",
+              data_schema: [{ name: "pin", type: "string", required: true }],
+              errors: { pin: `Rejected PIN ${shortPin}` },
+            },
+          };
+        },
+      },
+    },
+  });
+  try {
+    writeProfile(home, ha.origin, { allowWrites: true, operations: ["integrations.flow"] });
+    const clock = virtualClock(mkdtempSync(join(home, "clk-")), 1_700_004_829_000);
+    const env = isolatedEnv(home, {
+      HA_AXI_TOKEN: "fake-token",
+      NODE_EXTRA_CA_CERTS: ha.caFile,
+      MY_SHORT_PIN: shortPin,
+      ...clock.env,
+    });
+
+    const args = ["integrations", "flows", "step", flowId, "--secret-env", "pin=MY_SHORT_PIN"];
+    const preview = await runCli(args, env);
+    expect(preview.code, preview.stdout).toBe(0);
+    const parsedPreview = previewSchema.parse(decode(preview.stdout));
+    expect(parsedPreview.confirm.startsWith("1700004829.")).toBe(true);
+    expect(preview.stdout).toContain(flowId);
+    expect(preview.stdout).toContain("[SECRET env:MY_SHORT_PIN]");
+
+    const failed = await runCli([...args, "--execute", "--confirm", parsedPreview.confirm], env);
+    expect(failed.code, failed.stdout).toBe(2);
+    expect(failed.stdout).toContain("[REDACTED]");
+    expect(failed.stdout).not.toContain(shortPin);
+    expect(failed.stderr).not.toContain(shortPin);
+
+    const logLineSchema = z.record(z.string(), z.unknown());
+    const logLines = readFileSync(writeLog(home), "utf8").trim().split("\n").map((line) => logLineSchema.parse(JSON.parse(line)));
+    const intent = logLines.find((entry) => entry["kind"] === "intent");
+    const outcome = logLines.find((entry) => entry["kind"] === "outcome");
+    expect(intent?.["target"]).toBe(`config flow ${flowId}`);
+    expect(intent?.["digest"]).toBe(parsedPreview.confirm);
+    expect(outcome?.["outcome"]).toBe("failed");
+    expect(typeof outcome?.["message"]).toBe("string");
+    expect(String(outcome?.["message"])).toContain("[REDACTED]");
+    expect(String(outcome?.["message"])).not.toContain(shortPin);
+
+    const formStep = await runCli([...args, "--execute", "--confirm", parsedPreview.confirm], env);
+    expect(formStep.code, formStep.stdout).toBe(0);
+    const decodedForm = z.object({
+      details: z.object({
+        flowId: z.string(),
+        errors: z.object({ pin: z.string() }),
+      }),
+    }).parse(decode(formStep.stdout));
+    expect(decodedForm.details.flowId).toBe(flowId);
+    expect(decodedForm.details.errors.pin).toContain("[REDACTED]");
+    expect(decodedForm.details.errors.pin).not.toContain(shortPin);
+  } finally {
+    await ha.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 20000);
