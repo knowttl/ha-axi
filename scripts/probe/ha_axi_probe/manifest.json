@@ -1,0 +1,10 @@
+{
+  "domain": "ha_axi_probe",
+  "name": "ha-axi Probe",
+  "version": "1.0.0",
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/knowttl/ha-axi",
+  "iot_class": "local_polling",
+  "requirements": []
+}
