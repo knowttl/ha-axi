@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.0-alpha.8](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.7...ha-axi-v0.1.0-alpha.8) (2026-12-11)
+
+
+### Features
+
+* add integration entry lifecycle commands ([#49](https://github.com/knowttl/ha-axi/issues/49)) ([1c91fd2](https://github.com/knowttl/ha-axi/commit/1c91fd20d34e0c1cdd512d9937660bb60fb40bdd))
+* add integration reads and unlock raw flows ([#46](https://github.com/knowttl/ha-axi/issues/46)) ([5090546](https://github.com/knowttl/ha-axi/commit/509054629c06780d4792902edcb9c70bee9eb111))
+* **commissioning:** dispatch harness commands through Artium ([#45](https://github.com/knowttl/ha-axi/issues/45)) ([3f521e0](https://github.com/knowttl/ha-axi/commit/3f521e0c54646c7840affeca54f664641a53cccd))
+* **integrations:** v2 flow engine, secret injection, and protected OAuth handoff ([#48](https://github.com/knowttl/ha-axi/issues/48)) ([3f827c7](https://github.com/knowttl/ha-axi/commit/3f827c7f2febe441891ef62fa4f7101ecf23e31f))
+* **probe:** add disposable-container config flow probe and commissioning record ([#50](https://github.com/knowttl/ha-axi/issues/50)) ([cc071bd](https://github.com/knowttl/ha-axi/commit/cc071bdf1bd19d7b2011116aa10a81ba0653e64c))
+
 ## [0.1.0-alpha.7](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.6...ha-axi-v0.1.0-alpha.7) (2026-12-09)
 
 
