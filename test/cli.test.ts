@@ -16,7 +16,8 @@ const commands = [
   ...["logs list", "repairs list", "template render", "history get", "logbook list"].map((name) => ({ name, effect: "read" })),
   { name: "helpers list", effect: "read" },
   ...["create", "update", "delete"].map((name) => ({ name: `helpers ${name}`, effect: "write" })),
-  ...["integrations list", "integrations get", "integrations handlers", "integrations flows list", "integrations subentries list"].map (name => ({ name, effect: "read" })),
+  ...["integrations list", "integrations get", "integrations handlers", "integrations flows list", "integrations subentries list"].map((name) => ({ name, effect: "read" })),
+  ...["integrations flows start", "integrations options start", "integrations subentries start", "integrations flows resume", "integrations flows step", "integrations flows abort", "integrations flows ignore"].map((name) => ({ name, effect: "write" })),
   { name: "api", effect: "passthrough" },
   { name: "ws", effect: "passthrough" },
   ...["entities", "devices", "areas", "floors", "labels"].flatMap((group) => [

@@ -74,7 +74,10 @@ export class Journal {
   }
 
   append(record: Intent | OutcomeRecord): void {
-    this.#files.append(this.path, this.#defaultDirectory, JSON.stringify(redactPayload(record, this.#redactor)));
+    const safeRecord = record.kind === "outcome" && record.message !== undefined
+      ? { ...record, message: this.#redactor.untrustedText(record.message) }
+      : record;
+    this.#files.append(this.path, this.#defaultDirectory, JSON.stringify(redactPayload(safeRecord, this.#redactor)));
   }
 
   async locked<T>(action: () => Promise<T>): Promise<T> {

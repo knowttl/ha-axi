@@ -85,40 +85,60 @@ function redactTextFields(text: string): string {
   return result + text.slice(end);
 }
 
+function addSecretVariants(target: Set<string>, secret: string): void {
+  if (secret === "") return;
+  target.add(secret);
+  target.add(JSON.stringify(secret).slice(1, -1));
+  if (secret.isWellFormed()) target.add(encodeURIComponent(secret));
+}
+
 export class Redactor {
   readonly #secrets = new Set<string>();
+  readonly #shortSecrets = new Set<string>();
 
   register(secret: string): void {
-    if (secret === "") return;
-    this.#secrets.add(secret);
-    this.#secrets.add(JSON.stringify(secret).slice(1, -1));
-    if (secret.isWellFormed()) this.#secrets.add(encodeURIComponent(secret));
+    addSecretVariants(this.#secrets, secret);
+  }
+
+  registerShort(secret: string): void {
+    addSecretVariants(this.#shortSecrets, secret);
   }
 
   text(value: string): string {
-    return this.#replace(redactTextFields(value));
+    return this.#replace(redactTextFields(value), false);
+  }
+
+  untrustedText(value: string): string {
+    return this.#replace(redactTextFields(value), true);
   }
 
   output(value: string): string {
-    return value.replace(/[^\r\n\u2028\u2029]+/g, (line) => this.#replace(line));
+    return value.replace(/[^\r\n\u2028\u2029]+/g, (line) => this.#replace(line, false));
   }
 
-  #replace(value: string): string {
+  #replace(value: string, includeShort: boolean): string {
     let result = value;
-    for (const secret of [...this.#secrets].sort((a, b) => b.length - a.length)) result = result.split(secret).join(REDACTED);
+    const secrets = includeShort ? [...this.#secrets, ...this.#shortSecrets] : [...this.#secrets];
+    for (const secret of secrets.sort((a, b) => b.length - a.length)) result = result.split(secret).join(REDACTED);
     for (const [pattern, replacement] of PATTERNS) result = result.replace(pattern, replacement);
     return redactEncodedQueryValues(redactQueryValues(result));
   }
 }
 
-export function redactPayload(value: unknown, redactor: Redactor): unknown {
-  if (typeof value === "string") return redactor.text(value);
-  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor));
+export const isSecretKey = (key: string): boolean => SECRET_KEY.test(key);
+const isSecretPlaceholder = (value: unknown): value is string =>
+  typeof value === "string" && value.startsWith("[SECRET ") && value.endsWith("]");
+
+export function redactPayload(value: unknown, redactor: Redactor, includeShort = false): unknown {
+  if (typeof value === "string") return includeShort ? redactor.untrustedText(value) : redactor.text(value);
+  if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor, includeShort));
   if (typeof value !== "object" || value === null) return value;
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
-      redactor.text(key),
-      SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor),
+      includeShort ? redactor.untrustedText(key) : redactor.text(key),
+      SECRET_KEY.test(key) && item !== null && typeof item !== "boolean" && !isSecretPlaceholder(item)
+        ? REDACTED
+        : redactPayload(item, redactor, includeShort),
     ]),
   );
 }
