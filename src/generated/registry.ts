@@ -258,6 +258,48 @@ export const registry: Registry = {
           "name": "integrations subentries list",
           "effect": "read",
           "summary": "List an integration entry's subentries"
+        },
+        {
+          "name": "integrations flows start",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Start an integration config or reconfigure flow"
+        },
+        {
+          "name": "integrations options start",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Start an integration options flow"
+        },
+        {
+          "name": "integrations subentries start",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Start an integration subentry flow"
+        },
+        {
+          "name": "integrations flows resume",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Resume or poll an active integration flow"
+        },
+        {
+          "name": "integrations flows step",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Submit a form or menu choice to an active flow"
+        },
+        {
+          "name": "integrations flows abort",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Abort an active integration flow"
+        },
+        {
+          "name": "integrations flows ignore",
+          "effect": "write",
+          "grantId": "integrations.flow",
+          "summary": "Ignore a discovered integration flow"
         }
       ]
     },

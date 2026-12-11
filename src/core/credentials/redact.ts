@@ -111,6 +111,10 @@ export class Redactor {
   }
 }
 
+export const isSecretKey = (key: string): boolean => SECRET_KEY.test(key);
+const isSecretPlaceholder = (value: unknown): value is string =>
+  typeof value === "string" && value.startsWith("[SECRET ") && value.endsWith("]");
+
 export function redactPayload(value: unknown, redactor: Redactor): unknown {
   if (typeof value === "string") return redactor.text(value);
   if (Array.isArray(value)) return value.map((item) => redactPayload(item, redactor));
@@ -118,7 +122,9 @@ export function redactPayload(value: unknown, redactor: Redactor): unknown {
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       redactor.text(key),
-      SECRET_KEY.test(key) && item !== null ? REDACTED : redactPayload(item, redactor),
+      SECRET_KEY.test(key) && item !== null && typeof item !== "boolean" && !isSecretPlaceholder(item)
+        ? REDACTED
+        : redactPayload(item, redactor),
     ]),
   );
 }

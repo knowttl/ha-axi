@@ -192,6 +192,40 @@ export function selectProfile(options: { config?: string; profile?: string }, ho
 
 export const secretSource = (ref: SecretRef): string => ("env" in ref ? `env:${ref.env}` : `file:${ref.file}`);
 
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const MIN_REDACT_LENGTH = 8;
+
+export function resolveFlowSecret(ref: SecretRef, host: Host, files: PrivateFiles, redactor: Redactor): string {
+  if ("env" in ref) {
+    if (!ENV_NAME.test(ref.env)) {
+      throw new AxiError("INVALID_ARGUMENT", `Invalid environment variable name ${ref.env}`);
+    }
+    if (ref.env.toUpperCase().startsWith("HA_AXI_")) {
+      throw new AxiError("INVALID_ARGUMENT", `Environment variable ${ref.env} is refused: HA_AXI_* variables cannot be bound to flow fields`);
+    }
+    const value = host.env[ref.env];
+    if (value === undefined || value === "") {
+      throw new AxiError("INVALID_ARGUMENT", `No secret found at env:${ref.env}`);
+    }
+    if (value.length >= MIN_REDACT_LENGTH) redactor.register(value);
+    return value;
+  }
+  const problem = filePathProblem(ref.file, host.platform);
+  if (problem !== undefined) {
+    throw new AxiError("INVALID_ARGUMENT", `--secret-file ${ref.file} ${problem}`);
+  }
+  const raw = files.read(ref.file, "secret", true);
+  if (raw === undefined) {
+    throw new AxiError("INVALID_ARGUMENT", `Secret file ${ref.file} does not exist`);
+  }
+  const value = raw.replace(/\r?\n$/, "");
+  if (value === "") {
+    throw new AxiError("INVALID_ARGUMENT", `Secret file ${ref.file} is empty`);
+  }
+  if (value.length >= MIN_REDACT_LENGTH) redactor.register(value);
+  return value;
+}
+
 export function resolveToken(ref: SecretRef, host: Host, files: PrivateFiles, redactor: Redactor, verify = false): string {
   const source = secretSource(ref);
   const raw = "env" in ref ? host.env[ref.env] : files.read(ref.file, "secret", verify)?.replace(/^\uFEFF/, "").trimEnd();

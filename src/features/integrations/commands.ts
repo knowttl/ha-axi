@@ -5,6 +5,7 @@ import { AxiError } from "../../core/credentials/errors.ts";
 import { type Context, type Handler, listing, parse, SELECT, selector } from "../../core/output/command.ts";
 import { connect, readJson } from "../../core/transport/rest.ts";
 import { readWsJson } from "../../core/transport/ws.ts";
+import { flowsAbort, flowsIgnore, flowsResume, flowsStart, flowsStep, optionsStart, subentriesStart } from "./flows.ts";
 
 type Selector = { readonly config?: string | undefined; readonly profile?: string | undefined };
 const open = (values: Selector, context: Context) => connect(selectProfile(selector(values), context.host, context.files), context.host, context.files, context.redactor, context.userAgent);
@@ -51,4 +52,17 @@ const flowsList: Handler = async (args, context) => {
   const rows = flows.map((flow) => ({ flowId: flow.flow_id, handler: flow.handler, source: flow.context.source, stepId: flow.step_id ?? null, ignorable: flow.context.unique_id != null, placeholders: redactPayload(flow.context.title_placeholders ?? {}, context.redactor) }));
   return { ...listing("flows", rows, "no integration flows"), help: ["Run ha-axi integrations flows resume <flow_id> to continue a flow", ...(rows.some((row) => row.ignorable) ? ["Run ha-axi integrations flows ignore <flow_id> --title <title> to ignore a flow"] : [])] };
 };
-export const handlers: Readonly<Record<string, Handler>> = { "integrations list": list, "integrations get": get, "integrations handlers": handlersList, "integrations flows list": flowsList, "integrations subentries list": subList };
+export const handlers: Readonly<Record<string, Handler>> = {
+  "integrations list": list,
+  "integrations get": get,
+  "integrations handlers": handlersList,
+  "integrations flows list": flowsList,
+  "integrations subentries list": subList,
+  "integrations flows start": flowsStart,
+  "integrations options start": optionsStart,
+  "integrations subentries start": subentriesStart,
+  "integrations flows resume": flowsResume,
+  "integrations flows step": flowsStep,
+  "integrations flows abort": flowsAbort,
+  "integrations flows ignore": flowsIgnore,
+};

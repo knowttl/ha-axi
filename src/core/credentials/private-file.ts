@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -244,6 +245,55 @@ export class PrivateFiles {
         throw this.#insecure(path, "config", `could not be updated because ${temporary} already exists`);
       }
       throw this.#insecure(path, "config", `could not be written privately (${errnoCode(error) ?? "unknown error"})`);
+    }
+  }
+
+  writePrivate(path: string, defaultDirectory: boolean, content: string): void {
+    const directory = dirname(path);
+    const temporary = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
+    let fd: number | undefined;
+    let ownsTemporary = false;
+    try {
+      const windows = this.#platform === "win32";
+      this.#directory(directory, defaultDirectory, true, true);
+      const existing = lstatSync(path, { throwIfNoEntry: false });
+      if (existing?.isSymbolicLink() === true) throw this.#insecure(path, "secret", "is a symlink or reparse point");
+      if (existing !== undefined && !existing.isFile()) throw this.#insecure(path, "secret", "is not a regular file");
+      fd = openSync(temporary, "wx", 0o600);
+      ownsTemporary = true;
+      if (windows) this.#acl.restrict(temporary, false);
+      else fchmodSync(fd, 0o600);
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+      closeSync(fd);
+      fd = undefined;
+      this.#rename(temporary, path);
+      ownsTemporary = false;
+      if (!windows) this.#syncDirectory(directory);
+    } catch (cause) {
+      let error = cause;
+      try {
+        if (fd !== undefined) closeSync(fd);
+      } catch (cleanupError) {
+        error ??= cleanupError;
+      }
+      try {
+        if (ownsTemporary) rmSync(temporary, { force: true });
+      } catch (cleanupError) {
+        error ??= cleanupError;
+      }
+      if (error instanceof AxiError) throw error;
+      throw this.#insecure(path, "secret", `could not be written privately (${errnoCode(error) ?? "unknown error"})`);
+    }
+  }
+
+  remove(path: string): void {
+    try {
+      const existing = lstatSync(path, { throwIfNoEntry: false });
+      if (existing === undefined || existing.isSymbolicLink() || !existing.isFile()) return;
+      rmSync(path, { force: true });
+    } catch {
+      return;
     }
   }
 

@@ -44,3 +44,8 @@ export function writeLogPath(host: Host): string {
   const env = setting(host, "HA_AXI_WRITE_LOG");
   return env === undefined ? path.join(stateDir(host), "writes.log") : path.resolve(env);
 }
+
+export function handoffPath(host: Host, kind: string, flowId: string): string {
+  const path = pathApi(host.platform);
+  return path.join(stateDir(host), "flow-handoffs", `${kind}-${flowId}.url`);
+}

@@ -23,7 +23,7 @@ Remove this plan when `docs/commissioning/v2-config-flows-disposable.md` exists.
 1. S2.1 Add the integrations.flow, integrations.manage and integrations.delete grants (after S1.4)
 1. S2.2 Add resolveFlowSecret for secret-env and secret-file bindings (after S2.1)
 1. S2.3 Extend the write coordinator with onError, preview, Readback.help and canonical JSON bodies (after S2.1)
-1. S2.4 Preserve OAuth state JWTs on stdout for external step URLs only (after S2.3)
+1. S2.4 Store external step URLs in protected files (after S2.3)
 1. S2.5 Render flow results of all eight FlowResultType values (after S2.4)
 1. S2.6 Add flows start, options start and subentries start with create_entry readback (after S2.5, S2.3)
 1. S2.7 Add flows step with payload, menu option and secret bindings (after S2.6, S2.2)
@@ -203,18 +203,17 @@ Evidence:
 - new coordinator tests for onError, preview, help and canonical digest
 - virtualClock expiry case (target: confirmation TTL is 300 seconds (design line 192))
 
-### S2.4 Preserve OAuth state JWTs on stdout for external step URLs only
+### S2.4 Store external step URLs in protected files
 
 Slice: 2
 Depends on: S2.3
 Design: `docs/design/v2-config-flows.md:50`, `docs/design/v2-config-flows.md:137`, `docs/design/v2-config-flows.md:173`, `docs/design/v2-config-flows.md:267`
-Boundary: src/core/credentials/redact.ts and the output layer
+Boundary: protected local storage and the output layer
 Estimated hand-written product lines added: 90
 
 Done when:
-- A typed exemption keeps an OAuth `state=` JWT unmasked on stdout, and only inside the `url` field of an `external` step result from a dedicated integrations command
-- Registered secrets and secret query keys inside that same URL are still scrubbed
-- The same JWT in any other field, in an error, in raw `api` or `ws` output or in writes.log is still redacted
+- Atomically write the complete external URL to a 0600 file inside a 0700 directory, print its path and the resume command, and remove the file on resume, abort or completion
+- The state token never appears in stdout, stderr, writes.log or fixtures, verified by a canary scan
 - writes.log contains no URL and no secret for a flow step that returned an external URL
 - Every new test runs offline against FakeHa under the network guard, and no test or script touches a real Home Assistant
 - No new or changed source file has comments (TYPE-006) or exceeds 1,000 code lines (TYPE-007)
@@ -239,7 +238,7 @@ Done when:
 - A field is flagged secret when its selector is a text selector of type password or its name matches SECRET_KEY
 - The default of every field flagged secret renders as `[SECRET default]`, including a password-selector field named `pin` whose name the key-based redactor does not match, and the real default never reaches stdout
 - A menu with string[] or Record options renders options[N]{stepId,label} without HA's next_step_id schema
-- external prints the URL through the S2.4 exemption plus handoff help and never launches a browser; progress prints progressAction plus a resume command; progress_done prints a resume hint
+- external prints the protected URL file path plus handoff help and never launches a browser; progress prints progressAction plus a resume command; progress_done prints a resume hint
 - abort with reason reconfigure_successful prints `completed: true` with exit 0 and a `get` or `subentries list` hint; any other abort prints its reason
 - create_entry maps next_flow `config_flow`, `options_flow` and `config_subentries_flow` to kinds config, options and subentries and prints the exact `flows resume` command
 - No `--show-advanced` flag exists
@@ -508,7 +507,7 @@ Evidence:
 4. When `--kind` is omitted on `resume`, `step` or `abort`, the command defaults to kind `config` and does not fail locally. A 404 prints a hint to retry with `--kind`. `flows ignore` takes no `--kind` because it is a WebSocket command. Source: design lines 160-163, 200.
 5. `ignorable` in `flows list` means the flow context carries a `unique_id`. Source: design lines 126, 155, 203.
 6. For hosted Artium, `--secret-env` is blocked and `--secret-file` is confined to the per-call TMPDIR, taking the stricter of the design's "allowlists or blocks". The inventory has no option policy, so this is a documented contract enforced by the Artium adapter, not proven in this repository. Source: design lines 43, 184.
-7. The `state=` JWT exemption is a typed flag on the `url` field of an `external` result printed by a dedicated integrations command. Raw `api` and `ws` output keeps global redaction. Source: design lines 50, 173.
+7. The complete external URL is written to a protected local file, while output and logs keep the state token redacted. Source: design lines 50, 173.
 8. The live probe is opt-in and never part of `pnpm run check`. S4.1 is a spike because whether the pinned image boots and onboards within a bounded time is answered by one measured run. If Docker is unavailable in the build environment, S4.5 records the run as unverified and slice 4 stays open. Source: design lines 226-246.
 9. A unit's `pnpm run check` run includes `check:artium` only as the project's gate defines it, which skips when `ARTIUM_AXI_REPO` is unset. Source: docs/testing.md.
 10. The design's 15 findings and the builder check are already folded into the design, so this plan adds no further owner questions. A fresh reader raised 8 questions, all 8 were settled as the assumptions above or are left to the builder.

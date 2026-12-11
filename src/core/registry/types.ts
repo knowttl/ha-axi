@@ -17,6 +17,9 @@ export const grantIdSchema = z.enum([
   "helpers.delete",
   "dashboards.write",
   "dashboards.delete",
+  "integrations.flow",
+  "integrations.manage",
+  "integrations.delete",
 ]);
 
 const commandName = z.string().regex(/^[a-z][a-z-]*( [a-z][a-z-]*)*$/);

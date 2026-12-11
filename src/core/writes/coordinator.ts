@@ -30,16 +30,32 @@ export const WRITE_OPTIONS = {
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 
 export type WriteOptions = { readonly execute?: boolean | undefined; readonly confirm?: string | undefined; readonly "request-id"?: string | undefined };
-export type Readback = { readonly outcome: Extract<Outcome, `executed_${string}`>; readonly details?: Readonly<Record<string, unknown>> };
+export type Readback = {
+  readonly outcome: Extract<Outcome, `executed_${string}`>;
+  readonly details?: Readonly<Record<string, unknown>>;
+  readonly help?: readonly string[];
+};
 type Before = { readonly snapshot: unknown; readonly changes: Output };
 type Base = {
   readonly grantId: GrantId;
   readonly target: string;
   readonly before?: () => Promise<Before>;
+  readonly preview?: Output;
+  readonly prepare?: () => Promise<void>;
+  readonly unknownHelp?: readonly string[];
 };
 export type WritePlan = Base & (
-  | { readonly rest: RestRequest; readonly verify: (response: RestResponse) => Promise<Readback> }
-  | { readonly ws: WsRequest; readonly send?: () => WsRequest; readonly verify: (response: WsResult) => Promise<Readback> }
+  | {
+    readonly rest: RestRequest;
+    readonly onError?: (response: RestResponse) => AxiError | undefined;
+    readonly verify: (response: RestResponse) => Promise<Readback>;
+  }
+  | {
+    readonly ws: WsRequest;
+    readonly send?: () => WsRequest;
+    readonly onError?: (error: { readonly code: string; readonly message: string }) => AxiError | undefined;
+    readonly verify: (response: WsResult) => Promise<Readback>;
+  }
 );
 export type WriteContext = {
   readonly host: Host;
@@ -53,10 +69,26 @@ type Output = Record<string, unknown>;
 export const statusHelp = (entryId: string): string => `Run \`ha-axi writes status ${entryId}\` to see the journal entry`;
 const nowEpoch = (): number => Math.floor(Date.now() / 1000);
 
+export const jsonBody = (value: unknown): Buffer => Buffer.from(canonicalJson(value), "utf8");
+
+function normalizedBody(rest: RestRequest): string | null {
+  if (rest.body === undefined) return null;
+  const contentType = rest.headers?.find(([key]) => key.toLowerCase() === "content-type")?.[1]?.toLowerCase();
+  if (contentType === undefined || contentType.includes("json")) {
+    try {
+      const parsed: unknown = JSON.parse(rest.body.toString("utf8"));
+      return Buffer.from(canonicalJson(parsed), "utf8").toString("base64");
+    } catch {
+      return rest.body.toString("base64");
+    }
+  }
+  return rest.body.toString("base64");
+}
+
 function normalized(plan: WritePlan): unknown {
   if ("ws" in plan) return { transport: "ws", type: plan.ws.type, payload: plan.ws.payload };
-  const { method, path, query = [], headers = [], body } = plan.rest;
-  return { transport: "rest", method, path, query, headers, body: body?.toString("base64") ?? null };
+  const { method, path, query = [], headers = [] } = plan.rest;
+  return { transport: "rest", method, path, query, headers, body: normalizedBody(plan.rest) };
 }
 
 export function checkRequestId(requestId: string | undefined, redactor: Redactor): void {
@@ -86,11 +118,12 @@ function gate(plan: WritePlan, selection: Selection): void {
   }
 }
 
-export function replay(entry: Entry): Output {
+export function replay(entry: Entry, extraHelp: readonly string[] = []): Output {
   const { intent, outcome } = entry;
   if (outcome === undefined || outcome.outcome === "unknown_outcome") {
     throw new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} for request ${intent.requestId ?? ""} has no known outcome; it was not sent again`, [
       statusHelp(intent.entryId),
+      ...extraHelp,
       UNKNOWN_OUTCOME,
     ]);
   }
@@ -125,21 +158,24 @@ async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash"
     throw new AxiError("CONFIRMATION_REQUIRED", `${plan.grantId} needs --confirm <digest> from a preview`, ["Run without --execute to preview the write and get a digest"]);
   }
   checkConfirmationAge(parsed.issuedAtEpoch);
-  const beforeHash = baseStateHash(await plan.before?.());
+  const beforeHash = plan.preview === undefined ? baseStateHash(await plan.before?.()) : STATELESS;
   checkConfirmationAge(parsed.issuedAtEpoch);
   if (confirmationToken({ ...input, baseStateHash: beforeHash }, parsed.issuedAtEpoch) !== token) throw confirmationMismatch();
   return token;
 }
 
 async function dispatch(plan: WritePlan, session: Session, redactor: Redactor): Promise<Readback> {
+  await plan.prepare?.();
   if ("ws" in plan) {
     const request = plan.send?.() ?? plan.ws;
     const result = await mutateWs(session, request, "write");
-    if (!result.success) throw wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
+    if (!result.success) throw plan.onError?.(result.error) ?? wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
     return await readback(() => plan.verify(result));
   }
   const response = await mutateRest(session, plan.rest, "write");
-  if (response.status < 200 || response.status > 299) throw statusError(response.status, response.text, `${plan.rest.method} ${plan.rest.path}`);
+  if (response.status < 200 || response.status > 299) {
+    throw plan.onError?.(response) ?? statusError(response.status, response.text, `${plan.rest.method} ${plan.rest.path}`);
+  }
   return await readback(() => plan.verify(response));
 }
 
@@ -152,8 +188,8 @@ async function readback(verify: () => Promise<Readback>): Promise<Readback> {
   }
 }
 
-export function unknownWrite(intent: Intent, cause: string): AxiError {
-  return new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} was sent but its outcome is unknown (${cause})`, [statusHelp(intent.entryId), UNKNOWN_OUTCOME]);
+export function unknownWrite(intent: Intent, cause: string, extraHelp: readonly string[] = []): AxiError {
+  return new AxiError("UNKNOWN_OUTCOME", `Write ${intent.entryId} was sent but its outcome is unknown (${cause})`, [statusHelp(intent.entryId), ...extraHelp, UNKNOWN_OUTCOME]);
 }
 
 async function execute(plan: WritePlan, journal: Journal, intent: Intent, { session, redactor }: WriteContext): Promise<Output> {
@@ -171,7 +207,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     result = await dispatch(plan, session, redactor);
   } catch (error) {
     if (!(error instanceof AxiError) || outcomeUnknown(error)) {
-      const failure = unknownWrite(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error");
+      const failure = unknownWrite(intent, error instanceof AxiError ? `${error.code}: ${error.message}` : "unexpected error", plan.unknownHelp);
       try {
         record("unknown_outcome");
       } catch {
@@ -182,7 +218,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     try {
       record("failed", error);
     } catch {
-      throw unknownWrite(intent, "the outcome could not be journaled");
+      throw unknownWrite(intent, "the outcome could not be journaled", plan.unknownHelp);
     }
     throw new AxiError(error.code, error.message, [...error.help, statusHelp(intent.entryId)]);
   }
@@ -192,7 +228,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
   try {
     record(result.outcome, mismatch);
   } catch {
-    throw unknownWrite(intent, "the outcome could not be journaled");
+    throw unknownWrite(intent, "the outcome could not be journaled", plan.unknownHelp);
   }
   if (mismatch !== undefined) throw mismatch;
   return {
@@ -203,6 +239,7 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
     ...(intent.requestId === undefined ? {} : { requestId: intent.requestId }),
     ...(result.details === undefined ? {} : { details: redactPayload(result.details, redactor) }),
     help: [
+      ...(result.help ?? []),
       ...(result.outcome === "executed_unverified" ? [`Home Assistant acknowledged the write; check ${intent.target} to confirm its effect`] : []),
       statusHelp(intent.entryId),
     ],
@@ -226,7 +263,8 @@ async function coordinate(request: WritePlan, options: WriteOptions, context: Wr
   const input = { grantId: plan.grantId, origin: session.origin, normalizedRequest: normalized(plan) };
   if (options.execute !== true) {
     const issuedAtEpoch = nowEpoch();
-    const before = await plan.before?.();
+    const before = plan.preview === undefined ? await plan.before?.() : undefined;
+    const changes = plan.preview === undefined ? before?.changes : plan.preview;
     const token = confirmationToken({ ...input, baseStateHash: baseStateHash(before) }, issuedAtEpoch);
     return {
       outcome: "preview",
@@ -234,7 +272,7 @@ async function coordinate(request: WritePlan, options: WriteOptions, context: Wr
       target: plan.target,
       confirm: token,
       expiresAt: new Date((issuedAtEpoch + CONFIRMATION_TTL_SECONDS) * 1000).toISOString(),
-      ...(before === undefined ? {} : { changes: redactPayload(before.changes, redactor) }),
+      ...(changes === undefined ? {} : { changes: redactPayload(changes, redactor) }),
       help: [`Run the same command with --execute --confirm ${token} within ${String(CONFIRMATION_TTL_SECONDS / 60)} minutes to apply it`],
     };
   }
@@ -272,5 +310,5 @@ async function coordinate(request: WritePlan, options: WriteOptions, context: Wr
     }
     return { intent };
   });
-  return "previous" in claimed ? replay(claimed.previous) : await execute(plan, journal, claimed.intent, context);
+  return "previous" in claimed ? replay(claimed.previous, plan.unknownHelp) : await execute(plan, journal, claimed.intent, context);
 }
