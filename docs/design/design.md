@@ -265,3 +265,20 @@ The raw `ws` command follows the [passthrough result contract](#raw-api-fallback
 - **Functional acceptance cases (31):** `AC-001`, `AC-002`, `AC-003`, `AC-004`, `AC-005`, `AC-006`, `AC-007`, `AC-008`, `AC-009`, `AC-010`, `AC-011`, `AC-012`, `AC-013`, `AC-014`, `AC-015`, `AC-016`, `AC-017`, `AC-018`, `AC-019`, `AC-020`, `AC-021`, `AC-022`, `AC-023`, `AC-024`, `AC-025`, `AC-026`, `AC-027`, `AC-028`, `AC-029`, `AC-030`, `AC-031`.
 - **Static & bstack cases (9):** `TYPE-001`, `TYPE-002`, `TYPE-003`, `TYPE-004`, `TYPE-005`, `TYPE-006`, `TYPE-007`, `TYPE-008`, `TYPE-009` ([foundation.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/foundation.md)).
 - **Credential conformance cases (8):** `CRED-001`, `CRED-002`, `CRED-003`, `CRED-004`, `CRED-005`, `CRED-006`, `CRED-007`, `CRED-008` ([credentials.md](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md)).
+
+## v2 integration flows and lifecycle
+
+The v2 integration command surface includes `integrations list`, `get`, `handlers`, `flows list`, `flows start`, `flows step`, `flows resume`, `flows abort`, `flows ignore`, `options start`, `subentries list`, `subentries start`, `subentries delete`, `reload`, `disable`, `enable` and `remove`.
+`integrations update` is not in v2.0, and backups are a separate v2.1 design.
+Flow writes use `integrations.flow`, lifecycle management uses `integrations.manage`, and deletion uses `integrations.delete`.
+Every dedicated write previews first and requires `--execute --confirm`, an enabled write profile and the matching grant; `HA_AXI_READ_ONLY=true` blocks execution, and the write coordinator records intent and outcome in `writes.log`.
+Created entries and subentries print removal commands as undo hints.
+
+Flow fields can receive secret references with `--secret-env <field>=<VAR>` or `--secret-file <field>=<path>`, including dotted section paths.
+The CLI refuses `HA_AXI_` environment names and requires private absolute files without symlinks.
+Preview masks bound values.
+For OAuth external steps, the complete URL is written to a protected local file for human handoff, and the agent resumes or aborts the flow without automating login.
+
+The hosted Artium adapter must block `--secret-env` and confine `--secret-file` to its per-call private `TMPDIR`.
+The inventory cannot express option policy and this repository does not prove adapter enforcement.
+Integrations writes must not be offered through Artium until fake-only adapter checks prove that a hosted flow step refuses both `--secret-env` and a secret file outside that `TMPDIR`.
