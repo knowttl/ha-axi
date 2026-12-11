@@ -76,6 +76,9 @@ It simulates Cloudflare Error 1010 on either transport when the `User-Agent` lac
 The REST handler answers `401` for a wrong bearer token and serves the routes supplied by the test for a valid token.
 When there is no exact method-and-path match, the handler uses the first matching route key ending in `*` as a prefix match.
 Use a prefix route for paths that embed a timestamp.
+Unless a test supplies its own reply, the WebSocket handler answers `backup/generate` and `backup/info` with one completed backup, so every write run can record the fresh backup ID the commissioning harness requires.
+`test/support/fake-artium.ts` is a fake Artium dispatch endpoint on loopback HTTPS for the published `artium-axi` client.
+It exchanges synthetic delegated tokens for sessions, lists one `ha-axi` tool, refuses writes for a read-only token, a read grant or a read-only instance, and runs every admitted `ha-axi` call through `src/cli.ts` against the fake Home Assistant with the Home Assistant token held on the fake server side.
 The WebSocket handler validates the `auth` frame and sends test-supplied replies that can use the incoming command ID.
 Tests can load sanitized or synthetic payloads from `test/fixtures/`, which holds fixtures copied unchanged from the evidence pack (the SHA-256 of each file matches the pack manifest).
 Live behaviour is observed only through opt-in `S8` commissioning, recorded separately from this gate.

@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
+import { openArtiumDispatcher, type ArtiumDispatcher } from "./commissioning/artium.ts";
+import { buildArtiumCases } from "./commissioning/artium-cases.ts";
 import {
   CommissioningError,
   assertValidRunId,
@@ -20,7 +22,7 @@ import {
 } from "./commissioning/probes.ts";
 import { buildS8WriteCases } from "./commissioning/write-cases.ts";
 
-export function buildS8Cases(config: CommissioningConfig): readonly CommissioningCase[] {
+export function buildS8Cases(config: CommissioningConfig, artium?: ArtiumDispatcher): readonly CommissioningCase[] {
   const runId = assertValidRunId(config.runId);
   const oneHourAgo = new Date(Date.now() - 3_600_000).toISOString();
 
@@ -181,11 +183,14 @@ export function buildS8Cases(config: CommissioningConfig): readonly Commissionin
   ];
 
   const writeCases = buildS8WriteCases(config, runId);
+  const artiumCases = artium === undefined ? [] : buildArtiumCases(config, runId, artium);
   const wantAll = config.cases === undefined;
   if (wantAll) {
-    return config.allowWrites ? [...readCases, ...writeCases.filter((item) => item.id !== "P-017D")] : readCases;
+    const reads = [...readCases, ...artiumCases.filter((item) => !item.writes)];
+    const localOnly = new Set(artium === undefined ? ["P-017D"] : ["P-017D", "AC-024", "AC-025W"]);
+    return config.allowWrites ? [...reads, ...writeCases.filter((item) => !localOnly.has(item.id)), ...artiumCases.filter((item) => item.writes)] : reads;
   }
-  return [...readCases, ...writeCases];
+  return [...readCases, ...writeCases, ...artiumCases];
 }
 
 function parseCliArgs(argv: readonly string[]): { readonly configPath: string; readonly cases?: readonly string[] } {
@@ -210,7 +215,12 @@ function parseCliArgs(argv: readonly string[]): { readonly configPath: string; r
   return cases === undefined ? { configPath } : { configPath, cases };
 }
 
+function redact(text: string, secrets: readonly string[]): string {
+  return secrets.reduce((current, secret) => current.split(secret).join("[redacted]"), text);
+}
+
 export async function runLiveCommissioningCli(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  const secrets: string[] = [];
   try {
     const args = parseCliArgs(argv);
     let rawJson: unknown;
@@ -226,17 +236,28 @@ export async function runLiveCommissioningCli(argv: readonly string[], env: Node
     }
     const config: CommissioningConfig = args.cases === undefined ? parsed.data : { ...parsed.data, cases: [...args.cases] };
     const token = resolveConfiguredToken(config, env);
-    const cases = buildS8Cases(config);
-    const summary = await runCommissioning({ config, token, cases });
-    process.stdout.write(`${JSON.stringify(summary)}\n`);
+    secrets.push(token);
+    const artium = config.artium === undefined ? undefined : await openArtiumDispatcher(config.artium, env);
+    let output: string;
+    try {
+      secrets.push(...(artium?.secrets ?? []));
+      const summary = await runCommissioning({ config, token, cases: buildS8Cases(config, artium), ...(artium === undefined ? {} : { hosted: artium.runAxi }) });
+      output = JSON.stringify(summary);
+    } finally {
+      await artium?.close();
+    }
+    if (redact(output, secrets) !== output) {
+      throw new CommissioningError("UPSTREAM_ERROR", "Refused to print the run summary: it contained a configured credential");
+    }
+    process.stdout.write(`${output}\n`);
     return 0;
   } catch (error) {
     if (error instanceof CommissioningError) {
-      process.stderr.write(`${error.code}: ${error.message}\n`);
+      process.stderr.write(`${error.code}: ${redact(error.message, secrets)}\n`);
       return 1;
     }
     const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`UPSTREAM_ERROR: ${message}\n`);
+    process.stderr.write(`UPSTREAM_ERROR: ${redact(message, secrets)}\n`);
     return 1;
   }
 }

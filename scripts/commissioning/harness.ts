@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import WebSocket from "ws";
 import { z } from "zod";
 import { grantIdSchema } from "../../src/core/registry/types.ts";
-import { assertHaYamlEnvironment, createAndLoadRunBackup } from "./backup-config.ts";
+import { assertHaYamlEnvironment, createRunBackup, loadRunBackupFiles } from "./backup-config.ts";
+import { hostedRest, hostedWs, routeHostedRest, routeHostedWs } from "./hosted.ts";
 
 export const RUN_ID_PATTERN = /^[a-z0-9][a-z0-9_]{0,31}$/;
 
@@ -43,6 +44,19 @@ export function assertValidRunId(runId: string): string {
   return runId;
 }
 
+export const artiumConfigSchema = z.strictObject({
+  url: z.url(),
+  credentialFile: z.string().min(1),
+  caFile: z.string().min(1).optional(),
+  instance: z.string().min(1).optional(),
+  expectedToolVersion: z.string().min(1).optional(),
+  readOnlyInstance: z.string().min(1).optional(),
+  readOnlyCredentialFile: z.string().min(1).optional(),
+  readGrantCredentialFile: z.string().min(1).optional(),
+});
+
+export type ArtiumConfig = z.infer<typeof artiumConfigSchema>;
+
 export const commissioningConfigSchema = z.strictObject({
   origin: z.url(),
   runId: z.string().regex(RUN_ID_PATTERN, "runId must be a 1-32 character lowercase slug of letters, digits and underscores"),
@@ -53,6 +67,10 @@ export const commissioningConfigSchema = z.strictObject({
   backupAgentId: z.string().min(1).optional(),
   allowWrites: z.boolean().default(false),
   cases: z.array(z.string().min(1)).optional(),
+  dispatch: z.enum(["local", "artium"]).optional(),
+  artium: artiumConfigSchema.optional(),
+}).refine((config) => (config.dispatch === "artium") === (config.artium !== undefined), {
+  error: "dispatch \"artium\" requires an artium block, and an artium block requires dispatch \"artium\"",
 });
 
 export type CommissioningConfig = z.infer<typeof commissioningConfigSchema>;
@@ -102,6 +120,7 @@ export type LiveClientOptions = {
   readonly disposableDeviceIds?: ReadonlySet<string>;
   readonly allowWrites?: boolean;
   readonly runAxi?: AxiCliRunner;
+  readonly hostedWrites?: boolean;
 };
 
 export type LiveClient = {
@@ -121,6 +140,7 @@ export type CommissioningCaseContext = {
   readonly pythonBin?: string;
   readonly postCleanupWaitMs: number;
   readonly postCleanupPollMs: number;
+  readonly record: (evidence: Readonly<Record<string, unknown>>) => void;
 };
 
 export type CommissioningCase = {
@@ -136,6 +156,8 @@ export type CommissioningSummary = {
   readonly runId: string;
   readonly completedCases: readonly string[];
   readonly baselineNotificationCount: number;
+  readonly backupId?: string;
+  readonly evidence: readonly Readonly<Record<string, unknown>>[];
 };
 
 const DEFAULT_USER_AGENT = "ha-axi/commissioning";
@@ -317,6 +339,7 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
 
   const rest = async (request: LiveRestRequest): Promise<LiveRestResponse> => {
     const activeToken = assertAuthenticatedToken(token, options.origin);
+    if (options.hostedWrites === true && routeHostedRest(request) === "hosted") return hostedRest(runAxi, request);
     for (const [name, value] of Object.entries(request.headers ?? {})) {
       if (name.toLowerCase() === "authorization" && value !== `Bearer ${activeToken}`) {
         throw new CommissioningError(
@@ -374,6 +397,7 @@ export function createLiveClient(options: LiveClientOptions): LiveClient {
       const targetId = typeof payload["device_id"] === "string" ? payload["device_id"] : undefined;
       assertDisposableDevice(allowedDevices, targetId, "config/device_registry/update");
     }
+    if (options.hostedWrites === true && routeHostedWs(type) === "hosted") return hostedWs(runAxi, type, payload);
     const url = new URL("/api/websocket", baseUrl);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     return new Promise((resolve, reject) => {
@@ -564,6 +588,7 @@ export async function runCommissioning(options: {
   readonly cases: readonly CommissioningCase[];
   readonly caFile?: string;
   readonly runAxi?: AxiCliRunner;
+  readonly hosted?: AxiCliRunner;
   readonly pythonBin?: string;
   readonly postCleanupWaitMs?: number;
   readonly postCleanupPollMs?: number;
@@ -580,14 +605,23 @@ export async function runCommissioning(options: {
   assertValidRunId(config.runId);
   const allowedDevices = disposableDevices(config);
   const selectedDisposableDevice = defaultDisposableDeviceId(config);
-  const client = createLiveClient({
+  const hostedMode = config.dispatch === "artium";
+  if (hostedMode !== (options.hosted !== undefined)) {
+    throw new CommissioningError(
+      "INVALID_CONFIG",
+      hostedMode ? "dispatch \"artium\" needs an Artium dispatcher for ha-axi commands" : "An Artium dispatcher was supplied, but dispatch is not \"artium\"",
+    );
+  }
+  const clientOptions: LiveClientOptions = {
     origin: config.origin,
     token: options.token,
     disposableDeviceIds: allowedDevices,
     allowWrites: config.allowWrites,
     ...(options.caFile === undefined ? {} : { caFile: options.caFile }),
-    ...(options.runAxi === undefined ? {} : { runAxi: options.runAxi }),
-  });
+  };
+  const client = createLiveClient(clientOptions);
+  const runner = options.hosted ?? options.runAxi;
+  const caseClient = createLiveClient({ ...clientOptions, ...(runner === undefined ? {} : { runAxi: runner }), hostedWrites: hostedMode });
 
   let selected: readonly CommissioningCase[];
   if (config.cases === undefined) {
@@ -612,6 +646,10 @@ export async function runCommissioning(options: {
     }
   }
 
+  const firstWrite = selected.find((item) => item.writes);
+  if (firstWrite !== undefined && !config.allowWrites) {
+    throw new CommissioningError("INVALID_CONFIG", `Case ${firstWrite.id} performs writes, but allowWrites is false`);
+  }
   const needsYamlBackup = selected.some((item) => item.yamlBacked === true);
   if (needsYamlBackup) {
     assertHaYamlEnvironment(options.pythonBin, "YAML-backed commissioning");
@@ -656,20 +694,20 @@ export async function runCommissioning(options: {
   }
 
   let backupFiles: ReadonlyMap<string, string> | undefined;
-  if (needsYamlBackup) {
-    const firstYamlWrite = selected.find((item) => item.yamlBacked === true && item.writes);
-    if (firstYamlWrite !== undefined && !config.allowWrites) {
-      throw new CommissioningError("INVALID_CONFIG", `Case ${firstYamlWrite.id} performs writes, but allowWrites is false`);
-    }
-    const backup = await createAndLoadRunBackup(client, {
+  let backupId: string | undefined;
+  if (firstWrite !== undefined || needsYamlBackup) {
+    const backupOptions = {
       runId: config.runId,
       agentId: config.backupAgentId ?? "backup.local",
       runStartedAtMs,
       ...(options.backupWaitTimeoutMs === undefined ? {} : { waitTimeoutMs: options.backupWaitTimeoutMs }),
       ...(options.backupPollMs === undefined ? {} : { pollMs: options.backupPollMs }),
-    });
-    backupFiles = backup.files;
+    };
+    const backup = await createRunBackup(client, backupOptions);
+    backupId = backup.backupId;
+    if (needsYamlBackup) backupFiles = await loadRunBackupFiles(client, backup, backupOptions);
   }
+  const evidence: Readonly<Record<string, unknown>>[] = [];
 
   const verifyBaseline = async (caseId: string, isLastCase: boolean): Promise<void> => {
     await verifyNotifications(`after case ${caseId}`);
@@ -696,21 +734,24 @@ export async function runCommissioning(options: {
     const item = selected[index];
     if (item === undefined) continue;
     const isLastCase = index === selected.length - 1;
-    if (item.writes && !config.allowWrites) {
-      throw new CommissioningError("INVALID_CONFIG", `Case ${item.id} performs writes, but allowWrites is false`);
+    if (item.writes && backupId === undefined) {
+      throw new CommissioningError("INVALID_CONFIG", `Case ${item.id} performs writes, but no fresh backup ID was recorded for this run`);
     }
     if (item.writes) {
       await verifyNotifications(`before case ${item.id}`);
     }
     let caseError: Error | undefined;
     try {
-      await item.run(client, {
+      await item.run(caseClient, {
         runId: config.runId,
         ...(selectedDisposableDevice === undefined ? {} : { disposableDeviceId: selectedDisposableDevice }),
         ...(backupFiles === undefined ? {} : { backupFiles }),
         ...(options.pythonBin === undefined ? {} : { pythonBin: options.pythonBin }),
         postCleanupWaitMs,
         postCleanupPollMs,
+        record: (entry) => {
+          evidence.push({ caseId: item.id, ...entry });
+        },
       });
     } catch (error) {
       caseError = toError(error);
@@ -753,5 +794,7 @@ export async function runCommissioning(options: {
     runId: config.runId,
     completedCases,
     baselineNotificationCount: baselineNotifications.length,
+    ...(backupId === undefined ? {} : { backupId }),
+    evidence,
   };
 }

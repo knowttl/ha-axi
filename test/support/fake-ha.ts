@@ -47,6 +47,13 @@ const authInvalid = fixture("synthetic-ws-auth-invalid.json");
 const unknownCommand = z.record(z.string(), z.unknown()).parse(fixture("ws-unknown-command.json"));
 const clientFrame = z.object({ type: z.string(), id: z.number().optional(), access_token: z.string().optional() });
 const HA_VERSION = "2026.11.3";
+export const FAKE_BACKUP_ID = "fake_backup";
+const DEFAULT_WS: Readonly<Record<string, WsReply>> = {
+  "backup/generate": { frames: (id) => [{ id, type: "result", success: true, result: { backup_id: FAKE_BACKUP_ID } }] },
+  "backup/info": {
+    frames: (id) => [{ id, type: "result", success: true, result: { state: "idle", backups: [{ backup_id: FAKE_BACKUP_ID, agents: { "backup.local": {} } }] } }],
+  },
+};
 
 export const loadFixture = fixture;
 
@@ -58,7 +65,7 @@ export function gate(): { readonly closed: Promise<void>; open(): void } {
   return { closed, open: () => { open(); } };
 }
 
-function certificates(dir: string): { key: string; cert: string; caFile: string } {
+export function testCertificates(dir: string): { key: string; cert: string; caFile: string } {
   const openssl = (args: readonly string[]): void => {
     execFileSync("openssl", [...args], { cwd: dir, stdio: "ignore" });
   };
@@ -110,7 +117,7 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
       return;
     }
     const id = frame.id ?? 0;
-    const reply = options.ws?.[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
+    const reply = options.ws?.[frame.type] ?? DEFAULT_WS[frame.type] ?? { frames: () => [{ ...unknownCommand, id }] };
     if (reply.drop === true) {
       reply.frames?.(id, message);
       client.terminate();
@@ -158,7 +165,7 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     });
   };
   const tls = options.tls ?? true;
-  const { key, cert, caFile } = tls ? certificates(dir) : { key: "", cert: "", caFile: "" };
+  const { key, cert, caFile } = tls ? testCertificates(dir) : { key: "", cert: "", caFile: "" };
   const server: Server = tls ? createHttpsServer({ key, cert }, handle) : createHttpServer(handle);
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     record({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });
