@@ -108,6 +108,19 @@ test "$3" != "$FAIL_STEP"
     expect(readdirSync(channel)).toEqual([]);
   });
 
+  it.each([undefined, "", "  "])("defaults base and mode when supplied as %j", (value) => {
+    const run = check({ ARCHON_VALIDATION_BASE_SHA: value, ARCHON_VALIDATION_MODE: value });
+    expect(run.status, run.stderr + run.stdout).toBe(0);
+    expect(json(evidence)).toMatchObject({ base_sha: head, head_sha: head, mode: "full" });
+  });
+
+  it("rejects a malformed non-empty base before publishing either artifact", () => {
+    const run = check({ ARCHON_VALIDATION_BASE_SHA: "invalid" });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("40-character hexadecimal");
+    expect(readdirSync(channel)).toEqual([]);
+  });
+
   it("rejects a missing check before publishing either artifact", () => {
     writeFileSync(join(root, "checks.inventory.json"), JSON.stringify(selected.slice(1)));
     const run = check();

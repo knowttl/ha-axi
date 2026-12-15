@@ -24,7 +24,7 @@ export async function writeValidationEvidence(results: readonly StepResult[], ta
   const selected: unknown = JSON.parse(await readFile("checks.inventory.json", "utf8"));
   deepStrictEqual(selected, [...STEPS, ...tail], "checks.inventory.json must match the full check runner");
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", env: childEnvironment() }).trim();
-  const base = process.env.ARCHON_VALIDATION_BASE_SHA ?? head;
+  const base = process.env.ARCHON_VALIDATION_BASE_SHA?.trim() || head;
   const sha = /^[0-9a-f]{40}$/i;
   if (!sha.test(head) || !sha.test(base)) throw new Error("Validation requires 40-character hexadecimal head and base SHAs");
 
@@ -35,7 +35,7 @@ export async function writeValidationEvidence(results: readonly StepResult[], ta
   await publish(join(dirname(path), report), { checks });
   await publish(path, {
     schema_version: 1,
-    mode: process.env.ARCHON_VALIDATION_MODE ?? "full",
+    mode: process.env.ARCHON_VALIDATION_MODE?.trim() || "full",
     base_sha: base,
     head_sha: head,
     selected,

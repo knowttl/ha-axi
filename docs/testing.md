@@ -36,6 +36,8 @@ With a non-empty `ARCHON_VALIDATION_EVIDENCE_PATH`, the gate verifies the invent
 Use a separate directory per run.
 The native report records each executed step's exit status, including a successful opt-in Artium skip.
 Evidence lists selected and executed IDs, reasons for unrun steps, the overall result, Git HEAD, `ARCHON_VALIDATION_BASE_SHA` (default HEAD) and `ARCHON_VALIDATION_MODE` (default `full`).
+Missing or blank base and mode values use their defaults.
+A malformed non-empty base SHA stops publication.
 Child checks inherit none of these validation settings.
 An unset or empty path produces neither file.
 
