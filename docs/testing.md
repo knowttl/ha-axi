@@ -30,8 +30,23 @@ After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run re
 
 ## Observed validation
 
-[checks.inventory.json](../checks.inventory.json) lists the full gate in runner order.
-Update it with any change to the parallel steps or the two follow-up checks.
+Archon observed validation in `full` mode requires all 11 `ha-axi` check IDs in [checks.inventory.json](../checks.inventory.json).
+The inventory must match the runner's list in order.
+
+1. `check:comments`
+2. `check:file-length`
+3. `check:layout`
+4. `check:boundaries`
+5. `registry:check`
+6. `typecheck`
+7. `lint`
+8. `build`
+9. `test`
+10. `rule-proofs`
+11. `check:artium`
+
+Removing a baseline check ID from `checks.inventory.json` requires independent review and trusted authorization.
+Update the inventory with any change to the parallel steps or the two follow-up checks.
 With a non-empty `ARCHON_VALIDATION_EVIDENCE_PATH`, the gate verifies the inventory and atomically publishes a sibling `checks-report.json` first, then Archon v1 evidence at the requested path.
 Use a separate directory per run.
 The native report records each executed step's exit status, including a successful opt-in Artium skip.

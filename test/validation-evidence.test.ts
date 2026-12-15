@@ -121,11 +121,14 @@ test "$3" != "$FAIL_STEP"
     expect(readdirSync(channel)).toEqual([]);
   });
 
-  it("rejects a missing check before publishing either artifact", () => {
-    writeFileSync(join(root, "checks.inventory.json"), JSON.stringify(selected.slice(1)));
-    const run = check();
+  it.each([
+    { drift: "a missing", inventory: selected.slice(1) },
+    { drift: "an extra", inventory: [...selected, "extra"] },
+  ])("rejects $drift check ID without leaving evidence or temporary files", ({ inventory }) => {
+    writeFileSync(join(root, "checks.inventory.json"), JSON.stringify(inventory));
+    const run = check({ ARCHON_VALIDATION_EVIDENCE_PATH: join(channel, "evidence.json") });
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain("checks.inventory.json");
+    expect(run.stderr).toContain("checks.inventory.json must match the full check runner");
     expect(readdirSync(channel)).toEqual([]);
   });
 
