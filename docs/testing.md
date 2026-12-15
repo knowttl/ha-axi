@@ -28,6 +28,17 @@ The maintainer's merge gate runs this command and an independent review.
 
 After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run registry:generate` and commit the regenerated `src/generated/registry.ts`, `artium-inventory.json` and `axi-credential.schema.json`; never edit those three files by hand.
 
+## Observed validation
+
+[checks.inventory.json](../checks.inventory.json) lists the full gate in runner order.
+Update it with any change to the parallel steps or the two follow-up checks.
+With a non-empty `ARCHON_VALIDATION_EVIDENCE_PATH`, the gate verifies the inventory and atomically publishes a sibling `checks-report.json` first, then Archon v1 evidence at the requested path.
+Use a separate directory per run.
+The native report records each executed step's exit status, including a successful opt-in Artium skip.
+Evidence lists selected and executed IDs, reasons for unrun steps, the overall result, Git HEAD, `ARCHON_VALIDATION_BASE_SHA` (default HEAD) and `ARCHON_VALIDATION_MODE` (default `full`).
+Child checks inherit none of these validation settings.
+An unset or empty path produces neither file.
+
 ## Selective tests
 
 `pnpm run test:selective` is an alias for `pnpm run check`.

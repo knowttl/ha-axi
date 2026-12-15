@@ -1,0 +1,13 @@
+[
+  "check:comments",
+  "check:file-length",
+  "check:layout",
+  "check:boundaries",
+  "registry:check",
+  "typecheck",
+  "lint",
+  "build",
+  "test",
+  "rule-proofs",
+  "check:artium"
+]
