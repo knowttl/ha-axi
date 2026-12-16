@@ -47,6 +47,13 @@ There is no test inventory, historical count or minimum count beyond one execute
 `test/false-green.test.ts` proves these rejections through `pnpm run check` in a disposable project.
 `pnpm run test` refuses arguments with `FILTERED_RUN`; for a focused run, use `pnpm exec vitest run <filter>`, which never counts as a pass.
 
+## CLI tests
+
+A test that runs several commands uses `warmCli()` from `test/support/warm-cli.ts`, which sends them to one worker process per test file instead of starting the CLI each time.
+`test/warm-cli.test.ts` proves that environment, home, stdin and redactions do not carry over between commands.
+Use `runCli` from `test/support/run.ts`, which starts a fresh process, when the process is what the test proves: virtual clocks, concurrent commands and startup settings.
+The worker refuses a command whose `NODE_OPTIONS` or `NODE_EXTRA_CA_CERTS` differs from the ones it started with.
+
 ## Observed validation
 
 Archon observed validation in `full` mode requires all 11 `ha-axi` check IDs in [checks.inventory.json](../checks.inventory.json).

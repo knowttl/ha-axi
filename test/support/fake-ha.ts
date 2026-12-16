@@ -31,11 +31,13 @@ export type FakeHa = {
   requested(match: (request: Recorded) => boolean): Promise<Recorded>;
   close(): Promise<void>;
 };
-type Options = {
+type Certificates = { readonly key: string; readonly cert: string; readonly caFile: string };
+export type FakeHaOptions = {
   readonly token: string;
   readonly routes: Readonly<Record<string, Reply>>;
   readonly ws?: Readonly<Record<string, WsReply>>;
   readonly tls?: boolean;
+  readonly certificates?: Certificates;
   readonly cloudflareBlocksAll?: boolean;
   readonly refuseWebSocketHandshake?: "unauthorized" | "stalled";
 };
@@ -65,7 +67,7 @@ export function gate(): { readonly closed: Promise<void>; open(): void } {
   return { closed, open: () => { open(); } };
 }
 
-export function testCertificates(dir: string): { key: string; cert: string; caFile: string } {
+export function testCertificates(dir: string): Certificates {
   const openssl = (args: readonly string[]): void => {
     execFileSync("openssl", [...args], { cwd: dir, stdio: "ignore" });
   };
@@ -97,7 +99,7 @@ function sequenced(route: Reply, served: WeakSet<Reply>): Reply {
   return current;
 }
 
-function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]): void {
+function serveWebSocket(client: WebSocket, options: FakeHaOptions, messages: unknown[]): void {
   const send = (frame: unknown): void => {
     client.send(JSON.stringify(frame));
   };
@@ -126,7 +128,7 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
   });
 }
 
-export async function startFakeHa(options: Options): Promise<FakeHa> {
+export async function startFakeHa(options: FakeHaOptions): Promise<FakeHa> {
   const dir = mkdtempSync(join(tmpdir(), "ha-axi-fake-"));
   const requests: Recorded[] = [];
   const messages: unknown[] = [];
@@ -165,7 +167,7 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     });
   };
   const tls = options.tls ?? true;
-  const { key, cert, caFile } = tls ? testCertificates(dir) : { key: "", cert: "", caFile: "" };
+  const { key, cert, caFile } = tls ? (options.certificates ?? testCertificates(dir)) : { key: "", cert: "", caFile: "" };
   const server: Server = tls ? createHttpsServer({ key, cert }, handle) : createHttpServer(handle);
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     record({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });

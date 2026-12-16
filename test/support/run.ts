@@ -18,11 +18,14 @@ function envRecord(env: NodeJS.ProcessEnv): Record<string, string> {
   return Object.fromEntries(Object.entries(env).flatMap(([key, value]) => (value === undefined ? [] : [[key, value]])));
 }
 
+const STARTUP_KEYS = ["NODE_EXTRA_CA_CERTS", "NODE_OPTIONS"] as const;
+
 export async function startCliPool(baseEnv?: NodeJS.ProcessEnv): Promise<CliPool> {
   const child = spawn(process.execPath, [join(import.meta.dirname, "cli-worker.ts")], {
     stdio: ["ignore", "ignore", "pipe", "ipc"],
     ...(baseEnv === undefined ? {} : { env: baseEnv }),
   });
+  const startupEnv = baseEnv ?? { ...process.env };
   let workerStderr = "";
   child.stderr?.on("data", (chunk: Buffer) => { workerStderr += chunk.toString(); });
   let nextId = 1;
@@ -68,6 +71,11 @@ export async function startCliPool(baseEnv?: NodeJS.ProcessEnv): Promise<CliPool
       return new Promise((resolve, reject) => {
         if (!child.connected) {
           reject(new Error(`CLI worker is not connected: ${workerStderr}`));
+          return;
+        }
+        const fixed = env === undefined ? undefined : STARTUP_KEYS.find((key) => env[key] !== startupEnv[key]);
+        if (fixed !== undefined) {
+          reject(new Error(`the CLI worker read ${fixed} at startup and cannot change it; use a fresh process`));
           return;
         }
         const id = nextId++;

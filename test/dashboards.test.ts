@@ -4,9 +4,11 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type FakeHa, loadFixture, startFakeHa, type WsReply } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { type FakeHa, loadFixture, type WsReply } from "./support/fake-ha.ts";
+import { isolatedEnv, writeLog, writeProfile } from "./support/run.ts";
+import { warmCli } from "./support/warm-cli.ts";
 
+const { runCli, startFakeHa } = warmCli();
 const CANARY = "canary-dashboards-token-5d1";
 const record = z.record(z.string(), z.unknown());
 const errorOutput = z.object({ error: z.object({ code: z.string(), message: z.string() }) });

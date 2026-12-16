@@ -4,9 +4,10 @@ import { dirname, join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { expect, it } from "vitest";
 import { z } from "zod";
-import { startFakeHa } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import { isolatedEnv, writeLog, writeProfile } from "./support/run.ts";
+import { warmCli } from "./support/warm-cli.ts";
 
+const { runCli, startFakeHa } = warmCli();
 const previewSchema = z.object({ outcome: z.literal("preview"), confirm: z.string(), expiresAt: z.string() });
 
 async function executeFlow(args: readonly string[], env: NodeJS.ProcessEnv, input?: string) {
