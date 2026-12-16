@@ -9,7 +9,7 @@ import { virtualClock } from "./support/virtual-clock.ts";
 import { warmCli } from "./support/warm-cli.ts";
 
 const { runCli, startFakeHa } = warmCli();
-const SECRET = "CANARY_WARM_SECRET_4471";
+const CANARY = "canary-warm-4471";
 const step = (...extra: readonly string[]) => ["integrations", "flows", "step", "flow_1", ...extra];
 
 describe("warm CLI worker", () => {
@@ -27,18 +27,18 @@ describe("warm CLI worker", () => {
       const other = join(home, "other");
       writeProfile(home, ha.origin, { allowWrites: true, operations: ["integrations.flow"] });
       const base = { NODE_EXTRA_CA_CERTS: ha.caFile };
-      const first = isolatedEnv(home, { ...base, HA_AXI_TOKEN: "fake-token", MY_SECRET: SECRET });
-      const seeded = await runCli(step("--stdin", "--secret-env", "pin=MY_SECRET"), first, '{"host":"first-host"}');
+      const first = isolatedEnv(home, { ...base, HA_AXI_TOKEN: "fake-token", MY_PIN: CANARY });
+      const seeded = await runCli(step("--stdin", "--secret-env", "pin=MY_PIN"), first, '{"host":"first-host"}');
       expect(seeded.code, seeded.stdout).toBe(0);
       expect(seeded.stdout).toContain("first-host");
 
-      const noSecret = isolatedEnv(home, { ...base, HA_AXI_TOKEN: "fake-token" });
+      const withoutPin = isolatedEnv(home, { ...base, HA_AXI_TOKEN: "fake-token" });
       const cases = [
-        { args: step("--secret-env", "pin=MY_SECRET"), env: noSecret, code: 2, text: "INVALID_ARGUMENT" },
-        { args: step("--stdin"), env: noSecret, code: 2, text: "INVALID_ARGUMENT" },
+        { args: step("--secret-env", "pin=MY_PIN"), env: withoutPin, code: 2, text: "INVALID_ARGUMENT" },
+        { args: step("--stdin"), env: withoutPin, code: 2, text: "INVALID_ARGUMENT" },
         { args: ["integrations", "list"], env: isolatedEnv(other, { ...base, HA_AXI_TOKEN: "fake-token" }), code: 2, text: "PROFILE_REQUIRED" },
         { args: ["integrations", "list"], env: isolatedEnv(home, base), code: 3, text: "AUTH_REQUIRED" },
-        { args: step("--stdin"), env: noSecret, input: JSON.stringify({ note: SECRET }), code: 0, text: SECRET },
+        { args: step("--stdin"), env: withoutPin, input: JSON.stringify({ note: CANARY }), code: 0, text: CANARY },
       ];
       for (const { args, env, input, code, text } of cases) {
         const warm = await runCli(args, env, input);

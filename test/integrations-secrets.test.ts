@@ -111,7 +111,7 @@ it("refuses reserved, unset, relative, insecure, symlinked, argv, duplicate and 
   const ha = await startFakeHa({ token: "fake-token", routes: {} });
   try {
     writeProfile(home, ha.origin, { allowWrites: true, operations: ["integrations.flow"] });
-    const env = isolatedEnv(home, { HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile, MY_API_KEY: "CANARY_ENV_SECRET_VALUE_98765" });
+    const env = isolatedEnv(home, { HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile, MY_FIELD: "field-value" });
 
     const haAxiRefused = await runCli(["integrations", "flows", "step", "flow1234", "--secret-env", "token=HA_AXI_TOKEN"], env);
     expect(haAxiRefused.code).toBe(2);
@@ -137,12 +137,12 @@ it("refuses reserved, unset, relative, insecure, symlinked, argv, duplicate and 
     expect(argvSecret.code).toBe(2);
     expect(argvSecret.stdout).toContain("INVALID_ARGUMENT");
 
-    const dupField = await runCli(["integrations", "flows", "step", "flow1234", "--stdin", "--secret-env", "host=MY_API_KEY"], env, '{"host":"x"}');
+    const dupField = await runCli(["integrations", "flows", "step", "flow1234", "--stdin", "--secret-env", "host=MY_FIELD"], env, '{"host":"x"}');
     expect(dupField.code).toBe(2);
     expect(dupField.stdout).toContain("INVALID_ARGUMENT");
 
     for (const badField of ["__proto__.x", "a.constructor", "prototype", "a..b", ".a"]) {
-      const bad = await runCli(["integrations", "flows", "step", "flow1234", "--secret-env", `${badField}=MY_API_KEY`], env);
+      const bad = await runCli(["integrations", "flows", "step", "flow1234", "--secret-env", `${badField}=MY_FIELD`], env);
       expect(bad.code).toBe(2);
       expect(bad.stdout).toContain("INVALID_ARGUMENT");
     }
@@ -194,13 +194,13 @@ it.each(commands.map((command) => ({ name: command.slice(1, 3).join(" "), cmd: c
     const roEnv = { ...rwEnv, HA_AXI_READ_ONLY: "true" };
     const preview = await runCli(cmd, roEnv);
     expect(preview.code, preview.stdout).toBe(0);
-    const token = previewSchema.parse(decode(preview.stdout)).confirm;
+    const { confirm } = previewSchema.parse(decode(preview.stdout));
 
     const noConfirm = await runCli([...cmd, "--execute"], rwEnv);
     expect(noConfirm.code, noConfirm.stdout).toBe(4);
     expect(noConfirm.stdout).toContain("CONFIRMATION_REQUIRED");
 
-    const roExec = await runCli([...cmd, "--execute", "--confirm", token], roEnv);
+    const roExec = await runCli([...cmd, "--execute", "--confirm", confirm], roEnv);
     expect(roExec.code, roExec.stdout).toBe(4);
     expect(roExec.stdout).toContain("WRITE_DISABLED");
     expect(ha.requests).toHaveLength(0);
