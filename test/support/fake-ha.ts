@@ -31,11 +31,13 @@ export type FakeHa = {
   requested(match: (request: Recorded) => boolean): Promise<Recorded>;
   close(): Promise<void>;
 };
-type Options = {
+type Certificates = { readonly key: string; readonly cert: string; readonly caFile: string };
+export type FakeHaOptions = {
   readonly token: string;
   readonly routes: Readonly<Record<string, Reply>>;
   readonly ws?: Readonly<Record<string, WsReply>>;
   readonly tls?: boolean;
+  readonly certificates?: Certificates;
   readonly cloudflareBlocksAll?: boolean;
   readonly refuseWebSocketHandshake?: "unauthorized" | "stalled";
 };
@@ -65,15 +67,23 @@ export function gate(): { readonly closed: Promise<void>; open(): void } {
   return { closed, open: () => { open(); } };
 }
 
-export function testCertificates(dir: string): { key: string; cert: string; caFile: string } {
+const CERTIFICATE_MARGIN_MS = 24 * 60 * 60 * 1000;
+
+export function testCertificates(dir: string): Certificates {
   const openssl = (args: readonly string[]): void => {
     execFileSync("openssl", [...args], { cwd: dir, stdio: "ignore" });
   };
   const ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
-  openssl(["req", "-x509", ...ec, "-keyout", "ca.key", "-out", "ca.pem", "-days", "1", "-subj", "/CN=ha-axi test CA"]);
-  openssl(["req", ...ec, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=127.0.0.1"]);
+  const stamp = (offsetMs: number): string => new Date(Date.now() + offsetMs).toISOString().replace(/[-:T]|\.\d+/g, "");
+  const sign = ["ca", "-batch", "-config", "ca.cnf", "-keyfile", "ca.key", "-startdate", stamp(-CERTIFICATE_MARGIN_MS), "-enddate", stamp(CERTIFICATE_MARGIN_MS)];
+  writeFileSync(join(dir, "ca.cnf"), "[ca]\ndefault_ca=test\n[test]\nnew_certs_dir=.\ndatabase=index.txt\nrand_serial=yes\ndefault_md=sha256\npolicy=any\n[any]\ncommonName=supplied\n");
+  writeFileSync(join(dir, "index.txt"), "");
+  writeFileSync(join(dir, "ca.ext"), "basicConstraints=critical,CA:TRUE\n");
   writeFileSync(join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1,DNS:localhost\n");
-  openssl(["x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.pem", "-days", "1", "-extfile", "server.ext"]);
+  openssl(["req", ...ec, "-keyout", "ca.key", "-out", "ca.csr", "-subj", "/CN=ha-axi test CA"]);
+  openssl([...sign, "-selfsign", "-in", "ca.csr", "-extfile", "ca.ext", "-out", "ca.pem"]);
+  openssl(["req", ...ec, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=127.0.0.1"]);
+  openssl([...sign, "-cert", "ca.pem", "-in", "server.csr", "-extfile", "server.ext", "-out", "server.pem"]);
   return { key: readFileSync(join(dir, "server.key"), "utf8"), cert: readFileSync(join(dir, "server.pem"), "utf8"), caFile: join(dir, "ca.pem") };
 }
 
@@ -97,7 +107,7 @@ function sequenced(route: Reply, served: WeakSet<Reply>): Reply {
   return current;
 }
 
-function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]): void {
+function serveWebSocket(client: WebSocket, options: FakeHaOptions, messages: unknown[]): void {
   const send = (frame: unknown): void => {
     client.send(JSON.stringify(frame));
   };
@@ -126,7 +136,7 @@ function serveWebSocket(client: WebSocket, options: Options, messages: unknown[]
   });
 }
 
-export async function startFakeHa(options: Options): Promise<FakeHa> {
+export async function startFakeHa(options: FakeHaOptions): Promise<FakeHa> {
   const dir = mkdtempSync(join(tmpdir(), "ha-axi-fake-"));
   const requests: Recorded[] = [];
   const messages: unknown[] = [];
@@ -165,7 +175,7 @@ export async function startFakeHa(options: Options): Promise<FakeHa> {
     });
   };
   const tls = options.tls ?? true;
-  const { key, cert, caFile } = tls ? testCertificates(dir) : { key: "", cert: "", caFile: "" };
+  const { key, cert, caFile } = tls ? (options.certificates ?? testCertificates(dir)) : { key: "", cert: "", caFile: "" };
   const server: Server = tls ? createHttpsServer({ key, cert }, handle) : createHttpServer(handle);
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
     record({ method: request.method ?? "", url: request.url ?? "", headers: request.headers, body: Buffer.alloc(0) });

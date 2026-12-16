@@ -4,10 +4,12 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { expect, it } from "vitest";
 import { z } from "zod";
-import { startFakeHa } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
+import type { FakeHa } from "./support/fake-ha.ts";
+import { isolatedEnv, runCli as spawnCli, writeLog, writeProfile } from "./support/run.ts";
 import { virtualClock } from "./support/virtual-clock.ts";
+import { warmCli } from "./support/warm-cli.ts";
 
+const { runCli, startFakeHa } = warmCli();
 const previewSchema = z.object({ outcome: z.literal("preview"), confirm: z.string(), expiresAt: z.string() });
 
 it("injects secrets from env and file, masks previews, keeps short PINs safe, and passes canary scan", async () => {
@@ -17,11 +19,6 @@ it("injects secrets from env and file, masks previews, keeps short PINs safe, an
   const shortPin = "1234";
   const secretFile = join(home, "pem.key");
   writeFileSync(secretFile, `${fileCanary}\n`, { mode: 0o600 });
-  const badPermsFile = join(home, "bad.key");
-  writeFileSync(badPermsFile, "secret-value\n", { mode: 0o644 });
-  chmodSync(badPermsFile, 0o644);
-  const linkFile = join(home, "link.key");
-  symlinkSync(secretFile, linkFile);
 
   let receivedBody: unknown;
   const ha = await startFakeHa({
@@ -96,6 +93,26 @@ it("injects secrets from env and file, masks previews, keeps short PINs safe, an
       expect(content).not.toContain("CANARY_PEM_BODY_12345");
     }
 
+  } finally {
+    await ha.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 20000);
+
+it("refuses reserved, unset, relative, insecure, symlinked, argv, duplicate and malformed secret inputs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "int-secret-refusals-"));
+  const secretFile = join(home, "pem.key");
+  writeFileSync(secretFile, "secret-value\n", { mode: 0o600 });
+  const badPermsFile = join(home, "bad.key");
+  writeFileSync(badPermsFile, "secret-value\n", { mode: 0o644 });
+  chmodSync(badPermsFile, 0o644);
+  const linkFile = join(home, "link.key");
+  symlinkSync(secretFile, linkFile);
+  const ha = await startFakeHa({ token: "fake-token", routes: {} });
+  try {
+    writeProfile(home, ha.origin, { allowWrites: true, operations: ["integrations.flow"] });
+    const env = isolatedEnv(home, { HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile, MY_FIELD: "field-value" });
+
     const haAxiRefused = await runCli(["integrations", "flows", "step", "flow1234", "--secret-env", "token=HA_AXI_TOKEN"], env);
     expect(haAxiRefused.code).toBe(2);
     expect(haAxiRefused.stdout).toContain("INVALID_ARGUMENT");
@@ -120,12 +137,12 @@ it("injects secrets from env and file, masks previews, keeps short PINs safe, an
     expect(argvSecret.code).toBe(2);
     expect(argvSecret.stdout).toContain("INVALID_ARGUMENT");
 
-    const dupField = await runCli(["integrations", "flows", "step", "flow1234", "--stdin", "--secret-env", "host=MY_API_KEY"], env, '{"host":"x"}');
+    const dupField = await runCli(["integrations", "flows", "step", "flow1234", "--stdin", "--secret-env", "host=MY_FIELD"], env, '{"host":"x"}');
     expect(dupField.code).toBe(2);
     expect(dupField.stdout).toContain("INVALID_ARGUMENT");
 
     for (const badField of ["__proto__.x", "a.constructor", "prototype", "a..b", ".a"]) {
-      const bad = await runCli(["integrations", "flows", "step", "flow1234", "--secret-env", `${badField}=MY_API_KEY`], env);
+      const bad = await runCli(["integrations", "flows", "step", "flow1234", "--secret-env", `${badField}=MY_FIELD`], env);
       expect(bad.code).toBe(2);
       expect(bad.stdout).toContain("INVALID_ARGUMENT");
     }
@@ -135,10 +152,19 @@ it("injects secrets from env and file, masks previews, keeps short PINs safe, an
   }
 }, 20000);
 
-it("enforces D1 write gates on every mutating flow command, expires confirmations via virtualClock, replays request-id, handles unknown outcome and concurrency", async () => {
+const commands: readonly (readonly string[])[] = [
+  ["integrations", "flows", "start", "example"],
+  ["integrations", "options", "start", "entry_1"],
+  ["integrations", "subentries", "start", "entry_1", "sensor"],
+  ["integrations", "flows", "step", "flow_1"],
+  ["integrations", "flows", "resume", "flow_1"],
+  ["integrations", "flows", "abort", "flow_1"],
+  ["integrations", "flows", "ignore", "flow_1", "--title", "Dev"],
+];
+
+async function withGatedHa(run: (gated: { readonly ha: FakeHa; readonly home: string; readonly env: NodeJS.ProcessEnv; readonly starts: () => number }) => Promise<void>): Promise<void> {
   const home = mkdtempSync(join(tmpdir(), "int-gates-"));
   let startCount = 0;
-  let resetOnce = true;
   const ha = await startFakeHa({
     token: "fake-token",
     routes: {
@@ -149,45 +175,40 @@ it("enforces D1 write gates on every mutating flow command, expires confirmation
         },
       },
       "POST /api/config/config_entries/flow/drop_flow": {
-        handle: () => {
-          if (resetOnce) {
-            resetOnce = false;
-            return { reset: true };
-          }
-          return { json: { type: "abort", flow_id: "drop_flow", handler: "example", reason: "done" } };
-        },
+        reset: true,
+        next: { json: { type: "abort", flow_id: "drop_flow", handler: "example", reason: "done" } },
       },
     },
   });
   try {
-    const commands: readonly (readonly string[])[] = [
-      ["integrations", "flows", "start", "example"],
-      ["integrations", "options", "start", "entry_1"],
-      ["integrations", "subentries", "start", "entry_1", "sensor"],
-      ["integrations", "flows", "step", "flow_1"],
-      ["integrations", "flows", "resume", "flow_1"],
-      ["integrations", "flows", "abort", "flow_1"],
-      ["integrations", "flows", "ignore", "flow_1", "--title", "Dev"],
-    ];
-
     writeProfile(home, ha.origin, { allowWrites: true, operations: ["integrations.flow"] });
-    const roEnv = isolatedEnv(home, { HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile, HA_AXI_READ_ONLY: "true" });
-    const rwEnv = isolatedEnv(home, { HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile });
+    await run({ ha, home, env: isolatedEnv(home, { HA_AXI_TOKEN: "fake-token", NODE_EXTRA_CA_CERTS: ha.caFile }), starts: () => startCount });
+  } finally {
+    await ha.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
-    for (const cmd of commands) {
-      const preview = await runCli(cmd, roEnv);
-      expect(preview.code, preview.stdout).toBe(0);
-      const token = previewSchema.parse(decode(preview.stdout)).confirm;
+it.each(commands.map((command) => ({ name: command.slice(1, 3).join(" "), cmd: command })))("enforces the D1 write gates on $name", async ({ cmd }) => {
+  await withGatedHa(async ({ ha, env: rwEnv }) => {
+    const roEnv = { ...rwEnv, HA_AXI_READ_ONLY: "true" };
+    const preview = await runCli(cmd, roEnv);
+    expect(preview.code, preview.stdout).toBe(0);
+    const { confirm } = previewSchema.parse(decode(preview.stdout));
 
-      const noConfirm = await runCli([...cmd, "--execute"], rwEnv);
-      expect(noConfirm.code, noConfirm.stdout).toBe(4);
-      expect(noConfirm.stdout).toContain("CONFIRMATION_REQUIRED");
+    const noConfirm = await runCli([...cmd, "--execute"], rwEnv);
+    expect(noConfirm.code, noConfirm.stdout).toBe(4);
+    expect(noConfirm.stdout).toContain("CONFIRMATION_REQUIRED");
 
-      const roExec = await runCli([...cmd, "--execute", "--confirm", token], roEnv);
-      expect(roExec.code, roExec.stdout).toBe(4);
-      expect(roExec.stdout).toContain("WRITE_DISABLED");
-    }
+    const roExec = await runCli([...cmd, "--execute", "--confirm", confirm], roEnv);
+    expect(roExec.code, roExec.stdout).toBe(4);
+    expect(roExec.stdout).toContain("WRITE_DISABLED");
+    expect(ha.requests).toHaveLength(0);
+  });
+}, 20000);
 
+it("refuses a confirmed flow write when the profile disallows writes or lacks the grant", async () => {
+  await withGatedHa(async ({ ha, home, env: rwEnv }) => {
     writeProfile(home, ha.origin, { allowWrites: false, operations: ["integrations.flow"] });
     const p1 = previewSchema.parse(decode((await runCli(["integrations", "flows", "start", "example"], rwEnv)).stdout)).confirm;
     const noAllow = await runCli(["integrations", "flows", "start", "example", "--execute", "--confirm", p1], rwEnv);
@@ -199,51 +220,63 @@ it("enforces D1 write gates on every mutating flow command, expires confirmation
     expect(noGrant.code).toBe(4);
     expect(noGrant.stdout).toContain("WRITE_DISABLED");
     expect(ha.requests).toHaveLength(0);
+  });
+}, 20000);
 
-    writeProfile(home, ha.origin, { allowWrites: true, operations: ["integrations.flow"] });
+it("expires flow confirmations via virtualClock", async () => {
+  await withGatedHa(async ({ home, env: rwEnv }) => {
     const clockBefore = virtualClock(mkdtempSync(join(home, "clk1-")), 1_700_000_000_000);
     const clockAfter = virtualClock(mkdtempSync(join(home, "clk2-")), 1_700_000_301_000);
-    const pClock = await runCli(["integrations", "flows", "start", "example"], { ...rwEnv, ...clockBefore.env });
+    const pClock = await spawnCli(["integrations", "flows", "start", "example"], { ...rwEnv, ...clockBefore.env });
     expect(pClock.code).toBe(0);
     const token = previewSchema.parse(decode(pClock.stdout)).confirm;
-    const expired = await runCli(["integrations", "flows", "start", "example", "--execute", "--confirm", token], { ...rwEnv, ...clockAfter.env });
+    const expired = await spawnCli(["integrations", "flows", "start", "example", "--execute", "--confirm", token], { ...rwEnv, ...clockAfter.env });
     expect(expired.code).toBe(4);
     expect(expired.stdout).toContain("CONFIRMATION_EXPIRED");
+  });
+}, 20000);
 
+it("replays a flow write by request ID without sending it twice", async () => {
+  await withGatedHa(async ({ env: rwEnv, starts }) => {
     const reqPreview = previewSchema.parse(decode((await runCli(["integrations", "flows", "start", "example"], rwEnv)).stdout)).confirm;
     const first = await runCli(["integrations", "flows", "start", "example", "--execute", "--confirm", reqPreview, "--request-id", "req-flow-1"], rwEnv);
     expect(first.code, first.stdout).toBe(0);
     const replayed = await runCli(["integrations", "flows", "start", "example", "--execute", "--confirm", reqPreview, "--request-id", "req-flow-1"], rwEnv);
     expect(replayed.code, replayed.stdout).toBe(0);
     expect(decode(replayed.stdout)).toMatchObject({ replayed: true });
-    expect(startCount).toBe(1);
+    expect(starts()).toBe(1);
+  });
+}, 20000);
 
+it("reports an unknown outcome when the connection drops during a flow write", async () => {
+  await withGatedHa(async ({ env: rwEnv }) => {
     const dropPreview = previewSchema.parse(decode((await runCli(["integrations", "flows", "step", "drop_flow"], rwEnv)).stdout)).confirm;
     const dropped = await runCli(["integrations", "flows", "step", "drop_flow", "--execute", "--confirm", dropPreview, "--request-id", "req-drop-1"], rwEnv);
     expect(dropped.code).toBe(7);
     expect(dropped.stdout).toContain("UNKNOWN_OUTCOME");
     expect(dropped.stdout).toContain("integrations list");
     expect(dropped.stdout).toContain("integrations flows resume");
+  });
+}, 20000);
 
+it("runs concurrent flow writes from separate processes", async () => {
+  await withGatedHa(async ({ env: rwEnv }) => {
     const [pA, pB] = await Promise.all([
-      runCli(["integrations", "flows", "start", "example"], rwEnv),
-      runCli(["integrations", "flows", "start", "example"], rwEnv),
+      spawnCli(["integrations", "flows", "start", "example"], rwEnv),
+      spawnCli(["integrations", "flows", "start", "example"], rwEnv),
     ]);
     const tA = previewSchema.parse(decode(pA.stdout)).confirm;
     const tB = previewSchema.parse(decode(pB.stdout)).confirm;
     const [rA, rB] = await Promise.all([
-      runCli(["integrations", "flows", "start", "example", "--execute", "--confirm", tA], rwEnv),
-      runCli(["integrations", "flows", "start", "example", "--execute", "--confirm", tB], rwEnv),
+      spawnCli(["integrations", "flows", "start", "example", "--execute", "--confirm", tA], rwEnv),
+      spawnCli(["integrations", "flows", "start", "example", "--execute", "--confirm", tB], rwEnv),
     ]);
     expect(rA.code, rA.stdout).toBe(0);
     expect(rB.code, rB.stdout).toBe(0);
     const idA = z.object({ details: z.object({ flowId: z.string() }) }).parse(decode(rA.stdout)).details.flowId;
     const idB = z.object({ details: z.object({ flowId: z.string() }) }).parse(decode(rB.stdout)).details.flowId;
     expect(idA).not.toBe(idB);
-  } finally {
-    await ha.close();
-    rmSync(home, { recursive: true, force: true });
-  }
+  });
 }, 20000);
 
 it("redacts echoed short PINs from HA validation errors and writes.log while preserving confirmation tokens and flow IDs", async () => {
@@ -285,14 +318,14 @@ it("redacts echoed short PINs from HA validation errors and writes.log while pre
     });
 
     const args = ["integrations", "flows", "step", flowId, "--secret-env", "pin=MY_SHORT_PIN"];
-    const preview = await runCli(args, env);
+    const preview = await spawnCli(args, env);
     expect(preview.code, preview.stdout).toBe(0);
     const parsedPreview = previewSchema.parse(decode(preview.stdout));
     expect(parsedPreview.confirm.startsWith("1700004829.")).toBe(true);
     expect(preview.stdout).toContain(flowId);
     expect(preview.stdout).toContain("[SECRET env:MY_SHORT_PIN]");
 
-    const failed = await runCli([...args, "--execute", "--confirm", parsedPreview.confirm], env);
+    const failed = await spawnCli([...args, "--execute", "--confirm", parsedPreview.confirm], env);
     expect(failed.code, failed.stdout).toBe(2);
     expect(failed.stdout).toContain("[REDACTED]");
     expect(failed.stdout).not.toContain(shortPin);
@@ -309,7 +342,7 @@ it("redacts echoed short PINs from HA validation errors and writes.log while pre
     expect(String(outcome?.["message"])).toContain("[REDACTED]");
     expect(String(outcome?.["message"])).not.toContain(shortPin);
 
-    const formStep = await runCli([...args, "--execute", "--confirm", parsedPreview.confirm], env);
+    const formStep = await spawnCli([...args, "--execute", "--confirm", parsedPreview.confirm], env);
     expect(formStep.code, formStep.stdout).toBe(0);
     const decodedForm = z.object({
       details: z.object({

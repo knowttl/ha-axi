@@ -5,16 +5,17 @@ import { runStep, STEPS, summarize } from "./gate.ts";
 import { pnpm, type RunResult } from "./run.ts";
 
 type Variant = { dir?: string; files?: Record<string, string>; prepare?: string; expect?: string };
-type Proof = { id: string; script: string; clean: Variant; violations: Variant[] };
+type Proof = { id: string; script: string; clean: Variant; violations: [Variant, ...Variant[]] };
 
 const SNAPSHOT = process.cwd();
+const UNPROVED_STEPS = ["build", "test"];
 
 const lengthFixture = (codeLines: number, withTrivia: boolean): string =>
   Array.from({ length: codeLines }, (_, i) => `export const line${String(i)} = ${String(i)};`)
     .concat(withTrivia ? ["", "// trivia", "/* block", "trivia */", ""] : [])
     .join("\n");
 
-const PROOFS: Proof[] = [
+const PROOFS: [Proof, ...Proof[]] = [
   { id: "TYPE-001", script: "typecheck", clean: { dir: "type-001/clean" }, violations: [{ dir: "type-001/violation", expect: "TS18048" }] },
   { id: "TYPE-002", script: "typecheck", clean: { dir: "type-002/clean" }, violations: [{ dir: "type-002/violation", expect: "TS2322" }] },
   {
@@ -123,6 +124,7 @@ async function proveAll(dependencies: string): Promise<string[]> {
   const failures = PROOFS.filter((proof) => !STEPS.includes(proof.script)).map(
     (proof) => `${proof.id} ${proof.script} is not a pnpm run check step`,
   );
+  for (const step of UNPROVED_STEPS.filter((name) => !STEPS.includes(name))) failures.push(`GATE ${step} is not a pnpm run check step`);
   const baseline = await createBaseline(dependencies);
   const queue = PROOFS.filter((proof) => STEPS.includes(proof.script)).flatMap((proof) => [
     () => proveClean(baseline, dependencies, proof),
@@ -140,7 +142,7 @@ async function main(): Promise<number> {
   if (dependencies === undefined) throw new Error("Expected the dependency path");
   const failures = await proveAll(dependencies);
   for (const failure of failures) process.stdout.write(`RULE_PROOF_FAILED ${failure}\n`);
-  process.stdout.write(`rule-proofs: ${String(PROOFS.length - new Set(failures.map((f) => f.split(" ")[0])).size)}/${String(PROOFS.length)} rules proved\n`);
+  process.stdout.write(`rule-proofs: ${String(PROOFS.filter(({ id }) => !failures.some((failure) => failure.startsWith(id))).length)}/${String(PROOFS.length)} rules proved\n`);
   return failures.length === 0 ? 0 : 1;
 }
 

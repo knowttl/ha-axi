@@ -4,9 +4,10 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { expect, it } from "vitest";
 import { z } from "zod";
-import { startFakeHa } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli, writeProfile } from "./support/run.ts";
+import { isolatedEnv, writeProfile } from "./support/run.ts";
+import { warmCli } from "./support/warm-cli.ts";
 
+const { runCli, startFakeHa } = warmCli();
 const previewSchema = z.object({ confirm: z.string() });
 
 async function execute(args: readonly string[], env: NodeJS.ProcessEnv) {

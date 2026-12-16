@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { expect, it } from "vitest";
-import { startFakeHa } from "./support/fake-ha.ts";
-import { isolatedEnv, runCli } from "./support/run.ts";
+import { isolatedEnv } from "./support/run.ts";
+import { warmCli } from "./support/warm-cli.ts";
+
+const { runCli, startFakeHa } = warmCli();
 
 it("reads integration entries, handlers and discovery flows through the CLI", async () => {
   const home = mkdtempSync(join(tmpdir(), "integrations-"));
@@ -83,7 +85,7 @@ it("caps and filters handlers and validates IDs before credentials", async () =>
     expect(decode(filtered.stdout)).toMatchObject({ count: 1, total: 1, handlers: ["domain_101"] });
     expect(ha.requests.some((request) => request.url === "/api/config/config_entries/flow_handlers?type=helper")).toBe(true);
     for (const bad of ["../bad", "a/b", "a".repeat(129)]) {
-      const invalid = await runCli(["integrations", "subentries", "list", bad], isolatedEnv(home, {}));
+      const invalid = await runCli(["integrations", "subentries", "list", bad], isolatedEnv(home, { NODE_EXTRA_CA_CERTS: ha.caFile }));
       expect(invalid.code, invalid.stdout).toBe(2);
       expect(invalid.stdout).toContain("INVALID_ARGUMENT");
     }
