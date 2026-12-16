@@ -1,7 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { X509Certificate } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { testCertificates } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli as spawnCli, writeProfile } from "./support/run.ts";
 import { virtualClock } from "./support/virtual-clock.ts";
 import { warmCli } from "./support/warm-cli.ts";
@@ -59,6 +61,14 @@ describe("warm CLI worker", () => {
       await expect(runCli(["--version"], isolatedEnv(home, { NODE_EXTRA_CA_CERTS: ha.caFile, ...virtualClock(home).env }))).rejects.toThrow("NODE_OPTIONS");
     } finally {
       await ha.close();
+    }
+  });
+
+  it("uses certificates that stay valid when the host clock is stepped back", () => {
+    const { cert, caFile } = testCertificates(home);
+    const steppedBack = Date.now() - 60_000;
+    for (const pem of [cert, readFileSync(caFile, "utf8")]) {
+      expect(new X509Certificate(pem).validFromDate.getTime()).toBeLessThan(steppedBack);
     }
   });
 });
