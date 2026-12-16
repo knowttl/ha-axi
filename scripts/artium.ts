@@ -12,9 +12,7 @@ function isFile(path: string): boolean {
   }
 }
 
-function checkout(): { path: string } | { missing: string } {
-  const repo = process.env["ARTIUM_AXI_REPO"] ?? "";
-  if (repo === "") return { missing: "ARTIUM_AXI_REPO is not set" };
+function checkout(repo: string): { path: string } | { missing: string } {
   let path: string;
   try {
     path = realpathSync.native(repo);
@@ -26,8 +24,11 @@ function checkout(): { path: string } | { missing: string } {
   return { path };
 }
 
-const repo = checkout();
-if ("path" in repo) {
+const configured = process.env["ARTIUM_AXI_REPO"] ?? "";
+const repo = checkout(configured);
+if (configured === "") {
+  process.stdout.write(`skip artium: ARTIUM_AXI_REPO is not set; this opt-in check runs Artium's pnpm check only when ARTIUM_AXI_REPO names an artium-axi checkout with ${INVENTORY}\n`);
+} else if ("path" in repo) {
   const result = await pnpm(["run", "check"], repo.path);
   process.stdout.write(
     result.code === 0
@@ -36,5 +37,6 @@ if ("path" in repo) {
   );
   process.exitCode = result.code === 0 ? 0 : 1;
 } else {
-  process.stdout.write(`skip artium: ${repo.missing}; this opt-in check runs Artium's pnpm check only when ARTIUM_AXI_REPO names an artium-axi checkout with ${INVENTORY}\n`);
+  process.stdout.write(`FAIL artium\n  ARTIUM_PREREQUISITE_MISSING ${repo.missing}\n`);
+  process.exitCode = 1;
 }

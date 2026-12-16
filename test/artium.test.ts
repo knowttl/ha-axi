@@ -103,12 +103,21 @@ describe("opt-in Artium check", () => {
   };
 
   it.each([
-    ["ARTIUM_AXI_REPO is unset", undefined, "skip artium: ARTIUM_AXI_REPO is not set;"],
-    ["ARTIUM_AXI_REPO is not an artium-axi checkout", "", "skip artium: ARTIUM_AXI_REPO does not point to an artium-axi checkout"],
-    ["the checkout lacks the ha-axi inventory", "package-only", "skip artium: ARTIUM_AXI_REPO has no tools/inventories/ha-axi.json"],
-    ["the package manifest is a directory", "package-directory", "skip artium: ARTIUM_AXI_REPO does not point to an artium-axi checkout"],
-    ["the ha-axi inventory is a directory", "inventory-directory", "skip artium: ARTIUM_AXI_REPO has no tools/inventories/ha-axi.json"],
-  ])("prints a named skip and passes when %s", async (_case, setup, message) => {
+    ["unset", undefined],
+    ["empty", ""],
+  ])("prints a named skip and passes when ARTIUM_AXI_REPO is %s", async (_case, repo) => {
+    const result = await artium(repo);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("skip artium: ARTIUM_AXI_REPO is not set;");
+  });
+
+  it.each([
+    ["ARTIUM_AXI_REPO cannot be resolved", "unresolvable", "ARTIUM_AXI_REPO does not point to an artium-axi checkout (cannot resolve directory)"],
+    ["ARTIUM_AXI_REPO is not an artium-axi checkout", "", "ARTIUM_AXI_REPO does not point to an artium-axi checkout"],
+    ["the checkout lacks the ha-axi inventory", "package-only", "ARTIUM_AXI_REPO has no tools/inventories/ha-axi.json"],
+    ["the package manifest is a directory", "package-directory", "ARTIUM_AXI_REPO does not point to an artium-axi checkout"],
+    ["the ha-axi inventory is a directory", "inventory-directory", "ARTIUM_AXI_REPO has no tools/inventories/ha-axi.json"],
+  ])("fails when %s", async (_case, setup, message) => {
     if (setup === "package-only") writeFileSync(join(dir, "package.json"), "{}");
     if (setup === "package-directory") {
       fakeArtium(3);
@@ -121,9 +130,9 @@ describe("opt-in Artium check", () => {
       rmSync(inventory);
       mkdirSync(inventory);
     }
-    const result = await artium(setup === undefined ? undefined : dir);
-    expect(result.code).toBe(0);
-    expect(result.stdout).toContain(message);
+    const result = await artium(setup === "unresolvable" ? join(dir, "missing") : dir);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain(`ARTIUM_PREREQUISITE_MISSING ${message}`);
   });
 
   it("runs Artium's pnpm check when the prerequisites are present and fails when it fails", async () => {

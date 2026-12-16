@@ -22,11 +22,30 @@ The maintainer's merge gate runs this command and an independent review.
 | Strict TypeScript | `pnpm run typecheck` | `TYPE-001`, `TYPE-002` |
 | ESLint | `pnpm run lint` | `TYPE-003` (static), `TYPE-004` |
 | Package build | `pnpm run build` | packaged `dist/cli.js` compiles |
-| Offline tests | `pnpm run test` | Vitest suite |
+| Offline tests | `pnpm run test` | every Vitest suite (see [suite safeguards](#suite-safeguards)) |
 | Rule-proofs | `pnpm run rule-proofs` | every `TYPE` rule (see [cache behavior](#rule-proofs)) |
 | Opt-in Artium check | `pnpm run check:artium` | Artium's own `pnpm check` (see [prerequisites](#opt-in-artium-check)) |
 
 After a feature's `feature.ts` or `src/core/registry/` changes, run `pnpm run registry:generate` and commit the regenerated `src/generated/registry.ts`, `artium-inventory.json` and `axi-credential.schema.json`; never edit those three files by hand.
+
+## Suite safeguards
+
+The gate enforces these rules itself, through its exit status, with or without Archon.
+There is no test inventory, historical count or minimum count beyond one executed test per suite, so removing tests on purpose needs no approval here and is judged in review.
+
+- The static checks and the build are not test suites; each one must exit zero.
+- A missing or empty `package.json` script, a command that cannot start, or a check killed by a signal fails the gate.
+- Every collected `test/**/*.test.ts` file is a required suite.
+  `scripts/test-suite.ts` runs them all and reports the suite, executed and skipped counts.
+  It fails with `EMPTY_RUN` when no file ran and with `EMPTY_SUITE` when a file executed no test, even beside passing files and even if the Vitest config sets `passWithNoTests`.
+- Any skipped or todo test fails with `UNEXPECTED_SKIP` unless `EXPECTED_SKIPS` in `scripts/test-suite.ts` names it.
+  The only entry is the Windows-only DACL test.
+  An expected skip does not count as an executed test.
+- The rule-proofs are a required suite whose types reject an empty proof list or a proof without a seeded violation.
+  They also fail when the `build` or `test` step, or the check a rule relies on, is no longer a gate step.
+
+`test/false-green.test.ts` proves these rejections through `pnpm run check` in a disposable project.
+`pnpm run test` refuses arguments with `FILTERED_RUN`; for a focused run, use `pnpm exec vitest run <filter>`, which never counts as a pass.
 
 ## Observed validation
 
@@ -64,7 +83,8 @@ The full gate finishes in well under five minutes, so there is no selection code
 ## Opt-in Artium check
 
 `pnpm run check:artium` runs `pnpm check` in a local artium-axi checkout when `ARTIUM_AXI_REPO` points to a directory containing both `package.json` and `tools/inventories/ha-axi.json` as regular files.
-When any of those prerequisites is missing, the step prints `skip artium: <missing prerequisite>` and passes.
+When `ARTIUM_AXI_REPO` is unset or empty, the step prints `skip artium: ARTIUM_AXI_REPO is not set` and passes.
+When it is set but a prerequisite is missing, the step reports `ARTIUM_PREREQUISITE_MISSING` and fails the gate.
 With the onboarding branch checked out and `ARTIUM_AXI_REPO` pointing to it, the step runs Artium's `pnpm check` even before the onboarding PR merges.
 When Artium's check succeeds, the step prints `pass artium: pnpm check in ARTIUM_AXI_REPO`.
 When the prerequisites are present and Artium's check fails, it reports `ARTIUM_CHECK_FAILED` and fails the gate.
