@@ -143,6 +143,14 @@ describe("CRED-007 raw REST output redaction", () => {
     for (const leak of forbidden) expect(result.stdout).not.toContain(leak);
   });
 
+  it("redacts session, auth header, encryption key and PSK fields but keeps ordinary key and session counts", async () => {
+    const body = { session: "ingress-session-42", session_id: "sid-42", auth_header: "Basic aGk6dGhlcmU=", encryption_key: "enc-42", noise_psk: "psk-42", key: "visible-key", sessions: 3 };
+    const ha = await serve({ "GET /api/config": { json: body } });
+    const result = await runCli(["api", "GET", "/api/config"], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toMatchObject({ body: { session: "[REDACTED]", session_id: "[REDACTED]", auth_header: "[REDACTED]", encryption_key: "[REDACTED]", noise_psk: "[REDACTED]", key: "visible-key", sessions: 3 } });
+  });
+
   it("preserves JSON escape boundaries next to token and signature values", async () => {
     const ha = await serve({ "GET /api/states": {
       json: { message: 'camera "/api/image?token=opaque-token" signed "/image?sig=opaque-sig"', keep: true },
@@ -233,6 +241,30 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/api//hassio/backups/abc/download"], "downloads a backup archive"],
     [["GET", "/api/hass%69o/backups/abc/download"], "downloads a backup archive"],
     [["GET", "/api/HASSIO/backups/abc/download/"], "downloads a backup archive"],
+    ...[
+      ["GET", "/api/hassio/snapshots/0123abcd/download"],
+      ["GET", "/api/hassio/core/api/backup/download/0123abcd"],
+      ["GET", "/api/hassio/addons/core_ssh/info"],
+      ["GET", "/api/hassio/services/mqtt"],
+      ["GET", "/api/hassio/discovery/abc"],
+      ["POST", "/api/hassio/ingress/session"],
+      ["POST", "/api/hassio/auth"],
+      ["GET", "/api/hassio/mounts"],
+      ["GET", "/api/hassio/supervisor/info"],
+      ["GET", "/api/hassio/backups/a%2fb/download"],
+      ["GET", "/api/hassio/backups/0123abcd/info/"],
+      ["GET", "/api/HASSIO/core/logs"],
+      ["POST", "/api/hassio/core/logs"],
+      ["GET", "/api/hassio"],
+      ["GET", "/api/hassio_ingress/abc/"],
+      ["POST", "/api/hassio_ingress/abc/start"],
+      ["GET", "/api/hass%69o_ingress/abc/"],
+      ["GET", "/api/backup"],
+      ["DELETE", "/api/backup/abc"],
+      ["GET", "/api/backup/upload"],
+      ["GET", "/api/hacs/repositories"],
+      ["GET", "/api/hacs"],
+    ].map((args): [string[], string] => [args, "outside the checked list, may create or return a credential"]),
     [["GET", "/api/states", "--header", "Authorization: Bearer other"], "--header Authorization is refused"],
     [["GET", "/api/states", "--header", "proxy-authorization: Basic x"], "--header proxy-authorization is refused"],
     [["GET", "/api/states", "--header", "Cookie: a=b"], "--header Cookie is refused"],
@@ -369,11 +401,14 @@ describe("AC-024 raw api write passthrough", () => {
   );
 
   it.each([
-    ["GET", "/api/hassio/supervisor/info"],
-    ["POST", "/api/hassio_ingress/abc/start"],
-    ["GET", "/api/backup"],
-    ["DELETE", "/api/backup/abc"],
-    ["GET", "/api/hacs/repositories"],
+    ["GET", "/api/hassio/core/logs"],
+    ["GET", "/api/hassio/host/logs/boots/-1/follow"],
+    ["GET", "/api/hassio/addons/core_ssh/changelog"],
+    ["GET", "/api/hassio/store/addons/core_ssh/icon"],
+    ["GET", "/api/hassio/backups/0123abcd/info"],
+    ["POST", "/api/hassio/backups/0123abcd/restore/partial"],
+    ["POST", "/api/hassio/backups/new/upload"],
+    ["POST", "/api/backup/upload"],
     ["POST", "/api/services/hassio/addon_start"],
     ["POST", "/api/services/homeassistant/restart"],
   ])("passes %s %s to Home Assistant as a write and returns its refusal", async (method, path) => {

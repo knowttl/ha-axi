@@ -31,7 +31,8 @@ Where this section and older text in the approved pack disagree, this section an
    There is no write grant, no preview and no `--confirm` digest on the raw fallbacks, but every raw write is recorded in `writes.log` with an intent entry before dispatch and an outcome entry after.
    The only refusal of a raw write is an operator-set `HA_AXI_READ_ONLY` with the explicit value `true` (or `1`), which fails with `WRITE_DISABLED` (exit `4`) before any request is sent.
    The dedicated commands keep the approved preview, `--execute --confirm <digest>` and pre-dispatch intent-journal design unchanged.
-   The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, user and auth management, and YAML file edits) stay out of scope: the raw fallbacks still refuse them for reads and writes alike, as a scope boundary rather than a write gate.
+   The v2-deferred families (Supervisor add-ons and OS management, backups, HACS, user and auth management, and YAML file edits) have no dedicated commands.
+   The raw fallbacks send their checked routes and commands and refuse the rest, as described in [the checked lists](#checked-lists-for-the-supervisor-backup-and-hacs-families).
    The former raw grants `api.raw.write` and `ws.raw.write` are removed from the grant vocabulary.
    Raw dangerous-service blocks that are outside deferred families (`homeassistant.restart`, `homeassistant.stop`, `execute_script`) no longer apply to the raw fallbacks.
    See the [`actions.call` grant](#authoritative-write-grant-vocabulary-single-owner) for the dedicated command's separate policy.
@@ -40,7 +41,8 @@ Where this section and older text in the approved pack disagree, this section an
 
 Consequences for the typed contracts:
 
-- `TYPE-002` operation effect is `read`, `write` or `passthrough`; the raw `api` and `ws` commands are `passthrough` and carry no grant ID (implemented in `src/core/registry/types.ts`).
+- `TYPE-002` operation effect is `read`, `write` or `local-write`.
+  The raw `api` and `ws` commands are `write`, carry no grant ID and declare `callEffects` (implemented in `src/core/registry/types.ts`).
 - `TYPE-005` requires a grant ID for every `write` command only; `passthrough` commands are listed in the generated inventory without one.
 - `AC-024` (amended) exercises pre-credential validation, deferred-route refusal, redirects, read-only enforcement and single-dispatch behavior as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - `AC-025` (amended) exercises WebSocket authentication, reply correlation, vendor errors, pre-credential validation, deferred-family refusal, read-only enforcement and single dispatch as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
@@ -66,7 +68,7 @@ Every selected v1 capability ships its reads and documented writes together in t
 ### Dedicated commands deferred to v2
 
 Supervisor add-ons and OS management, backups and HACS have no dedicated commands yet.
-The raw fallbacks pass them to Home Assistant like any other route, and Home Assistant's own permissions decide.
+The raw fallbacks send their checked routes and commands to Home Assistant, whose own permissions decide, and refuse the rest until a decision on credential routes.
 Direct `/config/*.yaml` file edits are not exposed by the HA Core REST or WebSocket APIs.
 
 ### Refused on the raw fallbacks because they can create or return a credential
@@ -74,7 +76,27 @@ Direct `/config/*.yaml` file edits are not exposed by the HA Core REST or WebSoc
 - **Backup archives:** REST `/api/backup/download/*` and `/api/hassio/backups/*/download`, because a backup holds `secrets.yaml`, the auth store and every integration credential.
 - **User and auth management:** WS `auth/*`, `config/auth/*`, `config/auth_provider/*`.
 - **Backup encryption password:** WS `backup/config/*`.
-- **Any Supervisor endpoint:** WS `supervisor/api`, which reaches add-on options, discovery and service credentials, ingress sessions and password resets.
+- **Any Supervisor endpoint:** WS `supervisor/api` and `supervisor/api/*`, which reach add-on options, discovery and service credentials, ingress sessions and password resets.
+- **Ingress:** REST `/api/hassio_ingress/*`, because the path carries an ingress session token.
+
+### Checked lists for the Supervisor, backup and HACS families
+
+These families can carry credentials, so the raw fallbacks send only routes and commands that were checked against the vendor source.
+Everything else in these families is refused with `INVALID_ARGUMENT`, and the error says it may create or return a credential and is waiting for a decision on credential routes.
+Paths are matched after percent-decoding and collapsing repeated slashes.
+Family prefixes are matched case-insensitively, and the checked routes are matched exactly, as Home Assistant does.
+
+- **REST `/api/hassio/*`:** Home Assistant Core proxies only the `PATHS_ADMIN` and `PATHS_NO_AUTH` routes and answers 401 for any other path ([hassio/http.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/hassio/http.py)).
+  The checked list is those routes without backup downloads.
+  `GET` covers `backups/<slug>/info`, the `audio`, `cli`, `core`, `dns`, `host`, `multicast`, `observer` and `supervisor` logs routes, `addons/<slug>/changelog`, `documentation` and `logs`, and add-on `logo` and `icon`.
+  `POST` covers `backups/<slug>/restore/full`, `backups/<slug>/restore/partial` and `backups/new/upload`.
+- **REST `/api/backup/*`:** Home Assistant Core registers only `/api/backup/download/<id>` and `/api/backup/upload` ([backup/http.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/backup/http.py)).
+  Only `POST /api/backup/upload` is sent.
+- **REST `/api/hacs*`:** HACS registers no REST view under `/api/`, so nothing is sent.
+- **WS `supervisor/*` and `hassio/*`:** `supervisor/subscribe`, `supervisor/event`, `hassio/update/addon`, `hassio/update/core`, `hassio/update/config/info` and `hassio/update/config/update` ([hassio/websocket_api.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/hassio/websocket_api.py)).
+  The `supervisor/ingress/*` commands create or check ingress sessions and are refused.
+- **WS `backup/*`:** every command in [backup/websocket.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/backup/websocket.py) except `backup/config/info`, which returns the stored encryption password, and `backup/config/update`, which sets it.
+- **WS `hacs/*`:** every command in [the HACS websocket package](https://github.com/hacs/integration/tree/79c9f2a436a03dc38e5ed91defa1b8421bacd396/custom_components/hacs/websocket) except `hacs/subscribe`, which subscribes to any dispatcher signal the caller names.
 
 ## 3. Live API findings and verification limits
 
@@ -117,7 +139,8 @@ Live discovery against HAOS 18.2 / Core 2026.11.3 (via Cloudflare HTTPS and dire
 
 ### Authoritative write grant vocabulary (single owner)
 
-Every dedicated write command maps to exactly one grant ID checked by `TYPE-005`; the raw `api` and `ws` commands have no grant ID and declare `callEffects` instead:
+Every dedicated write command maps to exactly one grant ID checked by `TYPE-005`.
+The raw `api` and `ws` commands have no grant ID and declare `callEffects` instead:
 
 | Grant ID | Scope | Notes |
 |---|---|---|
@@ -199,7 +222,7 @@ Connection failures before dispatch retain connection guidance.
     Header values accept printable ASCII and tabs.
   - **Credential routes** are matched case-insensitively after percent-decoding and refused for every method.
     These are `/api/backup/download` and `/api/hassio/backups/<slug>/download`, and everything below them.
-    Supervisor, backup, HACS and `hassio` service routes otherwise pass through as writes.
+    Other Supervisor, ingress, backup and HACS routes are sent only when they are on the [checked lists](#checked-lists-for-the-supervisor-backup-and-hacs-families), and `hassio` service routes pass through as writes.
   - **Closed read-safe allowlist** matches the outbound path without percent-decoding it.
     It covers bodyless `GET` on `/api/`, `/api/config`, `/api/states`, `/api/states/*`, `/api/services`, `/api/history/period/*`, `/api/logbook/*`, `/api/calendars` and `/api/calendars/*`, and `POST` on `/api/config/core/check_config` and `/api/template`.
     Each wildcard matches one nonempty path segment.
@@ -214,10 +237,10 @@ Connection failures before dispatch retain connection guidance.
     Responses over 64 MiB fail with `UPSTREAM_ERROR` before emitting a body.
 - **`ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>]`**
   - Transport owns and reserves envelope fields `id` and `type`; caller payloads containing `id` or `type` are rejected with `INVALID_ARGUMENT`.
-  - **Refused for reads and writes because they can create or return a credential:** `supervisor/api`, `auth/*`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*`.
-    Other `hassio/*`, `supervisor/*`, `backup/*` and `hacs/*` commands, and `call_service` for the `hassio` domain, pass through as writes.
+  - **Refused for reads and writes because they can create or return a credential:** `supervisor/api`, `supervisor/api/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*`.
+    Other `supervisor/*`, `hassio/*`, `backup/*` and `hacs/*` commands are sent as writes only when they are on the [checked lists](#checked-lists-for-the-supervisor-backup-and-hacs-families), and `call_service` for the `hassio` domain passes through as a write.
   - **Guardrail note (also documented in Artium `docs/safety.md`):** Under the passthrough policy the raw fallbacks are not a safety boundary: a full HA admin token can perform any in-scope write through them, and the only operator control is `HA_AXI_READ_ONLY=true`. The credential refusal keeps stored credentials out of agent output, and is not a write boundary, because stored scripts and automations can still invoke services indirectly.
-  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only).
+  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `config_entries/get_single`, `config_entries/flow/progress`, `config_entries/subentries/list`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only).
   - Command types must be nonempty, and the optional payload must be one UTF-8 JSON object.
     Refused families match bare names and slash-prefixed descendants case-insensitively.
     All of these checks run before credentials are resolved.
@@ -233,6 +256,8 @@ Connection failures before dispatch retain connection guidance.
     An invalid or oversized reply to a dispatched write also carries the unknown-outcome hint.
 - **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
   The shared redactor treats `webhook_id` as a secret-named field, including in automation configs, previews and trace results.
+  It also treats `session`, names ending in `session_id` or `session_key`, `auth_header`, `encryption_key` and names ending in `psk` as secret-named fields.
+  A bare `key` is not secret-named, because Lovelace cards, selectors and registries use it for ordinary data.
   It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
   This includes signed URLs with query delimiters percent-encoded at the same depth, up to eight encoding levels deep, and the same redaction applies to `writes.log`.
   See the [credential contract](https://github.com/knowttl/brytton/blob/14ca0f54abc4ecdbfd23180b80181842cdb123c9/projects/ha-axi/api-evidence/credentials.md) for redaction requirements.
@@ -262,7 +287,9 @@ The raw `ws` command follows the [passthrough result contract](#raw-api-fallback
 - The [held Artium onboarding](implementation-plan.md#s1f---cross-repo-artium-admission-and-hosted-verification-400-loc) implements the host adapter.
   The adapter blocks `--config`, `--profile`, `--header` and the inventory's blocked commands, restricts profiles to the hosted schema, strips caller-supplied `writes` and injects host-authorized `writes`.
   It uses `ha-axi doctor` as the fixed credential test.
-- **Hosted raw passthrough:** The generated inventory marks `api` and `ws` as `write` with no grant ID and a `callEffects` object that lists the calls that are reads; Artium runs them with `HA_AXI_READ_ONLY=true` unless its own host policy authorizes a write-capable invocation, in which case it sets `HA_AXI_READ_ONLY=false`.
+- **Hosted raw passthrough:** The generated inventory marks `api` and `ws` as `write` with no grant ID and a `callEffects` object that lists the calls that are reads.
+  Artium runs them with `HA_AXI_READ_ONLY=true` unless its own host policy authorizes a write-capable invocation.
+  In that case it sets `HA_AXI_READ_ONLY=false`.
 - **Hosted inputs, bounds & cancellation:** File inputs (`--body-file`, `--payload-file`) are materialized by Artium inside the per-call private `TMPDIR`/`HOME` (any path outside is rejected); `--stdin` is size-bounded; stdout/stderr enforce Artium output bounds; mid-write cancellation sends `SIGTERM` after the pre-dispatch `intent` journal is on disk, leaving the recoverable intent entry intact after per-call temp cleanup.
 
 ## 6. Complete operation and acceptance-case coverage map

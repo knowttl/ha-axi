@@ -8,8 +8,8 @@ export const feature = {
       name: "actions call",
       effect: "write",
       grantId: "actions.call",
-      summary: "Call any action with an optional target and data, reading back targeted entities; Home Assistant decides which actions the account may call",
+      summary: "Call any action with an optional target and data, reading back targeted entities. Home Assistant decides which actions the account may call",
     },
-    { name: "events fire", effect: "write", grantId: "events.fire", summary: "Fire an event with optional event data; Home Assistant decides whether the account may fire it and only acknowledges it" },
+    { name: "events fire", effect: "write", grantId: "events.fire", summary: "Fire an event with optional event data. Home Assistant decides whether the account may fire it and only acknowledges it" },
   ],
 } satisfies FeatureDefinition;

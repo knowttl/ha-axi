@@ -122,9 +122,11 @@ describe("AC-025 raw ws write passthrough", () => {
 
   it.each([
     ["supervisor/subscribe", {}],
-    ["hassio/addon/info", {}],
+    ["hassio/update/config/info", {}],
     ["backup/info", {}],
+    ["backup/details", { backup_id: "0123abcd" }],
     ["hacs/repositories/list", {}],
+    ["hacs/info", {}],
     ["call_service", { domain: "hassio", service: "addon_start" }],
     ["call_service", { domain: "homeassistant", service: "restart" }],
   ])("sends %s %j as a write and returns Home Assistant's refusal", async (type, payload) => {
@@ -196,6 +198,15 @@ describe("AC-025 raw ws request validation", () => {
     ["config/auth_provider/homeassistant/create", {}, "can create or return a credential"],
     ["backup/config/info", {}, "can create or return a credential"],
     ["backup/config/update", {}, "can create or return a credential"],
+    ["supervisor/api/addons", {}, "can create or return a credential"],
+    ["supervisor/ingress/session", {}, "outside the checked supervisor command list"],
+    ["supervisor/ingress/validate_session", {}, "outside the checked supervisor command list"],
+    ["supervisor/ingress/info", {}, "outside the checked supervisor command list"],
+    ["supervisor", {}, "outside the checked supervisor command list"],
+    ["hassio/addon/info", {}, "outside the checked hassio command list"],
+    ["backup/unknown", {}, "outside the checked backup command list"],
+    ["hacs/subscribe", { signal: "hacs_dispatch" }, "outside the checked hacs command list"],
+    ["hacs/config", {}, "outside the checked hacs command list"],
     ["", {}, "Command type must not be empty"],
   ])("refuses %s %j before resolving credentials", async (type, payload, message) => {
     const ha = await serve({});

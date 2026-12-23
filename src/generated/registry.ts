@@ -14,13 +14,13 @@ export const registry: Registry = {
           "name": "actions call",
           "effect": "write",
           "grantId": "actions.call",
-          "summary": "Call any action with an optional target and data, reading back targeted entities; Home Assistant decides which actions the account may call"
+          "summary": "Call any action with an optional target and data, reading back targeted entities. Home Assistant decides which actions the account may call"
         },
         {
           "name": "events fire",
           "effect": "write",
           "grantId": "events.fire",
-          "summary": "Fire an event with optional event data; Home Assistant decides whether the account may fire it and only acknowledges it"
+          "summary": "Fire an event with optional event data. Home Assistant decides whether the account may fire it and only acknowledges it"
         }
       ]
     },
@@ -357,7 +357,7 @@ export const registry: Registry = {
             ],
             "otherwise": "write"
           },
-          "summary": "Send a REST request under /api/; reads are the listed GET and POST routes, every other call is a write that passes through unless HA_AXI_READ_ONLY=true, and backup downloads are refused"
+          "summary": "Send a REST request under /api/. Reads are the listed GET and POST routes. Every other call is a write that passes through unless HA_AXI_READ_ONLY=true. Supervisor routes outside a checked list, ingress and backup downloads are refused because they may return a credential"
         },
         {
           "name": "ws",
@@ -402,7 +402,7 @@ export const registry: Registry = {
             ],
             "otherwise": "write"
           },
-          "summary": "Send a WebSocket command; reads are the listed command types, every other command is a write that passes through unless HA_AXI_READ_ONLY=true, and commands that can return a credential are refused"
+          "summary": "Send a WebSocket command. Reads are the listed command types. Every other command is a write that passes through unless HA_AXI_READ_ONLY=true. Commands that can return a credential are refused"
         }
       ]
     },
