@@ -84,7 +84,7 @@ function redactTextFields(text: string): string {
     const value = quote === '"' ? plainValue : escapedValue;
     value.lastIndex = start;
     const closing = value.exec(text)?.[1] ?? "";
-    if (!holdsSecret(key, text.slice(start, value.lastIndex - closing.length).replace(/\\+(?:\/|u002f)/gi, "/"))) continue;
+    if (!holdsSecret(key, text.slice(start, value.lastIndex - closing.length).replace(/(?<!\\)\\+(?:\/|u002f)/gi, "/"))) continue;
     result += text.slice(end, start) + REDACTED + closing;
     end = value.lastIndex;
     field.lastIndex = end;

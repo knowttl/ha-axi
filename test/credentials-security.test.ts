@@ -47,6 +47,13 @@ function recordingAcl(options: { failOnFile?: boolean; verified?: boolean; repar
 }
 
 describe("CRED-007 core redaction", () => {
+  it("reads a long run of backslashes in a session field in linear time", () => {
+    const text = `{"session":"${"\\".repeat(120_000)}x"}`;
+    const started = performance.now();
+    expect(new Redactor().text(text)).toBe(text);
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
   it("removes registered tokens in raw, JSON-escaped and URL-encoded form and pattern secrets", () => {
     const redactor = new Redactor();
     const canary = 'canary"tok/en+7';
