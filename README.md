@@ -21,6 +21,7 @@ Unit `S5` adds the [registries commands](skills/ha-axi/SKILL.md#commands) for li
 Unit `S6` adds the [helpers commands](skills/ha-axi/SKILL.md#commands) for listing helpers of all nine types and the dedicated `helpers create`, `update` and `delete` writes, with read-modify-write updates and `--clear-<field>`.
 Unit `S7` adds the [dashboards commands](skills/ha-axi/SKILL.md#commands) for listing dashboards, reading `views` and `strategy` configs and resources, and the dedicated `dashboards create`, `update`, `save` and `delete` writes, with a `--replace-strategy` guard on save.
 Unit `S8` (standalone half) is accepted by the owner and recorded in the [live commissioning record](docs/commissioning/s8-standalone-live.md); live commissioning runs route through the safety-enforcing harness in `scripts/live-commissioning.ts`, and the Artium half is still open.
+v2.0 adds the [integrations commands](skills/ha-axi/SKILL.md#commands) for integration config, options and subentry flows and entry lifecycle writes, built from the [v2 implementation plan](docs/plan-v2.md) and recorded in the [disposable-container commissioning record](docs/commissioning/v2-config-flows-disposable.md).
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 
@@ -107,6 +108,7 @@ Do not edit `CHANGELOG.md` or the version in `package.json` by hand.
 
 - [Design](docs/design/design.md), including the 2026-11-30 amendments (public MIT repository, raw passthrough policy, WSL development).
 - [Implementation plan](docs/design/implementation-plan.md).
+- [v2 integration config flows design](docs/design/v2-config-flows.md) and [implementation plan](docs/plan-v2.md).
 - [Testing policy](docs/testing.md).
 - [Packaged agent skill](skills/ha-axi/SKILL.md).
 

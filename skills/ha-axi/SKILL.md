@@ -1,6 +1,6 @@
 ---
 name: ha-axi
-description: Manage a Home Assistant OS instance from the command line through the ha-axi AXI CLI. Use when an agent needs to inspect or administer Home Assistant core, states, actions, automations, scripts, scenes, registries, helpers or dashboards.
+description: Manage a Home Assistant OS instance from the command line through the ha-axi AXI CLI. Use when an agent needs to inspect or administer Home Assistant core, states, actions, automations, scripts, scenes, registries, helpers, dashboards or integrations.
 ---
 
 # ha-axi
