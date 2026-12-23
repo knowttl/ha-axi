@@ -15,7 +15,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Recent warning rows report the log group's `lastOccurred` time and a `messageSample` from the group.
   It counts warning, error and critical log entries together and shows up to three of the most recent entries.
   The suggested commands that contact Home Assistant retain any explicit profile and config selections.
-- `ha-axi help` (or `ha-axi --help`): list every command with its effect (`read`, `write` or `passthrough`).
+- `ha-axi help` (or `ha-axi --help`): list every command with its effect (`read`, `write` or `local-write`). `api` and `ws` are `write`, and the inventory's `callEffects` lists the calls that are reads.
 - `ha-axi --version`: print the installed version.
 - `ha-axi auth status [--profile <name>] [--config <path>]`: show the selected profile, how it was selected, the origin, the token source (`env:<VAR>` or `file:<path>`), file protection, read-only state and write grants. It resolves the token but never prints it.
 - `ha-axi profile list [--config <path>]`: list the profiles in `config.json`.
@@ -133,12 +133,10 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   An observed change to any entity's state or attributes returns `executed_verified`.
   If no change was observed or there are no entity IDs, the command returns `executed_unverified`.
   `--return-response` asks Home Assistant for the action's response data and prints it as `details.response`.
-  `hassio` actions, `homeassistant.restart` and `homeassistant.stop` return `WRITE_DISABLED` in any letter case before credentials are resolved, including on preview.
-- `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post a custom event with the optional JSON object as event data.
+  Any action is sent, including `hassio` actions, `homeassistant.restart` and `homeassistant.stop`, and Home Assistant decides whether the account may call it. Its refusal returns `FORBIDDEN`.
+- `ha-axi events fire <event_type> [--payload-file <path> | --stdin]` (grant `events.fire`): post an event with the optional JSON object as event data.
   Event names must be 1 to 64 characters, excluding `.` and `..`, and are encoded as one REST path segment.
-  Reserved names return `WRITE_DISABLED` before credentials are resolved, including on preview.
-  This covers the `*` wildcard, names starting with `homeassistant_`, names ending in `_registry_updated`, and specific core events such as `state_changed` and `call_service`.
-  Integration event names such as `timer.finished` are allowed when they pass these checks.
+  Home Assistant decides whether the account may fire the event, and its refusal returns `FORBIDDEN`.
   An acknowledgement returns `executed_unverified` and shows the Home Assistant message as `details.message`.
 - `ha-axi automations create <id> (--payload-file <path> | --stdin)` (grant `automations.write`): store the JSON object as a new UI automation config under `<id>`.
   The payload may omit `id`, and a different `id` returns `INVALID_ARGUMENT`.
@@ -212,6 +210,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi dashboards delete --url-path <path>` (grant `dashboards.delete`) previews the dashboard with `after: null` and returns `executed_verified` when the dashboard list no longer has it, or `READBACK_MISMATCH` when it does.
 - `ha-axi api <METHOD> <path> [--query <key>=<value>]... [--header <name>:<value>]... [--body-file <path> | --stdin] [--max-bytes <n>] [--timeout <ms>] [--request-id <id>] [--profile <name>] [--config <path>]`: send a raw REST request under `/api/` and print the HTTP status and redacted vendor body; raw writes are recorded in the write journal and print an `entryId`.
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--request-id <id>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`; raw writes are recorded in the write journal and print an `entryId`.
+  Supervisor, backup, HACS and `hassio` calls are sent like any other write, and Home Assistant's own permissions decide.
+  Calls that can create or return a credential are refused: backup archive downloads, `supervisor/api`, `auth/*`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
 

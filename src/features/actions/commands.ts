@@ -11,27 +11,6 @@ import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../..
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
 const SELECTOR_UNICODE_SPACE = /\p{White_Space}/u;
-const DENIED_EVENTS = new Set([
-  "*",
-  "call_service",
-  "component_loaded",
-  "core_config_updated",
-  "labs_updated",
-  "logbook_entry",
-  "logging_changed",
-  "lovelace_updated",
-  "panels_updated",
-  "recorder_5min_statistics_generated",
-  "recorder_hourly_statistics_generated",
-  "service_registered",
-  "service_removed",
-  "shopping_list_updated",
-  "state_changed",
-  "state_reported",
-  "themes_updated",
-]);
-const DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
-const DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
 
@@ -163,11 +142,6 @@ function action(raw: string): { readonly domain: string; readonly service: strin
   if (rest.length > 0 || !isDomain(domain) || !SLUG.test(service)) {
     throw new AxiError("INVALID_ARGUMENT", "<action> must be <domain>.<action>, such as light.turn_on");
   }
-  if (DENIED_DOMAINS.has(domain) || DENIED_ACTIONS.has(name)) {
-    throw new AxiError("WRITE_DISABLED", `${name} is refused: ha-axi actions call never sends hassio actions, homeassistant.restart or homeassistant.stop; nothing was sent`, [
-      "Restart or stop Home Assistant from its own interface",
-    ]);
-  }
   return { domain, service };
 }
 
@@ -235,9 +209,6 @@ const eventsFire: Handler = async (args, context) => {
   const eventType = positionals[0] ?? "";
   if (eventType === "" || Array.from(eventType).length > 64 || eventType === "." || eventType === "..") {
     throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 characters and cannot be . or ..");
-  }
-  if (eventType.startsWith("homeassistant_") || eventType.endsWith("_registry_updated") || DENIED_EVENTS.has(eventType)) {
-    throw new AxiError("WRITE_DISABLED", `${eventType} is reserved by Home Assistant; nothing was sent`);
   }
   const data = (await payload(values, context.stdin)) ?? {};
   const write = open(values, context);

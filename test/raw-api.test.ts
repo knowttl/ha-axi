@@ -226,17 +226,13 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/auth/token"], "is not under /api/"],
     [["BAD METHOD", "/api/states"], "Method must be a valid HTTP token"],
     [["connect", "/api/states"], "CONNECT is unavailable"],
-    [["GET", "/api/hassio/supervisor/info"], "deferred to v2"],
-    [["POST", "/api/hassio_ingress/abc/start"], "deferred to v2"],
-    [["GET", "/api/backup"], "deferred to v2"],
-    [["DELETE", "/api/backup/abc"], "deferred to v2"],
-    [["GET", "/api/hacs/repositories"], "deferred to v2"],
-    [["POST", "/api/services/hassio/addon_start"], "deferred to v2"],
-    [["GET", "/api/services/hassio/"], "deferred to v2"],
-    [["POST", "/api/services/hass%2569o/percent%25"], "deferred to v2"],
-    [["GET", "/api/HASSIO/info"], "deferred to v2"],
-    [["GET", "/api//hassio/info"], "deferred to v2"],
-    [["GET", "/api/hass%69o/info"], "deferred to v2"],
+    [["GET", "/api/backup/download/abc"], "downloads a backup archive"],
+    [["GET", "/api/BACKUP/download/abc?agent_id=hassio.local"], "contains ?"],
+    [["GET", "/api/backup/download/abc", "--query", "agent_id=hassio.local"], "downloads a backup archive"],
+    [["GET", "/api/hassio/backups/abc/download"], "downloads a backup archive"],
+    [["GET", "/api//hassio/backups/abc/download"], "downloads a backup archive"],
+    [["GET", "/api/hass%69o/backups/abc/download"], "downloads a backup archive"],
+    [["GET", "/api/HASSIO/backups/abc/download/"], "downloads a backup archive"],
     [["GET", "/api/states", "--header", "Authorization: Bearer other"], "--header Authorization is refused"],
     [["GET", "/api/states", "--header", "proxy-authorization: Basic x"], "--header proxy-authorization is refused"],
     [["GET", "/api/states", "--header", "Cookie: a=b"], "--header Cookie is refused"],
@@ -371,6 +367,26 @@ describe("AC-024 raw api write passthrough", () => {
       ]);
     },
   );
+
+  it.each([
+    ["GET", "/api/hassio/supervisor/info"],
+    ["POST", "/api/hassio_ingress/abc/start"],
+    ["GET", "/api/backup"],
+    ["DELETE", "/api/backup/abc"],
+    ["GET", "/api/hacs/repositories"],
+    ["POST", "/api/services/hassio/addon_start"],
+    ["POST", "/api/services/homeassistant/restart"],
+  ])("passes %s %s to Home Assistant as a write and returns its refusal", async (method, path) => {
+    const ha = await serve({ [`${method} ${path}`]: { status: 403, json: { message: "Unauthorized" } } });
+    const refused = await runCli(["api", method, path], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    expect(refused.code).toBe(4);
+    expect(refused.stdout).toContain("code: WRITE_DISABLED");
+    expect(ha.requests).toEqual([]);
+    const result = await runCli(["api", method, path], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({ request: `${method} ${path}`, status: 403, entryId: ENTRY_ID, body: { message: "Unauthorized" } });
+    expect(ha.requests.map((request) => [request.method, request.url])).toEqual([[method, path]]);
+  });
 
   it.each(["/api/services/hassio", "/api/percent%25"])("passes through the exact route %s", async (path) => {
     const ha = await serve({});

@@ -120,6 +120,25 @@ describe("AC-025 raw ws reads", () => {
 describe("AC-025 raw ws write passthrough", () => {
   const service = { domain: "light", service: "turn_on", target: { entity_id: "light.porch" } };
 
+  it.each([
+    ["supervisor/subscribe", {}],
+    ["hassio/addon/info", {}],
+    ["backup/info", {}],
+    ["hacs/repositories/list", {}],
+    ["call_service", { domain: "hassio", service: "addon_start" }],
+    ["call_service", { domain: "homeassistant", service: "restart" }],
+  ])("sends %s %j as a write and returns Home Assistant's refusal", async (type, payload) => {
+    const ha = await serve({ [type]: { frames: (id) => [{ id, type: "result", success: false, error: { code: "unauthorized", message: "Unauthorized" } }] } });
+    const refused = await runCli(["ws", type, "--stdin"], env(ha, { HA_AXI_READ_ONLY: "true" }), JSON.stringify(payload));
+    expect(refused.code).toBe(4);
+    expect(refused.stdout).toContain("code: WRITE_DISABLED");
+    expect(ha.messages).toEqual([]);
+    const run = await runCli(["ws", type, "--stdin"], env(ha), JSON.stringify(payload));
+    expect(run.code).toBe(0);
+    expect(decode(run.stdout)).toEqual({ command: type, success: false, entryId: ENTRY_ID, error: { code: "unauthorized", message: "Unauthorized" } });
+    expect(commands(ha)).toEqual([{ ...payload, id: 1, type }]);
+  });
+
   it.each(["--stdin", "--payload-file"])("sends a write once with no preview or confirmation (%s)", async (source) => {
     const ha = await serve({ call_service: { frames: (id) => [{ ...CALL_SERVICE, id }] } });
     const file = join(home, "payload.json");
@@ -169,16 +188,14 @@ describe("AC-025 raw ws request validation", () => {
   it.each([
     ["get_states", { id: 7 }, "Payload field id is reserved"],
     ["get_states", { type: "call_service" }, "Payload field type is reserved"],
-    ["hassio/addon/info", {}, "deferred to v2"],
-    ["HASSIO/info", {}, "deferred to v2"],
-    ["supervisor/api", {}, "deferred to v2"],
-    ["auth/current_user", {}, "deferred to v2"],
-    ["config/auth/list", {}, "deferred to v2"],
-    ["config/auth_provider/homeassistant/create", {}, "deferred to v2"],
-    ["backup/info", {}, "deferred to v2"],
-    ["hacs/repositories/list", {}, "deferred to v2"],
-    ["call_service", { domain: "hassio", service: "addon_start" }, "deferred to v2"],
-    ["CALL_SERVICE", { domain: "HaSsIo", service: "addon_stop" }, "deferred to v2"],
+    ["supervisor/api", { endpoint: "/addons/core_mosquitto/info", method: "get" }, "can create or return a credential"],
+    ["SUPERVISOR/API", {}, "can create or return a credential"],
+    ["auth/current_user", {}, "can create or return a credential"],
+    ["auth/long_lived_access_token", {}, "can create or return a credential"],
+    ["config/auth/list", {}, "can create or return a credential"],
+    ["config/auth_provider/homeassistant/create", {}, "can create or return a credential"],
+    ["backup/config/info", {}, "can create or return a credential"],
+    ["backup/config/update", {}, "can create or return a credential"],
     ["", {}, "Command type must not be empty"],
   ])("refuses %s %j before resolving credentials", async (type, payload, message) => {
     const ha = await serve({});

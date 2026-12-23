@@ -88,6 +88,9 @@ echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call li
 See the [command reference](skills/ha-axi/SKILL.md#commands) for payloads and readback outcomes, including automation config writes.
 The [packaged agent skill](skills/ha-axi/SKILL.md#credentials) explains profile selection, credential paths and the standalone LAN HTTP option.
 The [raw fallback contract](docs/design/design.md#raw-api-fallbacks-passthrough-policy-single-classifier) explains which `api` and `ws` calls can write and how to enable read-only mode.
+In `artium-inventory.json`, every command is `read`, `write` or `local-write`.
+`api` and `ws` are `write`, and their `callEffects` lists the calls that are reads: a bodyless `GET` whose path matches `pathPattern` after `/api/` is prefixed and repeated slashes are collapsed, a `POST` to one of `paths`, or a WebSocket command in `types`.
+Every other call is a write.
 
 Use `node dist/cli.js writes pending` to find writes that need reconciliation, then run `node dist/cli.js writes status <entryId>` for the entry and its guidance.
 See the [write journal inspection contract](docs/design/design.md#write-journal-inspection).

@@ -468,13 +468,18 @@ describe("AC-010 actions call", () => {
     expect(journal()).toEqual(["intent", "failed"]);
   });
 
-  it.each(["homeassistant.restart", "HomeAssistant.Stop", "hassio.addon_stop"])("hard-denies %s before credentials or requests", async (name) => {
-    const ha = await serve({});
-    for (const flags of [[], ["--execute", "--confirm", `${String(Math.floor(Date.now() / 1000))}.${"0".repeat(64)}`]]) {
-      const run = await runCli(["actions", "call", name, ...flags], env(ha, { HA_AXI_TOKEN: "" }));
-      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "WRITE_DISABLED"]);
-    }
-    expect([ha.requests, ha.messages]).toEqual([[], []]);
+  it.each([
+    ["homeassistant.restart", "homeassistant", "restart"],
+    ["HomeAssistant.Stop", "homeassistant", "stop"],
+    ["hassio.addon_stop", "hassio", "addon_stop"],
+  ])("sends %s once and returns Home Assistant's refusal", async (name, domain, service) => {
+    const error = { code: "unauthorized", message: "Unauthorized" };
+    const ha = await serve({}, { call_service: { frames: (id) => [{ id, type: "result", success: false, error }] } });
+    const { run, output } = await previewThenExecute(["actions", "call", name], ha);
+    expect([run.code, errorOutput.parse(output).error.code]).toEqual([3, "FORBIDDEN"]);
+    expect(errorOutput.parse(output).error.message).toContain("Unauthorized");
+    expect(calls(ha)).toEqual([{ id: 1, type: "call_service", domain, service }]);
+    expect(journal()).toEqual(["intent", "failed"]);
   });
 });
 
@@ -622,14 +627,13 @@ describe("AC-028 events fire", () => {
     expect(ha.requests).toEqual([]);
   });
 
-  it.each(["*", "homeassistant_close", "state_changed", "state_reported", "logging_changed", "device_registry_updated"])("refuses reserved event %s before credentials or requests", async (eventType) => {
-    const ha = await serve({});
-    const args = ["events", "fire", eventType];
-    for (const flags of [[], ["--execute"]]) {
-      const run = await runCli([...args, ...flags], env(ha, { HA_AXI_TOKEN: "" }));
-      expect([run.code, errorOutput.parse(decode(run.stdout)).error.code]).toEqual([4, "WRITE_DISABLED"]);
-    }
-    expect(ha.requests).toEqual([]);
+  it.each(["*", "homeassistant_close", "call_service", "state_changed", "device_registry_updated"])("sends event %s once and returns Home Assistant's refusal", async (eventType) => {
+    const path = `/api/events/${encodeURIComponent(eventType)}`;
+    const ha = await serve({ [`POST ${path}`]: { status: 403, json: { message: "Forbidden" } } });
+    const { run, output } = await previewThenExecute(["events", "fire", eventType], ha);
+    expect([run.code, errorOutput.parse(output).error.code]).toEqual([3, "FORBIDDEN"]);
+    expect(ha.requests.map((request) => [request.method, request.url])).toEqual([["POST", path]]);
+    expect(journal()).toEqual(["intent", "failed"]);
   });
 });
 
