@@ -47,11 +47,26 @@ function recordingAcl(options: { failOnFile?: boolean; verified?: boolean; repar
 }
 
 describe("CRED-007 core redaction", () => {
-  it("reads a long run of backslashes in a session field in linear time", () => {
-    const text = `{"session":"${"\\".repeat(120_000)}x"}`;
+  it.each([
+    ["backslashes in a session field", '{"session":"', "\\"],
+    ["dotted names", "", "a."],
+    ["dashed token starts", "", "eyJ-"],
+    ["private key headers without an end", "", "-----BEGIN A-----"],
+    ["escaped question marks", "", "\\\\u003f"],
+    ["escaped ampersands", "", "\\\\u0026a"],
+  ])("reads a long run of %s in linear time", (_, prefix, unit) => {
+    const text = `${prefix}${unit.repeat(Math.ceil(400_000 / unit.length))}x"}`;
     const started = performance.now();
     expect(new Redactor().text(text)).toBe(text);
     expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("masks a private key block, a token after a dash and a URL password after masked text", () => {
+    const redactor = new Redactor();
+    expect(redactor.text("a-----BEGIN A----------BEGIN B-----k-----END B-----z-----BEGIN C-----")).toBe("a[REDACTED]z-----BEGIN C-----");
+    expect(redactor.text("eyJa-eyJb eyJa.eyJb x-eyJa.b.c.d eyJa")).toBe("eyJa-eyJb eyJa.eyJb x-[REDACTED].d eyJa");
+    expect(redactor.text("Bearer https://user:pw@host")).toBe("Bearer [REDACTED]://user:[REDACTED]@host");
+    expect(redactor.text(String.raw`\\u0026#38;token=abc \\u003fa\u003ftoken=abc`)).toBe(String.raw`\\u0026#38;token=[REDACTED] \\u003fa\u003ftoken=[REDACTED]`);
   });
 
   it("removes registered tokens in raw, JSON-escaped and URL-encoded form and pattern secrets", () => {

@@ -11,22 +11,43 @@ const TOKEN_LIKE = /^[\w.~+/=-]{16,}$/;
 const SECRET_QUERY_KEY = /^(?:sig|key)$|signature|token|secret|passw|credential|api_?key|access_?key/i;
 
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
-  [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, REDACTED],
-  [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
-  [/\b([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s/@:"'\\]*):[^\s/"'\\]+@/gi, `$1:${REDACTED}@`],
+  [/(:(?:\\?\/){2}[^\s/@:"'\\]*):[^\s/"'\\]+@/g, `$1:${REDACTED}@`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
 ];
 
 const holdsSecret = (key: string, value: unknown): boolean =>
   SECRET_KEY.test(key) || (SESSION_KEY.test(key) && typeof value === "string" && TOKEN_LIKE.test(value));
 
+function redactPemBlocks(text: string): string {
+  const begin = /-----BEGIN [A-Z0-9 ]+-----/g;
+  const close = /-----END [A-Z0-9 ]+-----/g;
+  let result = "";
+  let end = 0;
+  for (let match = begin.exec(text); match !== null; match = begin.exec(text)) {
+    close.lastIndex = begin.lastIndex;
+    if (!close.test(text)) break;
+    result += text.slice(end, match.index) + REDACTED;
+    end = begin.lastIndex = close.lastIndex;
+  }
+  return result + text.slice(end);
+}
+
+function redactJwts(text: string): string {
+  return text.replace(/\beyJ[\w-]+(\.[\w-]+\.[\w-]+)?/g, (run, rest?: string) => (rest === undefined ? run : REDACTED));
+}
+
 function redactQueryValues(text: string): string {
-  const parameter = /(?:\?|\\u003f|(?:&|\\u0026)(?:amp;|#0*38;|#x0*26;)?)((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(?:=|\\u003d)/gi;
+  const parameter = /(?:\?|\\u003f|(?:&|\\u0026)(?:amp;|#0*38;|#x0*26;)?)((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(=|\\u003d)?/gi;
   const valuePart = /[^&#\s"'<>\\]+|&#(?!0*38;)\d+;|&#x(?!0*26;)[\da-f]+;|\\+(?:\/|u(?!(?:000[9a-d]|002[02367]|003[ce]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4})/iy;
   let result = "";
   let end = 0;
   for (let match = parameter.exec(text); match !== null; match = parameter.exec(text)) {
+    if (match[2] === undefined) {
+      // Another escaped separator can only follow at the end of this name.
+      parameter.lastIndex = Math.max(match.index + 1, parameter.lastIndex - "\\u0026".length);
+      continue;
+    }
     const name = (match[1] ?? "").replace(/\\u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
     if (!SECRET_QUERY_KEY.test(decodePercentEscapes(name))) continue;
     const start = parameter.lastIndex;
@@ -57,7 +78,11 @@ function redactEncodedQueryValues(text: string): string {
     const nameEnd = nextMatch(ENCODED_NAME_END, text, nameStart);
     if (nameEnd.index === nameStart || nameEnd.match.toLowerCase() !== `%${match[1] ?? ""}3d`) continue;
     let name = text.slice(nameStart, nameEnd.index);
-    for (let depth = 0; depth <= MAX_URL_NESTING && name.includes("%"); depth++) name = decodePercentEscapes(name);
+    for (let depth = 0; depth <= MAX_URL_NESTING && name.includes("%"); depth++) {
+      const decoded = decodePercentEscapes(name);
+      if (decoded === name) break;
+      name = decoded;
+    }
     if (!SECRET_QUERY_KEY.test(name)) continue;
     const start = nameEnd.index + nameEnd.match.length;
     const valueEnd = nextMatch(ENCODED_VALUE_END, text, start).index;
@@ -127,6 +152,7 @@ export class Redactor {
     let result = value;
     const secrets = includeShort ? [...this.#secrets, ...this.#shortSecrets] : [...this.#secrets];
     for (const secret of secrets.sort((a, b) => b.length - a.length)) result = result.split(secret).join(REDACTED);
+    result = redactJwts(redactPemBlocks(result));
     for (const [pattern, replacement] of PATTERNS) result = result.replace(pattern, replacement);
     return redactEncodedQueryValues(redactQueryValues(result));
   }
