@@ -14,9 +14,12 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, REDACTED],
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
-  [/\b([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s/@:"'\\]*):[^\s/@"'\\]+@/gi, `$1:${REDACTED}@`],
+  [/\b([a-z][a-z\d+.-]*:(?:\\?\/){2}(?!\[)[^\s/@:"'\\]*):(?!\d+[?#])[^\s/@"'\\]+(?:@[^\s/@"'\\?#]+)*@/gi, `$1:${REDACTED}@`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
 ];
+
+const holdsSecret = (key: string, value: unknown): boolean =>
+  SECRET_KEY.test(key) || (SESSION_KEY.test(key) && typeof value === "string" && TOKEN_LIKE.test(value));
 
 function redactQueryValues(text: string): string {
   const parameter = /(?:\?|\\u003f|(?:&|\\u0026)(?:amp;|#0*38;|#x0*26;)?)((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(?:=|\\u003d)/gi;
@@ -76,11 +79,12 @@ function redactTextFields(text: string): string {
   for (let match = field.exec(text); match !== null; match = field.exec(text)) {
     const [, quote = "", spelling = ""] = match;
     const key = spelling.replace(/\\{1,2}u([\da-f]{4})/gi, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
-    if (!SECRET_KEY.test(key)) continue;
+    if (!SECRET_KEY.test(key) && !SESSION_KEY.test(key)) continue;
     const start = field.lastIndex + quote.length;
     const value = quote === '"' ? plainValue : escapedValue;
     value.lastIndex = start;
     const closing = value.exec(text)?.[1] ?? "";
+    if (!holdsSecret(key, text.slice(start, value.lastIndex - closing.length).replace(/\\+\//g, "/"))) continue;
     result += text.slice(end, start) + REDACTED + closing;
     end = value.lastIndex;
     field.lastIndex = end;
@@ -139,7 +143,7 @@ export function redactPayload(value: unknown, redactor: Redactor, includeShort =
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       includeShort ? redactor.untrustedText(key) : redactor.text(key),
-      (SECRET_KEY.test(key) || (SESSION_KEY.test(key) && typeof item === "string" && TOKEN_LIKE.test(item))) && item !== null && typeof item !== "boolean" && !isSecretPlaceholder(item)
+      holdsSecret(key, item) && item !== null && typeof item !== "boolean" && !isSecretPlaceholder(item)
         ? REDACTED
         : redactPayload(item, redactor, includeShort),
     ]),

@@ -151,6 +151,31 @@ describe("CRED-007 raw REST output redaction", () => {
     expect(decode(result.stdout)).toMatchObject({ body: { session: "[REDACTED]", charger: { session: { energy_kwh: 7.5, started: "2026-01-01T00:00:00Z" }, label: "session 2" }, session_id: "[REDACTED]", auth_header: "[REDACTED]", encryption_key: "[REDACTED]", noise_psk: "[REDACTED]", key: "visible-key", sessions: 3 } });
   });
 
+  it("masks a token-like session inside JSON text and log lines but keeps an ordinary one", async () => {
+    const token = "0123456789abcdef".repeat(8);
+    const logs = `Response: {"session":"${token}"}\nNested: "{\\"session\\":\\"${token}\\",\\"ok\\":true}"\nCut: {"session":"${token}\nCharger: {"session":"evening","kwh":7}`;
+    const ha = await serve({ "GET /api/hassio/core/logs": { text: logs }, "GET /api/config": { json: { note: `{"session":"${token}","ok":true}` } } });
+    const text = await runCli(["api", "GET", "/api/hassio/core/logs"], env(ha));
+    expect(text.code).toBe(0);
+    expect(text.stdout).not.toContain(token);
+    expect(text.stdout).toContain("evening");
+    const json = await runCli(["api", "GET", "/api/config"], env(ha));
+    expect(decode(json.stdout)).toMatchObject({ body: { note: '{"session":"[REDACTED]","ok":true}' } });
+  });
+
+  it.each([
+    ["https://example.com:8080?email=alice@example.com", "https://example.com:8080?email=alice@example.com"],
+    ["https://example.com:8080#section@top", "https://example.com:8080#section@top"],
+    ["http://[::1]:8123?email=alice@example.com", "http://[::1]:8123?email=alice@example.com"],
+    ["postgres://user:p@ssw0rd@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:pa#ss?word@db/app", "postgres://user:[REDACTED]@db/app"],
+    ["mqtt://user:pw@host?contact=ops@example.com", "mqtt://user:[REDACTED]@host?contact=ops@example.com"],
+  ])("reads the password in %s", async (note, expected) => {
+    const ha = await serve({ "GET /api/config": { json: { note } } });
+    const result = await runCli(["api", "GET", "/api/config"], env(ha));
+    expect(decode(result.stdout)).toMatchObject({ body: { note: expected } });
+  });
+
   it("masks the password in scheme://user:password@host but keeps URLs and addresses without one", async () => {
     const logs = "connecting to mqtt://addon:hunter2pw@core-mosquitto:1883\nredis://:r3dispw@cache/0\nfetched http://homeassistant.local:8123/api/states\nnotify ops@example.com at 12:30";
     const ha = await serve({ "GET /api/hassio/core/logs": { text: logs } });

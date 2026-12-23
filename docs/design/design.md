@@ -94,7 +94,7 @@ A WebSocket command in these families must already be in canonical form: a type 
 
 - **REST `/api/hassio/*`:** Home Assistant Core proxies only the `PATHS_ADMIN` and `PATHS_NO_AUTH` routes and answers 401 for any other path ([hassio/http.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/hassio/http.py)).
   The checked list is those routes without backup downloads.
-  `GET` covers `backups/<slug>` and `backups/<slug>/info`, which hold the same backup metadata, the `audio`, `cli`, `core`, `dns`, `host`, `multicast`, `observer` and `supervisor` logs routes, `addons/<slug>/changelog`, `documentation` and `logs`, and add-on `logo` and `icon`.
+  `GET` covers `backups/<slug>/info`, which holds backup metadata, `backups/<slug>`, which Core proxies but the Supervisor does not serve, the `audio`, `cli`, `core`, `dns`, `host`, `multicast`, `observer` and `supervisor` logs routes, `addons/<slug>/changelog`, `documentation` and `logs`, and add-on `logo` and `icon`.
   `POST` covers `backups/<slug>/restore/full`, `backups/<slug>/restore/partial` and `backups/new/upload`.
 - **REST `/api/backup/*`:** Home Assistant Core registers only `/api/backup/download/<id>` and `/api/backup/upload` ([backup/http.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/backup/http.py)).
   Only `POST /api/backup/upload` is sent.
