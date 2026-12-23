@@ -10,7 +10,7 @@ This design brings Home Assistant integration config flows (adding and reconfigu
 |---|---|---|
 | Target HA Core version | `2026.11.3` (HAOS `18.2`) | Verified against primary source on GitHub |
 | New feature module | `src/features/integrations/` | Migrates `integrations list` from `diagnostics` |
-| Dedicated commands | 5 reads, 11 writes (16 total) | Covers config, options, subentries, discovery, lifecycle |
+| Dedicated commands | 5 reads, 12 writes (17 total) | Covers config, options, subentries, discovery, lifecycle |
 | New write grants | 3 (`integrations.flow`, `integrations.manage`, `integrations.delete`) | Enforced by `TYPE-005` registry and Artium inventory |
 | Step types covered | All 8 `FlowResultType` values | `form`, `menu`, `external`, `external_done`, `progress`, `progress_done`, `abort`, `create_entry` |
 | Engineering panel findings | 15 must-fix / should-fix items | 100% resolved in this document |
@@ -32,7 +32,7 @@ Ship **Integration Config Flows and Entry Lifecycle** as `ha-axi` v2.0 in four e
    - Split cleanly across `feature.ts`, `commands.ts`, `flows.ts`, `schema.ts`, and `lifecycle.ts` (staying well under the `TYPE-007` 1,000-line limit and `TYPE-006` no-comments gate).
    - Migrate `integrations list` from `src/features/diagnostics/` into `src/features/integrations/`, keeping its existing 4-column TOON output (`domain`, `title`, `state`, `entryId`) plus optional `--domain <domain>`.
    - Add 4 new read commands: `integrations get <entry_id>`, `integrations handlers [--type <type>] [--search <query>] [--all]`, `integrations flows list`, and `integrations subentries list <entry_id>`.
-   - Add 11 dedicated write commands covering config flows (`flows start|resume|step|abort|ignore`), options flows (`options start`), subentries flows (`subentries start|delete`), and entry lifecycle (`reload`, `disable`, `enable`, `remove`, plus optional `update` if approved in D2).
+   - Add 12 dedicated write commands covering config flows (`flows start|resume|step|abort|ignore`), options flows (`options start`), subentries flows (`subentries start|delete`), and entry lifecycle (`reload`, `disable`, `enable`, `remove`). D2 leaves `integrations update` out of v2.0.
    - Do not add a `--show-advanced` flag: verified in HA Core `2026.11.3` (`homeassistant/data_entry_flow.py:707-718`) that `show_advanced_options` is deprecated, unconditionally returns `True`, and is ignored by all flow index views.
 
 2. **Secret-safe flow field injection (`src/core/credentials/config.ts`):**
