@@ -70,9 +70,6 @@ function buildTar(entries: Readonly<Record<string, Buffer>>): Buffer {
   return Buffer.concat(parts);
 }
 
-export const TEST_RUN_STARTED_AT = "2026-12-02T00:50:00Z";
-export const TEST_BACKUP_DATE = "2026-12-02T00:55:00Z";
-
 export type BackupTarOptions = {
   readonly slug?: string;
   readonly date?: string;

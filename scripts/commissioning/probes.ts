@@ -31,18 +31,6 @@ export const axiVerifiedSchema = z.object({
 export const axiErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export const axiDashboardGetSchema = z.object({ kind: z.string() });
 
-export const PRE_DISPATCH_REFUSAL_CODES = new Set<string>([
-  "ALREADY_EXISTS",
-  "WRITE_DISABLED",
-  "CONFIRMATION_REQUIRED",
-  "CONFIRMATION_MISMATCH",
-  "CONFIRMATION_EXPIRED",
-  "INVALID_ARGUMENT",
-  "NOT_FOUND",
-  "NOT_EDITABLE",
-  "STRATEGY_OVERWRITE_REFUSED",
-]);
-
 export const HELPER_TYPES = [
   { type: "input_boolean", create: (name: string) => ({ name, icon: "mdi:flask" }), preserved: {} },
   { type: "input_number", create: (name: string) => ({ name, min: 0, max: 10, icon: "mdi:flask" }), preserved: { min: 0, max: 10 } },
@@ -60,14 +48,6 @@ export type HelperType = (typeof HELPER_TYPES)[number]["type"];
 export function toError(value: unknown): Error {
   if (value instanceof Error) return value;
   return new Error(typeof value === "string" ? value : JSON.stringify(value));
-}
-
-export function isPreDispatchRefusal(error: unknown): boolean {
-  return (
-    error instanceof CommissioningError &&
-    error.axiErrorCode !== undefined &&
-    PRE_DISPATCH_REFUSAL_CODES.has(error.axiErrorCode)
-  );
 }
 
 export function makeAttemptNonce(): string {
@@ -652,25 +632,6 @@ export async function readDashboardConfig(client: LiveClient, urlPath: string): 
     }
     throw error;
   }
-}
-
-export function dashboardTarget(urlPath: string): TouchedTarget {
-  return {
-    kind: "custom",
-    id: `dashboard:${urlPath}`,
-    read: async (client) => {
-      const raw = await client.ws("lovelace/dashboards/list");
-      const rows = recordArraySchema
-        .parse(raw)
-        .filter((row) => matchesDashboardRow(row, urlPath))
-        .sort((left, right) => recordKey(left, ["id", "url_path"]).localeCompare(recordKey(right, ["id", "url_path"])));
-      const registeredConfigs: Record<string, unknown> = {};
-      for (const path of dashboardPathVariants(urlPath)) {
-        registeredConfigs[path] = await readDashboardConfig(client, path);
-      }
-      return { rows, registeredConfigs };
-    },
-  };
 }
 
 export function dashboardPrefixTarget(runId: string, labelUrlPath?: string): TouchedTarget {
