@@ -102,7 +102,11 @@ npm trusted publishing is configured for that workflow filename.
 The workflow runs on each push to `main` and opens or updates a release pull request when it finds releasable Conventional Commits since the last release.
 Merging that pull request tags the release.
 The publish job installs dependencies from the frozen lockfile and publishes the public package with provenance through npm trusted publishing, which requires no npm token secret.
-It does not run the check gate, so run `pnpm run check` before merging a change.
+A release is published only after the required checks pass on the exact commit being released.
+The workflow's `verify` job runs the [check gate](docs/testing.md#the-gate) on the tagged commit with read-only repository access, and the publish job runs only after it passes.
+Run `pnpm run check` before merging a change as well.
+If `verify` fails, nothing is published.
+Fix the cause on `main` and merge the next release pull request, or use **Re-run failed jobs** if the failure did not come from the tagged code.
 Packing builds the package through `prepack`.
 If the publish job fails, use GitHub Actions' **Re-run failed jobs** to retry it with the release tag from the successful job.
 Versions stay on the `alpha` pre-release line (`0.1.0-alpha.1` follows `0.1.0-alpha.0`) and publish under the `next` dist-tag; a stable version publishes under `latest`.
