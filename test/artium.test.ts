@@ -78,6 +78,23 @@ describe("shipped artium-inventory.json", () => {
     expect(inventory.blockedCommands).toEqual(["profile set", "profile remove"]);
     expect(inventory.commands.map((command) => command.name)).toEqual(expect.arrayContaining(inventory.blockedCommands));
   });
+
+  it("labels every command read, write or local-write, and labels raw calls one by one", () => {
+    const commands = z
+      .array(z.object({ name: z.string(), effect: z.string(), callEffects: z.unknown().optional() }))
+      .parse(z.object({ commands: z.unknown() }).parse(shippedJson("artium-inventory.json")).commands);
+    expect(new Set(commands.map((command) => command.effect))).toEqual(new Set(["read", "write", "local-write"]));
+    const effect = (name: string) => commands.find((command) => command.name === name)?.effect;
+    expect([effect("profile set"), effect("profile remove"), effect("api"), effect("ws")]).toEqual(["local-write", "local-write", "write", "write"]);
+    const callEffects = z.object({ otherwise: z.literal("write"), read: z.array(z.record(z.string(), z.unknown())) });
+    const api = callEffects.parse(commands.find((command) => command.name === "api")?.callEffects);
+    const pattern = new RegExp(z.string().parse(api.read[0]?.["pathPattern"]));
+    expect(["/api/states", "/api/config", "/api/error_log", "/api/hassio/supervisor/info"].map((path) => pattern.test(path))).toEqual([true, true, false, false]);
+    expect(api.read[1]).toEqual({ method: "POST", paths: ["/api/config/core/check_config", "/api/template"] });
+    const ws = callEffects.parse(commands.find((command) => command.name === "ws")?.callEffects);
+    expect(ws.read[0]?.["types"]).toEqual(expect.arrayContaining(["get_states", "get_config"]));
+    expect(ws.read[0]?.["types"]).not.toEqual(expect.arrayContaining(["call_service"]));
+  });
 });
 
 describe("npm package", () => {

@@ -10,15 +10,31 @@ export type RestTarget =
 
 export type WsTarget = { readonly kind: "read"; readonly type: WsRead } | { readonly kind: "write" };
 
-const WS_DEFERRED_PREFIXES = ["hassio/", "supervisor/", "auth/", "config/auth/", "config/auth_provider/", "backup/", "hacs/"];
+const WS_CREDENTIAL_PREFIXES = ["auth/", "config/auth/", "config/auth_provider/", "backup/config/", "supervisor/api/"];
+const WS_CHECKED_FAMILIES: Readonly<Record<string, readonly string[]>> = {
+  "supervisor/": ["supervisor/subscribe", "supervisor/event"],
+  "hassio/": ["hassio/update/addon", "hassio/update/core", "hassio/update/config/info", "hassio/update/config/update"],
+  "backup/": [
+    "backup/info", "backup/details", "backup/delete", "backup/restore", "backup/can_decrypt_on_download", "backup/generate",
+    "backup/generate_with_automatic_settings", "backup/start", "backup/end", "backup/agents/info", "backup/subscribe_events",
+  ],
+  "hacs/": [
+    "hacs/info", "hacs/critical/list", "hacs/critical/acknowledge", "hacs/repositories/list", "hacs/repositories/clear_new",
+    "hacs/repositories/removed", "hacs/repositories/add", "hacs/repositories/remove", "hacs/repository/info", "hacs/repository/ignore",
+    "hacs/repository/state", "hacs/repository/version", "hacs/repository/beta", "hacs/repository/download", "hacs/repository/remove",
+    "hacs/repository/refresh", "hacs/repository/release_notes", "hacs/repository/releases",
+  ],
+};
 const RESERVED_FIELDS = ["id", "type"];
-const DEFERRED_PREFIXES = [
-  "/api/hassio",
-  "/api/backup",
-  "/api/hacs",
-  "/api/services/hassio/",
-];
-const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?|config\/config_entries\/(?:entry|flow_handlers))$/;
+const CREDENTIAL_PATHS = /^\/api\/(?:hassio\/backups\/[^/]+\/download|backup\/download)(?:\/|$)/;
+const CHECKED_FAMILY = /^\/api\/(?:hassio|hassio_ingress|backup|hacs)(?:\/|$)/;
+const LOGS = "logs(?:/follow|/boots/-?\\d+(?:/follow)?)?";
+const CHECKED_ROUTES: Readonly<Record<string, RegExp>> = {
+  GET: new RegExp(`^/api/hassio/(?:backups/[a-f0-9]{8}(?:/info)?|(?:audio|cli|dns|multicast|observer|supervisor)/${LOGS}|core/(?:logs/latest|${LOGS})|host/logs(?:/follow|/boots(?:/-?\\d+(?:/follow)?)?)?|addons/[^/]+/(?:changelog|documentation|${LOGS})|(?:store/)?addons/[^/]+/(?:logo|icon))$`),
+  POST: /^\/api\/(?:hassio\/backups\/(?:[a-f0-9]{8}\/restore\/(?:full|partial)|new\/upload)|backup\/upload)$/,
+};
+const PENDING = "may create or return a credential and is refused until a decision on credential routes";
+export const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?|config\/config_entries\/(?:entry|flow_handlers))$/;
 const UNSAFE = /[?#\\]|\p{Cc}/u;
 
 const invalid = (problem: string, help: readonly string[] = []): AxiError =>
@@ -53,8 +69,14 @@ export function classifyRest(method: string, raw: string, hasBody: boolean): Res
   }
   if (!path.startsWith("/api/") || !decoded.startsWith("/api/")) throw invalid("is not under /api/");
   const lower = decoded.toLowerCase();
-  if (DEFERRED_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
-    throw invalid("is in a family deferred to v2 (Supervisor, backups or HACS) and is refused for every method");
+  if (CREDENTIAL_PATHS.test(lower)) {
+    throw invalid("downloads a backup archive, which holds stored credentials, and is refused for every method");
+  }
+  if (CHECKED_FAMILY.test(lower) && path !== decoded) {
+    throw invalid(`spells a Supervisor, ingress, backup or HACS route with percent-encoding, which is refused so that every check sees one form`);
+  }
+  if (CHECKED_FAMILY.test(lower) && !CHECKED_ROUTES[method]?.test(decoded)) {
+    throw invalid(`is a Supervisor, ingress, backup or HACS route outside the checked list, ${PENDING}`);
   }
   if (method === "GET" && !hasBody && READ_GETS.test(path)) return { kind: "read-get", path };
   if (method === "POST" && isReadPost(path)) return { kind: "read-post", path };
@@ -71,11 +93,16 @@ export function classifyWs(type: string, payload: WsPayload): WsTarget {
       "Pass the command type as the positional argument and leave id and type out of the payload",
     ]);
   }
-  const family = `${type.toLowerCase()}/`;
-  const domain = payload["domain"];
-  const hassioService = family === "call_service/" && typeof domain === "string" && domain.toLowerCase() === "hassio";
-  if (hassioService || WS_DEFERRED_PREFIXES.some((prefix) => family.startsWith(prefix))) {
-    throw new AxiError("INVALID_ARGUMENT", `Command ${type} is in a family deferred to v2 (Supervisor, backups, HACS, or user and auth management) and is refused for reads and writes`);
+  const lower = type.toLowerCase().replace(/\\/g, "/").replace(/\s+/gu, "");
+  if (WS_CREDENTIAL_PREFIXES.some((prefix) => `${lower}/`.startsWith(prefix))) {
+    throw new AxiError("INVALID_ARGUMENT", `Command ${type} can create or return a credential (user and auth management, the backup encryption password, or any Supervisor endpoint) and is refused for reads and writes`);
+  }
+  const family = Object.keys(WS_CHECKED_FAMILIES).find((prefix) => `${lower}/`.startsWith(prefix));
+  if (family !== undefined && type !== lower) {
+    throw new AxiError("INVALID_ARGUMENT", `Command ${JSON.stringify(type)} is in the checked ${family.slice(0, -1)} family but has capitals, whitespace or a backslash, so it is refused`);
+  }
+  if (family !== undefined && !WS_CHECKED_FAMILIES[family]?.includes(lower)) {
+    throw new AxiError("INVALID_ARGUMENT", `Command ${type} is outside the checked ${family.slice(0, -1)} command list and ${PENDING}`);
   }
   return isWsRead(type) ? { kind: "read", type } : { kind: "write" };
 }

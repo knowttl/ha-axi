@@ -3,13 +3,22 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { credentialSchemaJson } from "../src/core/registry/credential.ts";
-import { featureSchema, type FeatureDefinition } from "../src/core/registry/types.ts";
+import { type Command, featureSchema, type FeatureDefinition } from "../src/core/registry/types.ts";
 import { report, rootArg } from "./checks/source.ts";
 
 const REGISTRY_FILE = "src/generated/registry.ts";
 const INVENTORY_FILE = "artium-inventory.json";
 const CREDENTIAL_SCHEMA_FILE = "axi-credential.schema.json";
 const moduleSchema = z.object({ feature: z.unknown() });
+
+function command(parsed: z.infer<typeof featureSchema>["commands"][number]): Command {
+  if (parsed.effect !== "write") return parsed;
+  const { name, effect, grantId, callEffects, hosted, summary } = parsed;
+  const blocked = hosted === undefined ? {} : { hosted };
+  if (grantId !== undefined) return { name, effect, grantId, ...blocked, summary };
+  if (callEffects !== undefined) return { name, effect, callEffects, ...blocked, summary };
+  throw new Error(`${parsed.name} declares neither a grantId nor callEffects`);
+}
 
 async function loadFeatures(root: string): Promise<{ features: FeatureDefinition[]; diagnostics: string[] }> {
   const featuresDir = join(root, "src/features");
@@ -34,7 +43,7 @@ async function loadFeatures(root: string): Promise<{ features: FeatureDefinition
       continue;
     }
     if (parsed.data.name !== name) diagnostics.push(`REGISTRY_INVALID ${file} declares name "${parsed.data.name}"`);
-    features.push(parsed.data);
+    features.push({ ...parsed.data, commands: parsed.data.commands.map(command) });
   }
   const commands = features.flatMap((feature) => feature.commands.map((command) => command.name));
   for (const duplicate of new Set(commands.filter((command, index) => commands.indexOf(command) !== index))) {
@@ -48,7 +57,7 @@ function render(features: readonly FeatureDefinition[]): Map<string, string> {
   const inventory = {
     tool: "ha-axi",
     commands: commands.map((command) => Object.fromEntries(Object.entries(command).filter(([key]) => key !== "hosted"))),
-    confirmedWrites: [...new Set(commands.flatMap((c) => (c.effect === "write" ? [c.grantId] : [])))].sort(),
+    confirmedWrites: [...new Set(commands.flatMap((c) => (c.effect === "write" && c.grantId !== undefined ? [c.grantId] : [])))].sort(),
     blockedCommands: commands.flatMap((c) => (c.hosted === "blocked" ? [c.name] : [])),
   };
   const registry = JSON.stringify({ features }, null, 2);

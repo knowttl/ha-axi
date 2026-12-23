@@ -6,8 +6,8 @@ export function describe(effect: Effect): string {
       return "read";
     case "write":
       return "write";
-    case "passthrough":
-      return "passthrough";
+    case "local-write":
+      return "local-write";
     default: {
       const unreachable: never = effect;
       return unreachable;

@@ -10,13 +10,13 @@
       "name": "actions call",
       "effect": "write",
       "grantId": "actions.call",
-      "summary": "Call an action with an optional target and data, reading back targeted entities; hassio actions, restart and stop are refused"
+      "summary": "Call any action with an optional target and data, reading back targeted entities. Home Assistant decides which actions the account may call"
     },
     {
       "name": "events fire",
       "effect": "write",
       "grantId": "events.fire",
-      "summary": "Fire a custom event with optional event data; Home Assistant only acknowledges it"
+      "summary": "Fire an event with optional event data. Home Assistant decides whether the account may fire it and only acknowledges it"
     },
     {
       "name": "automations list",
@@ -73,12 +73,12 @@
     },
     {
       "name": "profile set",
-      "effect": "read",
+      "effect": "local-write",
       "summary": "Create or replace a local profile in config.json; sends no Home Assistant request"
     },
     {
       "name": "profile remove",
-      "effect": "read",
+      "effect": "local-write",
       "summary": "Remove a local profile from config.json; sends no Home Assistant request"
     },
     {
@@ -297,13 +297,71 @@
     },
     {
       "name": "api",
-      "effect": "passthrough",
-      "summary": "Send a REST request under /api/; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused"
+      "effect": "write",
+      "callEffects": {
+        "selector": "HTTP method, path and body",
+        "read": [
+          {
+            "method": "GET",
+            "pathPattern": "^\\/api\\/(?:|config|states(?:\\/[^/]+)?|services|history\\/period\\/[^/]+|logbook\\/[^/]+|calendars(?:\\/[^/]+)?|config\\/config_entries\\/(?:entry|flow_handlers))$",
+            "body": false
+          },
+          {
+            "method": "POST",
+            "paths": [
+              "/api/config/core/check_config",
+              "/api/template"
+            ]
+          }
+        ],
+        "otherwise": "write"
+      },
+      "summary": "Send a REST request under /api/. Reads are the listed GET and POST routes. Every other call is a write that passes through unless HA_AXI_READ_ONLY=true. Supervisor routes outside a checked list, ingress and backup downloads are refused because they may return a credential"
     },
     {
       "name": "ws",
-      "effect": "passthrough",
-      "summary": "Send a WebSocket command; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused"
+      "effect": "write",
+      "callEffects": {
+        "selector": "WebSocket command type",
+        "read": [
+          {
+            "types": [
+              "get_config",
+              "get_states",
+              "get_services",
+              "system_log/list",
+              "repairs/list_issues",
+              "config_entries/get",
+              "config_entries/get_single",
+              "config_entries/flow/progress",
+              "config_entries/subentries/list",
+              "trace/list",
+              "trace/get",
+              "automation/config",
+              "lovelace/dashboards/list",
+              "lovelace/config",
+              "lovelace/resources",
+              "config/entity_registry/list",
+              "config/device_registry/list",
+              "config/area_registry/list",
+              "config/floor_registry/list",
+              "config/label_registry/list",
+              "input_boolean/list",
+              "input_number/list",
+              "input_text/list",
+              "input_select/list",
+              "input_datetime/list",
+              "input_button/list",
+              "counter/list",
+              "timer/list",
+              "schedule/list",
+              "search/related"
+            ]
+          }
+        ],
+        "otherwise": "write"
+      },
+      "summary": "Send a WebSocket command. Reads are the listed command types. Every other command is a write that passes through unless HA_AXI_READ_ONLY=true. Commands that can return a credential are refused"
     },
     {
       "name": "registries entities list",

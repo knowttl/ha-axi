@@ -143,6 +143,57 @@ describe("CRED-007 raw REST output redaction", () => {
     for (const leak of forbidden) expect(result.stdout).not.toContain(leak);
   });
 
+  it("redacts session, auth header, encryption key and PSK fields but keeps ordinary key and session counts", async () => {
+    const body = { session: "0123456789abcdef0123456789abcdef", charger: { session: { energy_kwh: 7.5, started: "2026-01-01T00:00:00Z" }, label: "session 2" }, session_id: "sid-42", auth_header: "Basic aGk6dGhlcmU=", encryption_key: "enc-42", noise_psk: "psk-42", key: "visible-key", sessions: 3 };
+    const ha = await serve({ "GET /api/config": { json: body } });
+    const result = await runCli(["api", "GET", "/api/config"], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toMatchObject({ body: { session: "[REDACTED]", charger: { session: { energy_kwh: 7.5, started: "2026-01-01T00:00:00Z" }, label: "session 2" }, session_id: "[REDACTED]", auth_header: "[REDACTED]", encryption_key: "[REDACTED]", noise_psk: "[REDACTED]", key: "visible-key", sessions: 3 } });
+  });
+
+  it("masks a token-like session inside JSON text and log lines but keeps an ordinary one", async () => {
+    const token = "0123456789abcdef".repeat(8);
+    const logs = `Response: {"session":"${token}"}\nNested: "{\\"session\\":\\"${token}\\",\\"ok\\":true}"\nCut: {"session":"${token}\nSlash: {"session":"AbCdEf01+23\\u002f45=67._-"}\nCharger: {"session":"evening","kwh":7}`;
+    const ha = await serve({ "GET /api/hassio/core/logs": { text: logs }, "GET /api/config": { json: { note: `{"session":"${token}","ok":true}` } } });
+    const text = await runCli(["api", "GET", "/api/hassio/core/logs"], env(ha));
+    expect(text.code).toBe(0);
+    expect(text.stdout).not.toContain(token);
+    expect(text.stdout).not.toContain("AbCdEf01");
+    expect(text.stdout).toContain("evening");
+    const json = await runCli(["api", "GET", "/api/config"], env(ha));
+    expect(decode(json.stdout)).toMatchObject({ body: { note: '{"session":"[REDACTED]","ok":true}' } });
+  });
+
+  it.each([
+    ["https://example.com:8080/a?email=alice@example.com", "https://example.com:8080/a?email=alice@example.com"],
+    ["http://[::1]:8123/api#a@b", "http://[::1]:8123/api#a@b"],
+    ["http://user:s3cret@[::1]:8123/api", "http://user:[REDACTED]@[::1]:8123/api"],
+    ["http://user:123456?abc@example.com/path", "http://user:[REDACTED]@example.com/path"],
+    ["postgres://user:1234#@db/app", "postgres://user:[REDACTED]@db/app"],
+    ["postgres://user:pa#ss?word@db/app", "postgres://user:[REDACTED]@db/app"],
+    ["postgres://user:p@ssw0rd@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:p@ss?w0rd@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:p@@ss@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:@pass@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+  ])("reads the password in %s", async (note, expected) => {
+    const ha = await serve({ "GET /api/config": { json: { note } } });
+    const result = await runCli(["api", "GET", "/api/config"], env(ha));
+    expect(decode(result.stdout)).toMatchObject({ body: { note: expected } });
+  });
+
+  it("masks the password in scheme://user:password@host but keeps URLs and addresses without one", async () => {
+    const logs = "connecting to mqtt://addon:hunter2pw@core-mosquitto:1883\nredis://:r3dispw@cache/0\nfetched http://homeassistant.local:8123/api/states\nnotify ops@example.com at 12:30";
+    const ha = await serve({ "GET /api/hassio/core/logs": { text: logs } });
+    const result = await runCli(["api", "GET", "/api/hassio/core/logs"], env(ha));
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toContain("hunter2pw");
+    expect(result.stdout).not.toContain("r3dispw");
+    expect(result.stdout).toContain("mqtt://addon:[REDACTED]@core-mosquitto:1883");
+    expect(result.stdout).toContain("redis://:[REDACTED]@cache/0");
+    expect(result.stdout).toContain("http://homeassistant.local:8123/api/states");
+    expect(result.stdout).toContain("ops@example.com at 12:30");
+  });
+
   it("preserves JSON escape boundaries next to token and signature values", async () => {
     const ha = await serve({ "GET /api/states": {
       json: { message: 'camera "/api/image?token=opaque-token" signed "/image?sig=opaque-sig"', keep: true },
@@ -226,17 +277,43 @@ describe("AC-024 raw api request validation", () => {
     [["GET", "/auth/token"], "is not under /api/"],
     [["BAD METHOD", "/api/states"], "Method must be a valid HTTP token"],
     [["connect", "/api/states"], "CONNECT is unavailable"],
-    [["GET", "/api/hassio/supervisor/info"], "deferred to v2"],
-    [["POST", "/api/hassio_ingress/abc/start"], "deferred to v2"],
-    [["GET", "/api/backup"], "deferred to v2"],
-    [["DELETE", "/api/backup/abc"], "deferred to v2"],
-    [["GET", "/api/hacs/repositories"], "deferred to v2"],
-    [["POST", "/api/services/hassio/addon_start"], "deferred to v2"],
-    [["GET", "/api/services/hassio/"], "deferred to v2"],
-    [["POST", "/api/services/hass%2569o/percent%25"], "deferred to v2"],
-    [["GET", "/api/HASSIO/info"], "deferred to v2"],
-    [["GET", "/api//hassio/info"], "deferred to v2"],
-    [["GET", "/api/hass%69o/info"], "deferred to v2"],
+    [["GET", "/api/backup/download/abc"], "downloads a backup archive"],
+    [["GET", "/api/BACKUP/download/abc?agent_id=hassio.local"], "contains ?"],
+    [["GET", "/api/backup/download/abc", "--query", "agent_id=hassio.local"], "downloads a backup archive"],
+    [["GET", "/api/hassio/backups/abc/download"], "downloads a backup archive"],
+    [["GET", "/api//hassio/backups/abc/download"], "downloads a backup archive"],
+    [["GET", "/api/hass%69o/backups/abc/download"], "downloads a backup archive"],
+    [["GET", "/api/HASSIO/backups/abc/download/"], "downloads a backup archive"],
+    ...[
+      ["GET", "/api/hassio/snapshots/0123abcd/download"],
+      ["GET", "/api/hassio/core/api/backup/download/0123abcd"],
+      ["GET", "/api/hassio/addons/core_ssh/info"],
+      ["GET", "/api/hassio/services/mqtt"],
+      ["GET", "/api/hassio/discovery/abc"],
+      ["POST", "/api/hassio/ingress/session"],
+      ["POST", "/api/hassio/auth"],
+      ["GET", "/api/hassio/mounts"],
+      ["GET", "/api/hassio/supervisor/info"],
+      ["GET", "/api/hassio/backups/0123abcd/info/"],
+      ["GET", "/api/HASSIO/core/logs"],
+      ["POST", "/api/hassio/core/logs"],
+      ["GET", "/api/hassio"],
+      ["GET", "/api/hassio_ingress/abc/"],
+      ["POST", "/api/hassio_ingress/abc/start"],
+      ["GET", "/api/backup"],
+      ["DELETE", "/api/backup/abc"],
+      ["GET", "/api/backup/upload"],
+      ["GET", "/api/hacs/repositories"],
+      ["GET", "/api/hacs"],
+    ].map((args): [string[], string] => [args, "outside the checked list, may create or return a credential"]),
+    ...[
+      ["GET", "/api/hassio/backups/a%2fb/download"],
+      ["GET", "/api/hass%69o_ingress/abc/"],
+      ["GET", "/api/hassio/core/%6cogs"],
+      ["GET", "/api/hassio/addons/core_ssh/change%6cog"],
+      ["POST", "/api/backup/up%6coad"],
+      ["GET", "/api/%68assio/backups/0123abcd"],
+    ].map((args): [string[], string] => [args, "with percent-encoding"]),
     [["GET", "/api/states", "--header", "Authorization: Bearer other"], "--header Authorization is refused"],
     [["GET", "/api/states", "--header", "proxy-authorization: Basic x"], "--header proxy-authorization is refused"],
     [["GET", "/api/states", "--header", "Cookie: a=b"], "--header Cookie is refused"],
@@ -371,6 +448,30 @@ describe("AC-024 raw api write passthrough", () => {
       ]);
     },
   );
+
+  it.each([
+    ["GET", "/api/hassio/core/logs"],
+    ["GET", "/api/hassio/host/logs/boots/-1/follow"],
+    ["GET", "/api/hassio/addons/core_ssh/changelog"],
+    ["GET", "/api/hassio/store/addons/core_ssh/icon"],
+    ["GET", "/api/hassio/backups/0123abcd/info"],
+    ["GET", "/api/hassio/backups/0123abcd"],
+    ["POST", "/api/hassio/backups/0123abcd/restore/partial"],
+    ["POST", "/api/hassio/backups/new/upload"],
+    ["POST", "/api/backup/upload"],
+    ["POST", "/api/services/hassio/addon_start"],
+    ["POST", "/api/services/homeassistant/restart"],
+  ])("passes %s %s to Home Assistant as a write and returns its refusal", async (method, path) => {
+    const ha = await serve({ [`${method} ${path}`]: { status: 403, json: { message: "Unauthorized" } } });
+    const refused = await runCli(["api", method, path], env(ha, { HA_AXI_READ_ONLY: "true" }));
+    expect(refused.code).toBe(4);
+    expect(refused.stdout).toContain("code: WRITE_DISABLED");
+    expect(ha.requests).toEqual([]);
+    const result = await runCli(["api", method, path], env(ha));
+    expect(result.code).toBe(0);
+    expect(decode(result.stdout)).toEqual({ request: `${method} ${path}`, status: 403, entryId: ENTRY_ID, body: { message: "Unauthorized" } });
+    expect(ha.requests.map((request) => [request.method, request.url])).toEqual([[method, path]]);
+  });
 
   it.each(["/api/services/hassio", "/api/percent%25"])("passes through the exact route %s", async (path) => {
     const ha = await serve({});
