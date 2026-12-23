@@ -14,7 +14,7 @@ const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, REDACTED],
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
-  [/\b([a-z][a-z\d+.-]*:(?:\\?\/){2}(?!\[)[^\s/@:"'\\]*):(?!\d+[?#])[^\s/@"'\\]+(?:@[^\s/@"'\\?#]+)*@/gi, `$1:${REDACTED}@`],
+  [/\b([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s/@:"'\\]*):[^\s/"'\\]+@/gi, `$1:${REDACTED}@`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
 ];
 
@@ -84,7 +84,7 @@ function redactTextFields(text: string): string {
     const value = quote === '"' ? plainValue : escapedValue;
     value.lastIndex = start;
     const closing = value.exec(text)?.[1] ?? "";
-    if (!holdsSecret(key, text.slice(start, value.lastIndex - closing.length).replace(/\\+\//g, "/"))) continue;
+    if (!holdsSecret(key, text.slice(start, value.lastIndex - closing.length).replace(/\\+(?:\/|u002f)/gi, "/"))) continue;
     result += text.slice(end, start) + REDACTED + closing;
     end = value.lastIndex;
     field.lastIndex = end;

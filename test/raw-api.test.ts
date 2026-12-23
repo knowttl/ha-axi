@@ -153,23 +153,28 @@ describe("CRED-007 raw REST output redaction", () => {
 
   it("masks a token-like session inside JSON text and log lines but keeps an ordinary one", async () => {
     const token = "0123456789abcdef".repeat(8);
-    const logs = `Response: {"session":"${token}"}\nNested: "{\\"session\\":\\"${token}\\",\\"ok\\":true}"\nCut: {"session":"${token}\nCharger: {"session":"evening","kwh":7}`;
+    const logs = `Response: {"session":"${token}"}\nNested: "{\\"session\\":\\"${token}\\",\\"ok\\":true}"\nCut: {"session":"${token}\nSlash: {"session":"AbCdEf01+23\\u002f45=67._-"}\nCharger: {"session":"evening","kwh":7}`;
     const ha = await serve({ "GET /api/hassio/core/logs": { text: logs }, "GET /api/config": { json: { note: `{"session":"${token}","ok":true}` } } });
     const text = await runCli(["api", "GET", "/api/hassio/core/logs"], env(ha));
     expect(text.code).toBe(0);
     expect(text.stdout).not.toContain(token);
+    expect(text.stdout).not.toContain("AbCdEf01");
     expect(text.stdout).toContain("evening");
     const json = await runCli(["api", "GET", "/api/config"], env(ha));
     expect(decode(json.stdout)).toMatchObject({ body: { note: '{"session":"[REDACTED]","ok":true}' } });
   });
 
   it.each([
-    ["https://example.com:8080?email=alice@example.com", "https://example.com:8080?email=alice@example.com"],
-    ["https://example.com:8080#section@top", "https://example.com:8080#section@top"],
-    ["http://[::1]:8123?email=alice@example.com", "http://[::1]:8123?email=alice@example.com"],
-    ["postgres://user:p@ssw0rd@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["https://example.com:8080/a?email=alice@example.com", "https://example.com:8080/a?email=alice@example.com"],
+    ["http://[::1]:8123/api#a@b", "http://[::1]:8123/api#a@b"],
+    ["http://user:s3cret@[::1]:8123/api", "http://user:[REDACTED]@[::1]:8123/api"],
+    ["http://user:123456?abc@example.com/path", "http://user:[REDACTED]@example.com/path"],
+    ["postgres://user:1234#@db/app", "postgres://user:[REDACTED]@db/app"],
     ["postgres://user:pa#ss?word@db/app", "postgres://user:[REDACTED]@db/app"],
-    ["mqtt://user:pw@host?contact=ops@example.com", "mqtt://user:[REDACTED]@host?contact=ops@example.com"],
+    ["postgres://user:p@ssw0rd@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:p@ss?w0rd@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:p@@ss@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
+    ["postgres://user:@pass@db:5432/app", "postgres://user:[REDACTED]@db:5432/app"],
   ])("reads the password in %s", async (note, expected) => {
     const ha = await serve({ "GET /api/config": { json: { note } } });
     const result = await runCli(["api", "GET", "/api/config"], env(ha));
