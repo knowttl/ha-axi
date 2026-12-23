@@ -144,11 +144,24 @@ describe("CRED-007 raw REST output redaction", () => {
   });
 
   it("redacts session, auth header, encryption key and PSK fields but keeps ordinary key and session counts", async () => {
-    const body = { session: "ingress-session-42", session_id: "sid-42", auth_header: "Basic aGk6dGhlcmU=", encryption_key: "enc-42", noise_psk: "psk-42", key: "visible-key", sessions: 3 };
+    const body = { session: "0123456789abcdef0123456789abcdef", charger: { session: { energy_kwh: 7.5, started: "2026-01-01T00:00:00Z" }, label: "session 2" }, session_id: "sid-42", auth_header: "Basic aGk6dGhlcmU=", encryption_key: "enc-42", noise_psk: "psk-42", key: "visible-key", sessions: 3 };
     const ha = await serve({ "GET /api/config": { json: body } });
     const result = await runCli(["api", "GET", "/api/config"], env(ha));
     expect(result.code).toBe(0);
-    expect(decode(result.stdout)).toMatchObject({ body: { session: "[REDACTED]", session_id: "[REDACTED]", auth_header: "[REDACTED]", encryption_key: "[REDACTED]", noise_psk: "[REDACTED]", key: "visible-key", sessions: 3 } });
+    expect(decode(result.stdout)).toMatchObject({ body: { session: "[REDACTED]", charger: { session: { energy_kwh: 7.5, started: "2026-01-01T00:00:00Z" }, label: "session 2" }, session_id: "[REDACTED]", auth_header: "[REDACTED]", encryption_key: "[REDACTED]", noise_psk: "[REDACTED]", key: "visible-key", sessions: 3 } });
+  });
+
+  it("masks the password in scheme://user:password@host but keeps URLs and addresses without one", async () => {
+    const logs = "connecting to mqtt://addon:hunter2pw@core-mosquitto:1883\nredis://:r3dispw@cache/0\nfetched http://homeassistant.local:8123/api/states\nnotify ops@example.com at 12:30";
+    const ha = await serve({ "GET /api/hassio/core/logs": { text: logs } });
+    const result = await runCli(["api", "GET", "/api/hassio/core/logs"], env(ha));
+    expect(result.code).toBe(0);
+    expect(result.stdout).not.toContain("hunter2pw");
+    expect(result.stdout).not.toContain("r3dispw");
+    expect(result.stdout).toContain("mqtt://addon:[REDACTED]@core-mosquitto:1883");
+    expect(result.stdout).toContain("redis://:[REDACTED]@cache/0");
+    expect(result.stdout).toContain("http://homeassistant.local:8123/api/states");
+    expect(result.stdout).toContain("ops@example.com at 12:30");
   });
 
   it("preserves JSON escape boundaries next to token and signature values", async () => {
@@ -251,20 +264,26 @@ describe("AC-024 raw api request validation", () => {
       ["POST", "/api/hassio/auth"],
       ["GET", "/api/hassio/mounts"],
       ["GET", "/api/hassio/supervisor/info"],
-      ["GET", "/api/hassio/backups/a%2fb/download"],
       ["GET", "/api/hassio/backups/0123abcd/info/"],
       ["GET", "/api/HASSIO/core/logs"],
       ["POST", "/api/hassio/core/logs"],
       ["GET", "/api/hassio"],
       ["GET", "/api/hassio_ingress/abc/"],
       ["POST", "/api/hassio_ingress/abc/start"],
-      ["GET", "/api/hass%69o_ingress/abc/"],
       ["GET", "/api/backup"],
       ["DELETE", "/api/backup/abc"],
       ["GET", "/api/backup/upload"],
       ["GET", "/api/hacs/repositories"],
       ["GET", "/api/hacs"],
     ].map((args): [string[], string] => [args, "outside the checked list, may create or return a credential"]),
+    ...[
+      ["GET", "/api/hassio/backups/a%2fb/download"],
+      ["GET", "/api/hass%69o_ingress/abc/"],
+      ["GET", "/api/hassio/core/%6cogs"],
+      ["GET", "/api/hassio/addons/core_ssh/change%6cog"],
+      ["POST", "/api/backup/up%6coad"],
+      ["GET", "/api/%68assio/backups/0123abcd"],
+    ].map((args): [string[], string] => [args, "with percent-encoding"]),
     [["GET", "/api/states", "--header", "Authorization: Bearer other"], "--header Authorization is refused"],
     [["GET", "/api/states", "--header", "proxy-authorization: Basic x"], "--header proxy-authorization is refused"],
     [["GET", "/api/states", "--header", "Cookie: a=b"], "--header Cookie is refused"],
@@ -406,6 +425,7 @@ describe("AC-024 raw api write passthrough", () => {
     ["GET", "/api/hassio/addons/core_ssh/changelog"],
     ["GET", "/api/hassio/store/addons/core_ssh/icon"],
     ["GET", "/api/hassio/backups/0123abcd/info"],
+    ["GET", "/api/hassio/backups/0123abcd"],
     ["POST", "/api/hassio/backups/0123abcd/restore/partial"],
     ["POST", "/api/hassio/backups/new/upload"],
     ["POST", "/api/backup/upload"],

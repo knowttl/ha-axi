@@ -5,13 +5,16 @@ const MAX_URL_NESTING = 8;
 const ENCODED_SEPARATOR = /%((?:25){0,7})(?:3f|26(?:(?:amp|%(?:\1)23(?:0*38|x0*26))%(?:\1)3b)?)/gi;
 const ENCODED_NAME_END = /%(?:25){0,7}(?:3f|26|3d|23)|[&#?=\s"'<>\\]/gi;
 const ENCODED_VALUE_END = /%(?:25){0,7}(?:26|23)|[&#\s"'<>\\]/gi;
-const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie|webhook_?id|auth_?header|encryption_?key|^session$|session_?(?:id|key)$|(?:^|_)psk$/i;
+const SECRET_KEY = /token|secret|passw|credential|api_?key|private_?key|authorization|cookie|webhook_?id|auth_?header|encryption_?key|session_?(?:id|key)$|(?:^|_)psk$/i;
+const SESSION_KEY = /^session$/i;
+const TOKEN_LIKE = /^[\w.~+/=-]{16,}$/;
 const SECRET_QUERY_KEY = /^(?:sig|key)$|signature|token|secret|passw|credential|api_?key|access_?key/i;
 
 const PATTERNS: readonly (readonly [RegExp, string])[] = [
   [/-----BEGIN [A-Z0-9 ]+-----[\s\S]*?-----END [A-Z0-9 ]+-----/g, REDACTED],
   [/\beyJ[\w-]+\.[\w-]+\.[\w-]+/g, REDACTED],
   [/\b(Bearer\s+)[\w.~+/=-]+/gi, `$1${REDACTED}`],
+  [/\b([a-z][a-z\d+.-]*:(?:\\?\/){2}[^\s/@:"'\\]*):[^\s/@"'\\]+@/gi, `$1:${REDACTED}@`],
   [/\b(AccountKey|SharedAccessSignature)=(?:(\\"|["'])(?:(?!\2)[^\r\n])*\2|[^;\s"'&]+)/gi, `$1=$2${REDACTED}$2`],
 ];
 
@@ -136,7 +139,7 @@ export function redactPayload(value: unknown, redactor: Redactor, includeShort =
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       includeShort ? redactor.untrustedText(key) : redactor.text(key),
-      SECRET_KEY.test(key) && item !== null && typeof item !== "boolean" && !isSecretPlaceholder(item)
+      (SECRET_KEY.test(key) || (SESSION_KEY.test(key) && typeof item === "string" && TOKEN_LIKE.test(item))) && item !== null && typeof item !== "boolean" && !isSecretPlaceholder(item)
         ? REDACTED
         : redactPayload(item, redactor, includeShort),
     ]),

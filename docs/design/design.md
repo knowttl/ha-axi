@@ -43,7 +43,8 @@ Consequences for the typed contracts:
 
 - `TYPE-002` operation effect is `read`, `write` or `local-write`.
   The raw `api` and `ws` commands are `write`, carry no grant ID and declare `callEffects` (implemented in `src/core/registry/types.ts`).
-- `TYPE-005` requires a grant ID for every `write` command only; `passthrough` commands are listed in the generated inventory without one.
+- `TYPE-005` requires a grant ID for every dedicated `write` command.
+  The raw `api` and `ws` commands declare `callEffects` instead and are listed in the generated inventory without one.
 - `AC-024` (amended) exercises pre-credential validation, deferred-route refusal, redirects, read-only enforcement and single-dispatch behavior as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - `AC-025` (amended) exercises WebSocket authentication, reply correlation, vendor errors, pre-credential validation, deferred-family refusal, read-only enforcement and single dispatch as specified under [Raw API fallbacks](#raw-api-fallbacks-passthrough-policy-single-classifier).
 - The private pack's `manifest.json` still carries the pre-amendment `AC-024` and `AC-025` text and the `api.raw.write`/`ws.raw.write` wording; it is reconciled in the pack, not in this repository.
@@ -82,13 +83,18 @@ Direct `/config/*.yaml` file edits are not exposed by the HA Core REST or WebSoc
 ### Checked lists for the Supervisor, backup and HACS families
 
 These families can carry credentials, so the raw fallbacks send only routes and commands that were checked against the vendor source.
+None of the checked routes and commands returns a stored credential, such as a token, a password field or a backup archive.
+The log routes are different in kind: Home Assistant restricts them to administrators and they stay allowed, because the vendor's permissions decide.
+Logs are free text, and the redactor masks only the forms it knows, so a log may show a password that an integration or add-on printed.
 Everything else in these families is refused with `INVALID_ARGUMENT`, and the error says it may create or return a credential and is waiting for a decision on credential routes.
 Paths are matched after percent-decoding and collapsing repeated slashes.
+A path in these families that is percent-encoded, as in `/api/hassio/core/%6cogs`, is refused, so every check sees one form. Home Assistant itself answers 400 for such a path.
 Family prefixes are matched case-insensitively, and the checked routes are matched exactly, as Home Assistant does.
+A WebSocket command in these families must already be in canonical form: a type with capitals, whitespace or a backslash is refused.
 
 - **REST `/api/hassio/*`:** Home Assistant Core proxies only the `PATHS_ADMIN` and `PATHS_NO_AUTH` routes and answers 401 for any other path ([hassio/http.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/hassio/http.py)).
   The checked list is those routes without backup downloads.
-  `GET` covers `backups/<slug>/info`, the `audio`, `cli`, `core`, `dns`, `host`, `multicast`, `observer` and `supervisor` logs routes, `addons/<slug>/changelog`, `documentation` and `logs`, and add-on `logo` and `icon`.
+  `GET` covers `backups/<slug>` and `backups/<slug>/info`, which hold the same backup metadata, the `audio`, `cli`, `core`, `dns`, `host`, `multicast`, `observer` and `supervisor` logs routes, `addons/<slug>/changelog`, `documentation` and `logs`, and add-on `logo` and `icon`.
   `POST` covers `backups/<slug>/restore/full`, `backups/<slug>/restore/partial` and `backups/new/upload`.
 - **REST `/api/backup/*`:** Home Assistant Core registers only `/api/backup/download/<id>` and `/api/backup/upload` ([backup/http.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/backup/http.py)).
   Only `POST /api/backup/upload` is sent.
@@ -256,7 +262,9 @@ Connection failures before dispatch retain connection guidance.
     An invalid or oversized reply to a dispatched write also carries the unknown-outcome hint.
 - **Redaction on both fallbacks:** Raw output masks the token, secret-named fields, bearer values, JWTs, PEM blocks, `AccountKey=` and `SharedAccessSignature=` values.
   The shared redactor treats `webhook_id` as a secret-named field, including in automation configs, previews and trace results.
-  It also treats `session`, names ending in `session_id` or `session_key`, `auth_header`, `encryption_key` and names ending in `psk` as secret-named fields.
+  It also treats names ending in `session_id` or `session_key`, `auth_header`, `encryption_key` and names ending in `psk` as secret-named fields.
+  A field named `session` is masked only when its value is a token-like string of 16 or more characters, as in an ingress session answer, so a session object such as a charging session stays visible.
+  It masks the password in `scheme://user:password@host` URLs, keeps the scheme, user and host, and leaves URLs and addresses without a password unchanged.
   A bare `key` is not secret-named, because Lovelace cards, selectors and registries use it for ordinary data.
   It also masks URL query values named `sig` or `key`, or whose names contain `signature`, `token`, `secret`, `passw`, `credential`, `api_key` or `access_key` (for example `X-Amz-Signature`, `X-Goog-Signature` and `X-Amz-Security-Token`).
   This includes signed URLs with query delimiters percent-encoded at the same depth, up to eight encoding levels deep, and the same redaction applies to `writes.log`.

@@ -207,6 +207,14 @@ describe("AC-025 raw ws request validation", () => {
     ["backup/unknown", {}, "outside the checked backup command list"],
     ["hacs/subscribe", { signal: "hacs_dispatch" }, "outside the checked hacs command list"],
     ["hacs/config", {}, "outside the checked hacs command list"],
+    ["Backup/Info", {}, "has capitals, whitespace or a backslash"],
+    ["HACS/info", {}, "has capitals, whitespace or a backslash"],
+    [" backup/info", {}, "has capitals, whitespace or a backslash"],
+    ["backup/ info", {}, "has capitals, whitespace or a backslash"],
+    ["backup\\info", {}, "has capitals, whitespace or a backslash"],
+    ["supervisor\\subscribe", {}, "has capitals, whitespace or a backslash"],
+    ["supervisor\\api", {}, "can create or return a credential"],
+    ["backup/ config/info", {}, "can create or return a credential"],
     ["", {}, "Command type must not be empty"],
   ])("refuses %s %j before resolving credentials", async (type, payload, message) => {
     const ha = await serve({});

@@ -212,6 +212,8 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>] [--request-id <id>] [--profile <name>] [--config <path>]`: send one raw WebSocket command with an optional JSON object payload and print `success` with the redacted `result` or vendor `error`; raw writes are recorded in the write journal and print an `entryId`.
   `hassio` service calls are sent like any other write, and Home Assistant's own permissions decide.
   Supervisor, ingress, backup and HACS routes and commands are sent only when they are on the checked lists in the design, because the rest may create or return a credential.
+  Use them in canonical form: percent-encoded paths, and WebSocket types with capitals, whitespace or a backslash, are refused in these families.
+  The Supervisor, Core, host and add-on log routes are allowed for administrators. Logs are free text, and the redactor masks only the forms it knows, so a log may show a password that an integration or add-on printed.
   Calls that can create or return a credential are refused: backup archive downloads, ingress, `supervisor/api`, `supervisor/api/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*`.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
