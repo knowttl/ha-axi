@@ -22,6 +22,7 @@ Unit `S6` adds the [helpers commands](skills/ha-axi/SKILL.md#commands) for listi
 Unit `S7` adds the [dashboards commands](skills/ha-axi/SKILL.md#commands) for listing dashboards, reading `views` and `strategy` configs and resources, and the dedicated `dashboards create`, `update`, `save` and `delete` writes, with a `--replace-strategy` guard on save.
 Unit `S8` (standalone half) is accepted by the owner and recorded in the [live commissioning record](docs/commissioning/s8-standalone-live.md); live commissioning runs route through the safety-enforcing harness in `scripts/live-commissioning.ts`, and the Artium half is still open.
 v2.0 adds the [integrations commands](skills/ha-axi/SKILL.md#commands) for integration config, options and subentry flows and entry lifecycle writes, built from the [v2 implementation plan](docs/plan-v2.md) and recorded in the [disposable-container commissioning record](docs/commissioning/v2-config-flows-disposable.md).
+Integrations writes must not be offered through Artium until its adapter tests prove the [secret flag restrictions](skills/ha-axi/SKILL.md#commands).
 The package is published to npm as `@knowttl/ha-axi`; see [Release](#release).
 More Home Assistant commands arrive in later units; see the [implementation plan](docs/design/implementation-plan.md).
 

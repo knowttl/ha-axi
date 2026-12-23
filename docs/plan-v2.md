@@ -11,8 +11,8 @@ The v1 plan stays in [design/implementation-plan.md](design/implementation-plan.
 A unit is done only when its evidence exists and passes.
 This plan describes the work and does not instruct anyone to start a unit.
 Evidence runs offline against FakeHa on loopback, except S4, which touches only a disposable container on 127.0.0.1 and never the owner's Home Assistant.
-The plan is temporary.
-Remove this plan when `docs/commissioning/v2-config-flows-disposable.md` exists.
+Every unit is done, and its live evidence is in [the disposable-container commissioning record](commissioning/v2-config-flows-disposable.md).
+The plan stays because its [Decisions](#decisions) record behaviour that no other document records, such as the default `--kind` and the outcome of intermediate flow results.
 
 ## Build order
 
@@ -501,7 +501,7 @@ Evidence:
 
 ## Decisions
 
-1. The design's counts say 11 write commands, but its inventory lists 12 (`flows start|resume|step|abort|ignore`, `options start`, `subentries start|delete`, `reload`, `disable`, `enable`, `remove`) and D2 excludes `update`. Assumption: 12 write commands and 5 reads, and tests assert the registry, not the summary count. Source: design lines 13, 150-167.
+1. The design's counts said 11 write commands (since corrected to 12), but its inventory lists 12 (`flows start|resume|step|abort|ignore`, `options start`, `subentries start|delete`, `reload`, `disable`, `enable`, `remove`) and D2 excludes `update`. Assumption: 12 write commands and 5 reads, and tests assert the registry, not the summary count. Source: design lines 13, 150-167.
 2. Intermediate flow results (`form`, `menu`, `external`, `progress`) have no created object to read back. Assumption: an HTTP 200 FlowResult is its own verification, so the outcome is `executed_verified`, and only `create_entry` uses the readback rules. Source: design lines 204, 206-212.
 3. Stateless previews for `step`, `resume` and `abort` have no before-state. Assumption: the digest covers the normalized REST request (method, path, canonical JSON body with resolved secrets merged) and the base-state hash is empty. Source: design lines 48, 183, 192.
 4. When `--kind` is omitted on `resume`, `step` or `abort`, the command defaults to kind `config` and does not fail locally. A 404 prints a hint to retry with `--kind`. `flows ignore` takes no `--kind` because it is a WebSocket command. Source: design lines 160-163, 200.

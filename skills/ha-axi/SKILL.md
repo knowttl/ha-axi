@@ -98,7 +98,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   A stored-config `404 Resource not found` returns `NOT_EDITABLE` when the state list has a script with that object ID or a scene with that `id` attribute, and `NOT_FOUND` otherwise.
   The same mapping applies to `update` and `delete`.
   Other HTTP 404 responses return `UPSTREAM_ERROR`.
-- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes`, `registries`, `helpers` and `dashboards` command accepts `--profile <name>` and `--config <path>`.
+- Every `states`, `actions`, `events`, `automations`, `scripts`, `scenes`, `registries`, `helpers`, `dashboards` and `integrations` command accepts `--profile <name>` and `--config <path>`.
   Empty lists use the same `0 results` format as diagnostics.
   The navigation hints from `states list`, `states get` and `actions list` retain any explicit profile and config selections.
 - The dedicated write commands below accept `--execute --confirm <digest>` and an optional `--request-id <id>` during execution.
