@@ -459,7 +459,6 @@ describe("attempt 15 backup completion regressions", () => {
       "UPSTREAM_ERROR",
       /did not complete within 1000ms/i,
     );
-    // Each attempt takes at least 600 ms, so a third one can only start after the shared 1,000 ms.
     expect(downloadAttempts).toBeGreaterThanOrEqual(1);
     expect(downloadAttempts).toBeLessThan(3);
   });
