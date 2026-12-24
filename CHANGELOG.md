@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.0-alpha.9](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.8...ha-axi-v0.1.0-alpha.9) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep the earlier rules in hosted runs ([#61](https://github.com/knowttl/ha-axi/issues/61)) ([381801c](https://github.com/knowttl/ha-axi/commit/381801c523fda992c8a7e0038b4bf5521ba043c2))
+
 ## [0.1.0-alpha.8](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.7...ha-axi-v0.1.0-alpha.8) (2026-12-24)
 
 
