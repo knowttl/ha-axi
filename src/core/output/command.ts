@@ -6,7 +6,7 @@ import { z } from "zod";
 import { AxiError, errnoCode } from "../credentials/errors.ts";
 import type { Host } from "../credentials/paths.ts";
 import type { PrivateFiles } from "../credentials/private-file.ts";
-import type { Redactor } from "../credentials/redact.ts";
+import { type Redactor, SECRETS_HINT } from "../credentials/redact.ts";
 
 export type Output = Record<string, unknown>;
 export type JsonObject = Readonly<Record<string, unknown>>;
@@ -123,10 +123,24 @@ function decimalValue(source: string): string {
   return `${coefficient.startsWith("-") ? "-" : ""}${significant}e${String(scale)}`;
 }
 
+export function registerInputSecrets(value: unknown, redactor: Redactor): void {
+  if (Array.isArray(value)) for (const item of value) registerInputSecrets(item, redactor);
+  else if (typeof value === "object" && value !== null) {
+    for (const [key, item] of Object.entries(value)) {
+      if (typeof item === "string" && item !== "" && /passw|secret|token/i.test(key)) {
+        if (item.length >= 8) redactor.register(item);
+        else redactor.registerShort(item);
+      }
+      else registerInputSecrets(item, redactor);
+    }
+  }
+}
+
 export async function payload(
   values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined },
   stdin: () => Promise<Buffer>,
-  mode: "write" | "raw" = "write",
+  mode: "write" | "raw",
+  redactor: Redactor,
 ): Promise<JsonObject | undefined> {
   const file = values["payload-file"];
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --payload-file and --stdin");
@@ -155,10 +169,15 @@ export async function payload(
   }
   const parsed = jsonObjectSchema.safeParse(json);
   if (!parsed.success) throw new AxiError("INVALID_ARGUMENT", `${flag} must contain a JSON object`);
+  registerInputSecrets(parsed.data, redactor);
   return parsed.data;
 }
 
-export const render = (value: Output, redactor: Redactor): string => `${redactor.output(encode(value))}\n`;
+export function render(value: Output, redactor: Redactor): string {
+  const settled = redactor.settle(value);
+  const shown = settled.hidden ? { ...settled.value, secrets: { hidden: true, help: SECRETS_HINT } } : settled.value;
+  return `${redactor.output(encode(shown))}\n`;
+}
 
 export const errorOutput = (error: AxiError): Output => ({
   error: { code: error.code, message: error.message },

@@ -20,6 +20,7 @@ Output is TOON by default; errors are printed to stdout in the same structured f
 - `ha-axi auth status [--profile <name>] [--config <path>]`: show the selected profile, how it was selected, the origin, the token source (`env:<VAR>` or `file:<path>`), file protection, read-only state and write grants. It resolves the token but never prints it.
 - `ha-axi profile list [--config <path>]`: list the profiles in `config.json`.
 - `ha-axi profile set <name> [--config <path>] --origin <url> (--token-env <VAR> | --token-file <path>) [--allow-insecure-http] [--allow-writes] [--allow-op <grantId>]...`: create or replace a profile; it writes `config.json` atomically with private permissions and never accepts a token value.
+  Without `--allow-writes` or `--allow-op` the profile has no `writes` setting and allows every dedicated write. `--allow-writes` alone also allows every grant, and `--allow-op` limits the profile to the grants it names.
 - `ha-axi profile remove <name> [--config <path>]`: remove a profile.
 - `ha-axi config path [--config <path>]`: print the `config.json` and `writes.log` paths.
 - `ha-axi doctor [--profile <name>] [--config <path>]`: check the profile and token with one bounded `GET /api/config`; reports the Home Assistant version, state and component count.
@@ -214,7 +215,13 @@ Output is TOON by default; errors are printed to stdout in the same structured f
   Supervisor, ingress, backup and HACS routes and commands are sent only when they are on the checked lists in the design, because the rest may create or return a credential.
   Use them in canonical form: percent-encoded paths, and WebSocket types with capitals, whitespace or a backslash, are refused in these families.
   The Supervisor, Core, host and add-on log routes are allowed for administrators. Logs are free text, and the redactor masks only the forms it knows, so a log may show a password that an integration or add-on printed.
-  Calls that can create or return a credential are refused: backup archive downloads, ingress, `supervisor/api`, `supervisor/api/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*`.
+  Backup archive downloads, ingress and `auth/*` are always refused, because they hold or mint the account's own credentials.
+  Outside hosted runs, `config/auth/*` and `config/auth_provider/homeassistant/*` user and password commands and `backup/config/update` are ordinary writes, and `config/auth/list` is a read.
+  `backup/config/info` returns the backup password and `supervisor/api` reaches any Supervisor endpoint, so both need `showSecrets: true`, and `supervisor/api` is always a write.
+  Its ingress session, login check, backup download and Core proxy endpoints stay refused.
+  Send passwords in `--payload-file` or `--stdin`. They stay hidden in output and are never journaled.
+  A hosted run refuses all of these as before, except `backup/config/info` with an explicit `showSecrets: true`.
+  A WebSocket `unauthorized` result says nothing changed, except for `call_service` and `execute_script`, whose outcome stays unknown.
   ha-axi sets the envelope `id` and `type`, so leave them out of the payload.
 - `ha-axi writes status <entryId>` and `ha-axi writes pending` inspect the local journal. See the [journal command contract](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-journal-inspection).
 
@@ -243,6 +250,13 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
   The packaged `artium-inventory.json` lists `profile set` and `profile remove` under `blockedCommands`, so they are unavailable there.
 
 ## Safety model
+
+- A profile without a `writes` setting allows every dedicated write. `writes.allowWrites: false` refuses them all, and `writes.operations` allows only the listed grants, so an empty list refuses all of them.
+  `HA_AXI_READ_ONLY=true` always wins. In a hosted run (`HA_AXI_HOSTED=1`) a missing `writes` setting refuses every dedicated write, and `allowWrites: true` needs an `operations` list.
+- Secrets that Home Assistant returns, such as webhook IDs, integration passwords and API keys, show as `[REDACTED]` with one `secrets` notice unless the profile sets `showSecrets: true` (`HA_AXI_SHOW_SECRETS=true` for the environment profile).
+  Previews and the write journal always hide them. The tool's own token, sessions and access tokens are never shown, and routes that mint or return them are always refused.
+  In a hosted run every credential route stays refused, except `backup/config/info` with an explicit `showSecrets: true`.
+- A definite HTTP 401 or 403 to a write means Home Assistant refused it and nothing changed. A write that fails before it reaches Home Assistant is journaled as `not_sent`.
 
 - Follow the [dedicated write lifecycle](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) for preview, confirmation, authorization and request-ID replay.
   For an unresolved write, run `ha-axi writes status <entryId>` and check Home Assistant before deciding what to do next.

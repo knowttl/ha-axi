@@ -12,7 +12,35 @@ const HTTPS_AGENT = new HttpsAgent();
 
 export const UNKNOWN_OUTCOME = "The write outcome is unknown. Check Home Assistant state before sending it again.";
 
+export const NOT_SENT = "The write was not sent, so nothing changed.";
+const MAX_REASON_CHARS = 300;
+
 export const outcomeUnknown = (error: AxiError): boolean => error.help.includes(UNKNOWN_OUTCOME);
+export const notSent = (error: AxiError): boolean => error.help.includes(NOT_SENT);
+export const withheld = (error: AxiError): AxiError =>
+  notSent(error) || outcomeUnknown(error) ? error : new AxiError(error.code, error.message, [...error.help, NOT_SENT]);
+
+function vendorReason(text: string): string {
+  let reason = text;
+  try {
+    const body: unknown = JSON.parse(text);
+    if (typeof body === "object" && body !== null && "message" in body && typeof body.message === "string") reason = body.message;
+  } catch {
+    reason = text;
+  }
+  const clean = reason.replace(/[\p{Cc}\s]+/gu, " ").trim();
+  return clean === "" ? "no reason given" : clean.slice(0, MAX_REASON_CHARS);
+}
+
+export const CLOUDFLARE_HELP = "Cloudflare refused the request signature (Error 1010); allow the ha-axi User-Agent in front of Home Assistant";
+
+export function refusedWrite(status: number, text: string, label: string, vendorText = true): AxiError {
+  if (status === 403 && /\b1010\b/.test(text)) return new AxiError("FORBIDDEN", `${label} returned HTTP 403`, [CLOUDFLARE_HELP]);
+  const message = `Home Assistant refused ${label} (HTTP ${String(status)}), so nothing changed${vendorText ? `: ${vendorReason(text)}` : ""}`;
+  return status === 401
+    ? new AxiError("AUTH_FAILED", message, ["Create a new long-lived access token and point the profile's SecretRef at it"])
+    : new AxiError("FORBIDDEN", message, ["Use a token from a Home Assistant administrator account"]);
+}
 
 export function rejectedStatus(response: IncomingMessage, label: string): AxiError | undefined {
   const status = response.statusCode ?? 0;
@@ -31,7 +59,8 @@ export const authFailed = (label: string, reason: string): AxiError =>
 
 export function transportError(error: unknown, origin: string, timedOut: boolean, dispatched: boolean, effect: "read" | "write"): AxiError {
   const unknownOutcome = dispatched && effect === "write";
-  const connectionHelp = ["Check the profile origin and that Home Assistant is running"];
+  const unsent = effect === "write" && !dispatched ? [NOT_SENT] : [];
+  const connectionHelp = ["Check the profile origin and that Home Assistant is running", ...unsent];
   if (timedOut) {
     const help = unknownOutcome ? [UNKNOWN_OUTCOME] : dispatched ? [] : connectionHelp;
     return new AxiError("UPSTREAM_TIMEOUT", `${origin} did not respond in time`, help);
@@ -40,9 +69,22 @@ export function transportError(error: unknown, origin: string, timedOut: boolean
   if (unknownOutcome) return new AxiError("UPSTREAM_UNREACHABLE", `Lost the connection to ${origin} (${code})`, [UNKNOWN_OUTCOME]);
   return new AxiError("UPSTREAM_UNREACHABLE", `Cannot reach ${origin} (${code})`,
     CERTIFICATE_ERROR.test(code)
-      ? ["Trust a private CA with NODE_EXTRA_CA_CERTS; certificate verification is never disabled"]
+      ? ["Trust a private CA with NODE_EXTRA_CA_CERTS; certificate verification is never disabled", ...unsent]
       : connectionHelp,
   );
+}
+
+async function reasonText(response: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  const body: AsyncIterable<Buffer> = response;
+  for await (const chunk of body) {
+    chunks.push(chunk);
+    size += chunk.byteLength;
+    if (size > MAX_REASON_CHARS * 4) break;
+  }
+  response.destroy();
+  return Buffer.concat(chunks).subarray(0, MAX_REASON_CHARS * 4).toString("utf8");
 }
 
 export async function mutateRest(session: Session, request: RestRequest, effect: "read" | "write"): Promise<RestResponse> {
@@ -84,6 +126,10 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     });
     const status = response.statusCode ?? 0;
     const rejected = rejectedStatus(response, label);
+    if (rejected !== undefined && effect === "write" && status === 401) {
+      if (session.vendorText === false) response.destroy();
+      throw refusedWrite(status, session.vendorText === false ? "" : await reasonText(response), label, session.vendorText);
+    }
     if (rejected !== undefined) {
       response.destroy();
       throw rejected;

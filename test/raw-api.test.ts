@@ -222,6 +222,10 @@ describe("CRED-007 raw REST output redaction", () => {
   });
 
   const tail = "public information that follows the credential and remains available";
+  const uncut = (text: string, limit: number): string => {
+    const open = text.lastIndexOf("[REDACTED]", limit - 1);
+    return open >= 0 && open + "[REDACTED]".length > limit ? text.slice(0, open) : text.slice(0, limit);
+  };
   it.each([
     ["a PEM block", { text: `${payload.attributes.pem}\n${tail}` }, 42, `[REDACTED]\n${tail}`],
     ["a registered secret", { text: `${CANARY} ${tail}` }, 8, `[REDACTED] ${tail}`],
@@ -234,7 +238,7 @@ describe("CRED-007 raw REST output redaction", () => {
     const result = await runCli(["api", "GET", "/api/states/camera.porch", "--max-bytes", String(limit)], env(ha));
     expect(result.code).toBe(0);
     expect(decode(result.stdout)).toMatchObject({
-      body: redacted.slice(0, limit),
+      body: uncut(redacted, limit),
       truncated: true,
     });
   });

@@ -337,11 +337,11 @@ export const flowsStep: Handler = async (args, context) => {
   }
   const basePayload = values["menu-option"] !== undefined
     ? { next_step_id: values["menu-option"] }
-    : (await payload(values, context.stdin) ?? {});
+    : (await payload(values, context.stdin, "write", context.redactor) ?? {});
   const previewPayload = cloneJsonObject(basePayload);
   const dispatchPayload = cloneJsonObject(basePayload);
   for (const binding of secretBindings) {
-    insertPath(previewPayload, binding.path, `[SECRET ${secretSource(binding.ref)}]`, binding.field);
+    insertPath(previewPayload, binding.path, context.redactor.placeholder(`[SECRET ${secretSource(binding.ref)}]`), binding.field);
     const resolved = resolveFlowSecret(binding.ref, context.host, context.files, context.redactor);
     insertPath(dispatchPayload, binding.path, resolved, binding.field);
   }

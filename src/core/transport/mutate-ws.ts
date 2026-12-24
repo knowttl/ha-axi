@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import WebSocket from "ws";
 import { z } from "zod";
 import { AxiError, errnoCode } from "../credentials/errors.ts";
-import { authFailed, DEFAULT_TIMEOUT_MS, rejectedStatus, transportError, UNKNOWN_OUTCOME } from "./mutate.ts";
+import { authFailed, DEFAULT_TIMEOUT_MS, rejectedStatus, transportError, UNKNOWN_OUTCOME, withheld } from "./mutate.ts";
 import { type Session, statusError } from "./rest.ts";
 import type { WsPayload, WsRequest, WsResult } from "./ws.ts";
 
@@ -87,12 +87,13 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
     const settle = (outcome: WsResult | AxiError): void => {
       if (phase === "settled") return;
       const invalidWriteReply = outcome instanceof AxiError && outcome.code === "INVALID_RESPONSE" && unknownOutcome();
+      const sent = phase === "sent";
       phase = "settled";
       clearTimeout(timer);
       socket.terminate();
       if (outcome instanceof AxiError) reject(invalidWriteReply
         ? new AxiError(outcome.code, outcome.message, [...outcome.help, UNKNOWN_OUTCOME])
-        : outcome);
+        : effect === "write" && !sent ? withheld(outcome) : outcome);
       else resolve(outcome);
     };
     const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;

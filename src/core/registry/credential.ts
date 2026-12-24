@@ -16,6 +16,7 @@ export const hostedProfileSchema = z
     writes: z
       .strictObject({ allowWrites: z.boolean(), operations: z.array(grantIdSchema) })
       .default({ allowWrites: false, operations: [] }),
+    showSecrets: z.boolean().optional().meta({ description: "Show secrets that Home Assistant returns, such as webhook IDs and integration passwords. Absent or false hides them. The tool's own token stays hidden." }),
   })
   .meta({
     title: "Home Assistant credential profile",

@@ -52,7 +52,7 @@ async function readConfig(session: Session, urlPath: string | null, context: Con
 }
 
 async function body<T extends Row>(schema: z.ZodType<T>, mode: string, fields: string, values: Payload, context: Context): Promise<T> {
-  const input = await payload(values, context.stdin);
+  const input = await payload(values, context.stdin, "write", context.redactor);
   if (input === undefined) throw new AxiError("INVALID_ARGUMENT", `Pass the dashboard ${mode === "save" ? "config" : "fields"} as one JSON object with --payload-file <path> or --stdin`);
   const parsed = schema.safeParse(input);
   if (!parsed.success) {

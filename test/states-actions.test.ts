@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { SECRETS_HINT } from "../src/core/credentials/redact.ts";
 import { type FakeHa, gate, loadFixture, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
 import { isolatedEnv, runCli, writeLog, writeProfile } from "./support/run.ts";
 import { type VirtualClock, virtualClock } from "./support/virtual-clock.ts";
@@ -90,9 +91,9 @@ describe("AC-007 and AC-008 states", () => {
   });
 
   it.each([
-    ['{"access_token":"integration-credential"}', '{"access_token":"[REDACTED]"}'],
-    ['{"{\\"token\\":\\"integration-secret\\"}":1}', '{"{\\"token\\":\\"[REDACTED]\\"}":1}'],
-  ])("redacts JSON-text credentials from state rows and attributes (%s)", async (text, redacted) => {
+    ['{"access_token":"integration-credential"}', '{"access_token":"[REDACTED]"}', {}],
+    ['{"{\\"token\\":\\"integration-secret\\"}":1}', '{"{\\"token\\":\\"[REDACTED]\\"}":1}', { secrets: { hidden: true, help: SECRETS_HINT } }],
+  ])("redacts JSON-text credentials from state rows and attributes (%s)", async (text, redacted, notice) => {
     const state = { ...SUN, state: text, attributes: { friendly_name: text } };
     const ha = await serve({ "GET /api/states": { json: [state] }, "GET /api/states/sun.sun": { json: state } });
     const row = { entity_id: "sun.sun", state: redacted, friendly_name: redacted, last_changed: SUN["last_changed"] };
@@ -100,7 +101,7 @@ describe("AC-007 and AC-008 states", () => {
     const get = await runCli(["states", "get", "sun.sun"], env(ha));
     expect([list.code, get.code]).toEqual([0, 0]);
     expect(decode(list.stdout)).toMatchObject({ states: [row] });
-    expect(decode(get.stdout)).toEqual({ ...row, attributes: { friendly_name: redacted } });
+    expect(decode(get.stdout)).toEqual({ ...row, attributes: { friendly_name: redacted }, ...notice });
   });
 
   it("gets one entity with its attributes", async () => {
@@ -448,11 +449,12 @@ describe("AC-010 actions call", () => {
   it.each([
     { name: "an admin-only refusal", error: { code: "unauthorized", message: "Unauthorized" } },
     { name: "an entity control refusal", error: { code: "home_assistant_error", message: "Unauthorized" } },
-  ])("reports $name of call_service as FORBIDDEN", async ({ error }) => {
+  ])("reports $name of call_service as an unknown outcome, because a script may have run earlier steps", async ({ error }) => {
     const ha = await serve({}, { call_service: { frames: (id) => [{ id, type: "result", success: false, error }] } });
     const { run, output } = await previewThenExecute(["actions", "call", "script.ha_axi_probe"], ha);
-    expect([run.code, errorOutput.parse(output).error.code]).toEqual([3, "FORBIDDEN"]);
-    expect(journal()).toEqual(["intent", "failed"]);
+    expect([run.code, errorOutput.parse(output).error.code]).toEqual([7, "UNKNOWN_OUTCOME"]);
+    expect(errorOutput.parse(output).error.message).toContain("after it may have run earlier steps");
+    expect(journal()).toEqual(["intent", "unknown_outcome"]);
   });
 
   it("reports a removed service as NOT_FOUND on dispatch and replay", async () => {
@@ -476,10 +478,10 @@ describe("AC-010 actions call", () => {
     const error = { code: "unauthorized", message: "Unauthorized" };
     const ha = await serve({}, { call_service: { frames: (id) => [{ id, type: "result", success: false, error }] } });
     const { run, output } = await previewThenExecute(["actions", "call", name], ha);
-    expect([run.code, errorOutput.parse(output).error.code]).toEqual([3, "FORBIDDEN"]);
+    expect([run.code, errorOutput.parse(output).error.code]).toEqual([7, "UNKNOWN_OUTCOME"]);
     expect(errorOutput.parse(output).error.message).toContain("Unauthorized");
     expect(calls(ha)).toEqual([{ id: 1, type: "call_service", domain, service }]);
-    expect(journal()).toEqual(["intent", "failed"]);
+    expect(journal()).toEqual(["intent", "unknown_outcome"]);
   });
 });
 

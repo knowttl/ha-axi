@@ -13,7 +13,7 @@ const LOCK_RETRY_MS = 25;
 export type LockTiming = { readonly now: () => number; readonly pause: (ms: number) => Promise<void> };
 const realTiming: LockTiming = { now: () => Date.now(), pause: (ms) => delay(ms) };
 
-export const OUTCOMES = ["executed_verified", "executed_unverified", "executed_mismatch", "unknown_outcome", "failed"] as const;
+export const OUTCOMES = ["executed_verified", "executed_unverified", "executed_mismatch", "unknown_outcome", "failed", "not_sent"] as const;
 
 const intentSchema = z.object({
   kind: z.literal("intent"),
@@ -75,9 +75,9 @@ export class Journal {
 
   append(record: Intent | OutcomeRecord): void {
     const safeRecord = record.kind === "outcome" && record.message !== undefined
-      ? { ...record, message: this.#redactor.untrustedText(record.message) }
+      ? { ...record, message: this.#redactor.hiding(() => this.#redactor.untrustedText(record.message ?? "")) }
       : record;
-    this.#files.append(this.path, this.#defaultDirectory, JSON.stringify(redactPayload(safeRecord, this.#redactor)));
+    this.#files.append(this.path, this.#defaultDirectory, this.#redactor.settleText(this.#redactor.hiding(() => JSON.stringify(redactPayload(safeRecord, this.#redactor)))));
   }
 
   async locked<T>(action: () => Promise<T>): Promise<T> {

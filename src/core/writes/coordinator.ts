@@ -5,10 +5,10 @@ import type { Host } from "../credentials/paths.ts";
 import type { PrivateFiles } from "../credentials/private-file.ts";
 import { type Redactor, redactPayload } from "../credentials/redact.ts";
 import type { GrantId } from "../registry/types.ts";
-import { mutateRest, outcomeUnknown, UNKNOWN_OUTCOME } from "../transport/mutate.ts";
+import { mutateRest, notSent, outcomeUnknown, refusedWrite, UNKNOWN_OUTCOME, withheld } from "../transport/mutate.ts";
 import { mutateWs } from "../transport/mutate-ws.ts";
 import { type RestRequest, type RestResponse, type Session, statusError } from "../transport/rest.ts";
-import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
+import { type WsRequest, type WsResult, wsFailure, wsRefusal } from "../transport/ws.ts";
 import {
   canonicalJson,
   CONFIRMATION_TTL_SECONDS,
@@ -112,8 +112,12 @@ function gate(plan: WritePlan, selection: Selection): void {
   const refuse = (reason: string, help: string): AxiError =>
     new AxiError("WRITE_DISABLED", `${plan.grantId} is refused: ${reason}; nothing was sent`, [help, "Run without --execute to preview the write"]);
   if (selection.readOnly) throw refuse("HA_AXI_READ_ONLY is true", "Previews still work while HA_AXI_READ_ONLY is true");
-  if (!selection.writes.allowWrites) throw refuse(`profile ${selection.name} does not allow writes`, `Set writes.allowWrites to true for profile ${selection.name}`);
-  if (!selection.writes.operations.includes(plan.grantId)) {
+  const { allowWrites, operations } = selection.writes;
+  if (!allowWrites) throw refuse(`profile ${selection.name} does not allow writes`, `Set writes.allowWrites to true for profile ${selection.name}`);
+  if (operations === undefined && selection.hosted) {
+    throw refuse(`hosted profile ${selection.name} does not list its grants`, `List the granted operations in writes.operations for profile ${selection.name}`);
+  }
+  if (operations !== undefined && !operations.includes(plan.grantId)) {
     throw refuse(`profile ${selection.name} does not grant it`, `Add ${plan.grantId} to writes.operations for profile ${selection.name}`);
   }
 }
@@ -165,17 +169,23 @@ async function confirm(plan: WritePlan, input: Omit<DigestInput, "baseStateHash"
 }
 
 async function dispatch(plan: WritePlan, session: Session, redactor: Redactor): Promise<Readback> {
-  const prepared = await plan.prepare?.();
-  if (prepared !== undefined) return prepared;
+  let early;
+  try {
+    early = await plan.prepare?.();
+  } catch (error) {
+    throw withheld(error instanceof AxiError ? error : new AxiError("UPSTREAM_ERROR", "The write could not be prepared"));
+  }
+  if (early !== undefined) return early;
   if ("ws" in plan) {
     const request = plan.send?.() ?? plan.ws;
     const result = await mutateWs(session, request, "write");
-    if (!result.success) throw plan.onError?.(result.error) ?? wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
+    if (!result.success) throw plan.onError?.(result.error) ?? wsRefusal(request.type, result.error, redactor) ?? wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
     return await readback(() => plan.verify(result));
   }
   const response = await mutateRest(session, plan.rest, "write");
   if (response.status < 200 || response.status > 299) {
-    throw plan.onError?.(response) ?? statusError(response.status, response.text, `${plan.rest.method} ${plan.rest.path}`);
+    const label = `${plan.rest.method} ${plan.rest.path}`;
+    throw plan.onError?.(response) ?? (response.status === 403 ? refusedWrite(response.status, response.text, label, session.vendorText) : statusError(response.status, response.text, label));
   }
   return await readback(() => plan.verify(response));
 }
@@ -216,10 +226,11 @@ async function execute(plan: WritePlan, journal: Journal, intent: Intent, { sess
       }
       throw failure;
     }
+    const unsent = notSent(error);
     try {
-      record("failed", error);
+      record(unsent ? "not_sent" : "failed", error);
     } catch {
-      throw unknownWrite(intent, "the outcome could not be journaled", plan.unknownHelp);
+      throw unsent ? error : unknownWrite(intent, "the outcome could not be journaled", plan.unknownHelp);
     }
     throw new AxiError(error.code, error.message, [...error.help, statusHelp(intent.entryId)]);
   }
@@ -273,7 +284,7 @@ async function coordinate(request: WritePlan, options: WriteOptions, context: Wr
       target: plan.target,
       confirm: token,
       expiresAt: new Date((issuedAtEpoch + CONFIRMATION_TTL_SECONDS) * 1000).toISOString(),
-      ...(changes === undefined ? {} : { changes: redactPayload(changes, redactor) }),
+      ...(changes === undefined ? {} : { changes: redactor.hiding(() => redactPayload(changes, redactor)) }),
       help: [`Run the same command with --execute --confirm ${token} within ${String(CONFIRMATION_TTL_SECONDS / 60)} minutes to apply it`],
     };
   }

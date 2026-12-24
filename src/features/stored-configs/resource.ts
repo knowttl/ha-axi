@@ -101,8 +101,8 @@ export function resource(kind: Kind): Readonly<Record<string, Handler>> {
     return { id, config: redactPayload(config, context.redactor) };
   };
 
-  async function requestedConfig(values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined }, id: string, stdin: () => Promise<Buffer>): Promise<JsonObject> {
-    const body = await payload(values, stdin);
+  async function requestedConfig(values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined }, id: string, stdin: () => Promise<Buffer>, redactor: Redactor): Promise<JsonObject> {
+    const body = await payload(values, stdin, "write", redactor);
     if (body === undefined) throw new AxiError("INVALID_ARGUMENT", `Pass the ${noun} config as one JSON object with --payload-file <path> or --stdin`);
     if (!kind.storesId) {
       if (Object.hasOwn(body, "id")) throw new AxiError("INVALID_ARGUMENT", `A ${noun} config has no id; the ID is the <id> argument`);
@@ -115,7 +115,7 @@ export function resource(kind: Kind): Readonly<Record<string, Handler>> {
   const upsert = (mode: "create" | "update"): Handler => async (args, context) => {
     const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS }, 1);
     const id = configId(positionals[0] ?? "");
-    const config = await requestedConfig(values, id, context.stdin);
+    const config = await requestedConfig(values, id, context.stdin, context.redactor);
     const write = open(values, context);
     const before = async () => {
       const current = await readConfig(write.session, id);

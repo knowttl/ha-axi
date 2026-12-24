@@ -1,12 +1,11 @@
-import { StringDecoder } from "node:string_decoder";
 import { selectProfile } from "../../core/credentials/config.ts";
 import { AxiError } from "../../core/credentials/errors.ts";
 import { type Redactor, redactPayload } from "../../core/credentials/redact.ts";
-import { type Handler, parse, PAYLOAD, payload as readPayload, readInput, SELECT, secretName, selector } from "../../core/output/command.ts";
+import { type Handler, parse, PAYLOAD, payload as readPayload, readInput, registerInputSecrets, SELECT, secretName, selector } from "../../core/output/command.ts";
 import { connect, MAX_REST_RESPONSE_BYTES, type Pairs, readRest, type RestResponse } from "../../core/transport/rest.ts";
-import { readWs, type WsResult } from "../../core/transport/ws.ts";
+import { readWs, type WsResult, wsRefusal } from "../../core/transport/ws.ts";
 import { passthroughRest, passthroughWs } from "../../core/writes/passthrough.ts";
-import { classifyRest, classifyWs } from "./classify.ts";
+import { classifyRest, classifyWs, opensWithProfile, type WsTarget } from "./classify.ts";
 
 const FORBIDDEN_HEADERS = new Set([
   "authorization", "proxy-authorization", "cookie", "host", "accept-encoding", "content-length", "transfer-encoding", "connection", "upgrade", "user-agent",
@@ -91,6 +90,7 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
   const headers = pairs(values.header, ":", "--header");
   if (file !== undefined && values.stdin === true) throw new AxiError("INVALID_ARGUMENT", "Use at most one of --body-file and --stdin");
   const body = file !== undefined ? readInput(file, "--body-file") : values.stdin === true ? await stdin() : undefined;
+  registerBodySecrets(body, redactor);
   const maxBytes = integer(values["max-bytes"], "--max-bytes", MAX_REST_RESPONSE_BYTES) ?? DEFAULT_MAX_BYTES;
   const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
   const selection = selectProfile(selector(values), host, files);
@@ -109,26 +109,48 @@ const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) =
       : await readRest(session, { ...base, method: "POST", path: target.path });
   }
   const { body: redactedBody, text } = vendorBody(response, redactor);
-  const truncated = Buffer.byteLength(text) > maxBytes;
+  const truncated = redactor.printedBytes(text) > maxBytes;
   return {
     request: `${method} ${target.path}`,
     status: response.status,
     ...(entryId === undefined ? {} : { entryId }),
-    body: truncated ? new StringDecoder("utf8").write(Buffer.from(text).subarray(0, maxBytes)) : redactedBody,
+    body: truncated ? redactor.cut(text, maxBytes) : redactedBody,
     ...(truncated
       ? { truncated: true, help: [`The body was cut at ${String(maxBytes)} bytes (set by --max-bytes)`] }
       : {}),
   };
 };
 
+function registerBodySecrets(body: Buffer | undefined, redactor: Redactor): void {
+  if (body === undefined) return;
+  try {
+    registerInputSecrets(JSON.parse(body.toString("utf8")), redactor);
+  } catch {
+    return;
+  }
+}
+
 const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, WS_OPTIONS, 1);
   const [type = ""] = positionals;
-  const payload = (await readPayload(values, stdin, "raw")) ?? {};
-  const target = classifyWs(type, payload);
+  const payload = (await readPayload(values, stdin, "raw", redactor)) ?? {};
+  let early: WsTarget | undefined;
+  let denied: unknown;
+  try {
+    early = classifyWs(type, payload);
+  } catch (error) {
+    if (!opensWithProfile(type)) throw error;
+    denied = error;
+  }
+  let selection;
+  try {
+    selection = selectProfile(selector(values), host, files);
+  } catch (error) {
+    throw denied ?? error;
+  }
+  const target = early ?? classifyWs(type, payload, selection);
   if (target.kind === "read") rejectReadRequestId(values["request-id"]);
   const timeoutMs = integer(values.timeout, "--timeout", MAX_TIMEOUT_MS);
-  const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
   const request = { type, payload, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
   const requestId = values["request-id"];
@@ -143,6 +165,7 @@ const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) =>
   }
   const logged = entryId === undefined ? {} : { entryId };
   if (reply.success) return { command: type, success: true, ...logged, result: redactPayload(reply.result, redactor) };
+  const refusal = target.kind === "write" ? wsRefusal(type, reply.error, redactor) : undefined;
   return {
     command: type,
     success: false,
@@ -150,7 +173,7 @@ const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) =>
     error: redactPayload(reply.error, redactor),
     ...(reply.error.code === "unknown_command"
       ? { help: ["Home Assistant does not recognise this command type; check the spelling and that its integration is loaded"] }
-      : {}),
+      : refusal === undefined ? {} : { help: [refusal.message] }),
   };
 };
 

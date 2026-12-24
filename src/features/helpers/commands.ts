@@ -43,7 +43,7 @@ async function find(session: Session, helper: Helper, id: string, context: Conte
 }
 
 async function body(schema: z.ZodType<Row>, helper: Helper, mode: string, values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined }, context: Context): Promise<Row | undefined> {
-  const input = await payload(values, context.stdin);
+  const input = await payload(values, context.stdin, "write", context.redactor);
   if (input === undefined) return undefined;
   const parsed = schema.safeParse(input);
   if (!parsed.success) {

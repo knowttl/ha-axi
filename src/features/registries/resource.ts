@@ -74,7 +74,7 @@ export function resource(kind: Kind): Readonly<Record<string, Handler>> {
   };
 
   async function body(schema: z.ZodType<Row>, values: { readonly "payload-file"?: string | undefined; readonly stdin?: boolean | undefined }, mode: string, context: Context): Promise<Row> {
-    const input = await payload(values, context.stdin);
+    const input = await payload(values, context.stdin, "write", context.redactor);
     if (input === undefined) throw new AxiError("INVALID_ARGUMENT", `Pass the ${noun} fields as one JSON object with --payload-file <path> or --stdin`);
     const parsed = schema.safeParse(input);
     if (!parsed.success) {

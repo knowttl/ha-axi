@@ -367,6 +367,8 @@ export const registry: Registry = {
             "read": [
               {
                 "types": [
+                  "config/auth/list",
+                  "backup/config/info",
                   "get_config",
                   "get_states",
                   "get_services",

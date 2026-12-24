@@ -137,7 +137,10 @@ describe("AC-025 raw ws write passthrough", () => {
     expect(ha.messages).toEqual([]);
     const run = await runCli(["ws", type, "--stdin"], env(ha), JSON.stringify(payload));
     expect(run.code).toBe(0);
-    expect(decode(run.stdout)).toEqual({ command: type, success: false, entryId: ENTRY_ID, error: { code: "unauthorized", message: "Unauthorized" } });
+    const refusal = type === "call_service" ? "after it may have run earlier steps" : "so nothing changed";
+    expect(decode(run.stdout)).toEqual({
+      command: type, success: false, entryId: ENTRY_ID, error: { code: "unauthorized", message: "Unauthorized" }, help: [expect.stringContaining(refusal)],
+    });
     expect(commands(ha)).toEqual([{ ...payload, id: 1, type }]);
   });
 
