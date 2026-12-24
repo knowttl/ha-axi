@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.1.0-alpha.8](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.7...ha-axi-v0.1.0-alpha.8) (2026-12-24)
+
+
+### ⚠ BREAKING CHANGES
+
+* A standalone profile without writes, including the environment profile, now allows every dedicated write, and "writes": { "allowWrites": true } without operations allows every grant. "writes": { "allowWrites": false } refuses every dedicated write. An operations list refuses every grant it does not name, and an empty list refuses all of them. HA_AXI_READ_ONLY=true refuses every dedicated and raw write. With HA_AXI_HOSTED=1 a missing writes setting refuses every dedicated write and allowWrites: true without operations refuses every dedicated write. To keep the old standalone behaviour, set "writes": { "allowWrites": false } or list the grants. Hosted runners must set HA_AXI_HOSTED=1. Secrets that Home Assistant returns stay hidden as before, and outside hosted runs the output now adds a secrets notice, until showSecrets: true or HA_AXI_SHOW_SECRETS=true shows them. Outside hosted runs these ws commands are newly open: config/auth/list as a read, config/auth/create, update and delete, the config/auth_provider/homeassistant create, delete, change_password, admin_change_password and admin_change_username commands and backup/config/update as writes that only HA_AXI_READ_ONLY=true refuses, and backup/config/info and supervisor/api with showSecrets: true. In hosted runs all of them stay refused, except backup/config/info with an explicit showSecrets: true. artium-inventory.json lists config/auth/list and backup/config/info under the ws callEffects.read types. A named actions call answered with unauthorized now exits with UNKNOWN_OUTCOME and journals unknown_outcome instead of FORBIDDEN and failed.
+
+### Features
+
+* add integration entry lifecycle commands ([#49](https://github.com/knowttl/ha-axi/issues/49)) ([1c91fd2](https://github.com/knowttl/ha-axi/commit/1c91fd20d34e0c1cdd512d9937660bb60fb40bdd))
+* add integration reads and unlock raw flows ([#46](https://github.com/knowttl/ha-axi/issues/46)) ([5090546](https://github.com/knowttl/ha-axi/commit/509054629c06780d4792902edcb9c70bee9eb111))
+* allow dedicated writes by default and add one switch for returned secrets ([#59](https://github.com/knowttl/ha-axi/issues/59)) ([2e6fc35](https://github.com/knowttl/ha-axi/commit/2e6fc3503ee8fecc2ade40d6e46151e9da125d73))
+* **commissioning:** dispatch harness commands through Artium ([#45](https://github.com/knowttl/ha-axi/issues/45)) ([3f521e0](https://github.com/knowttl/ha-axi/commit/3f521e0c54646c7840affeca54f664641a53cccd))
+* **integrations:** v2 flow engine, secret injection, and protected OAuth handoff ([#48](https://github.com/knowttl/ha-axi/issues/48)) ([3f827c7](https://github.com/knowttl/ha-axi/commit/3f827c7f2febe441891ef62fa4f7101ecf23e31f))
+* **probe:** add disposable-container config flow probe and commissioning record ([#50](https://github.com/knowttl/ha-axi/issues/50)) ([cc071bd](https://github.com/knowttl/ha-axi/commit/cc071bdf1bd19d7b2011116aa10a81ba0653e64c))
+
+
+### Bug Fixes
+
+* pass Home Assistant's own answer through for actions, events and Supervisor routes ([#58](https://github.com/knowttl/ha-axi/issues/58)) ([cbc72ce](https://github.com/knowttl/ha-axi/commit/cbc72cefcc320bffb12f97e77083950e216d27e7))
+
 ## [0.1.0-alpha.7](https://github.com/knowttl/ha-axi/compare/ha-axi-v0.1.0-alpha.6...ha-axi-v0.1.0-alpha.7) (2026-12-09)
 
 
