@@ -5,7 +5,7 @@ import { UNKNOWN_OUTCOME } from "./mutate.ts";
 import { mutateWs } from "./mutate-ws.ts";
 import { type Session, validate } from "./rest.ts";
 
-export const HOSTED_WS_READS = [
+export const WS_READS = [
   "get_config",
   "get_states",
   "get_services",
@@ -35,16 +35,16 @@ export const HOSTED_WS_READS = [
   "search/related",
 ] as const;
 
-export const WS_READS = [
+export const DIRECT_WS_READS = [
   "config/auth/list",
   "backup/config/info",
   "config_entries/get_single",
   "config_entries/flow/progress",
   "config_entries/subentries/list",
-  ...HOSTED_WS_READS,
+  ...WS_READS,
 ] as const;
 
-export type WsRead = (typeof WS_READS)[number];
+export type WsRead = (typeof DIRECT_WS_READS)[number];
 export type WsPayload = Readonly<Record<string, unknown>>;
 export type WsRequest = { readonly type: string; readonly payload: WsPayload; readonly timeoutMs?: number };
 export type WsReadRequest = WsRequest & { readonly type: WsRead };
@@ -52,7 +52,7 @@ export type WsResult =
   | { readonly success: true; readonly result: unknown }
   | { readonly success: false; readonly error: { readonly code: string; readonly message: string } };
 
-export const isWsRead = (type: string, hosted: boolean): type is WsRead => (hosted ? HOSTED_WS_READS : WS_READS).some((read) => read === type);
+export const isWsRead = (type: string, hosted = true): type is WsRead => (hosted ? WS_READS : DIRECT_WS_READS).some((read) => read === type);
 
 export const readWs = (session: Session, request: WsReadRequest): Promise<WsResult> => mutateWs(session, request, "read");
 

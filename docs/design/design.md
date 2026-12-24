@@ -346,12 +346,15 @@ A run with `HA_AXI_HOSTED=1` keeps what `0.1.0-alpha.7` refused and hid, so a ho
   The WebSocket families `supervisor`, `hassio`, `backup`, `hacs`, `config_entries/flow`, `config/auth` and `config/auth_provider` are refused, and so is `call_service` for the `hassio` domain.
   The one exception is `backup/config/info` with an explicit `showSecrets: true`.
 - **Reads:** Read commands and routes that a later release added to the allowlists stay writes, so `HA_AXI_READ_ONLY=true` refuses them.
-  `HOSTED_WS_READS` in `src/core/transport/ws.ts` is the hosted list.
+  `WS_READS` in `src/core/transport/ws.ts` and `READ_GETS` in `src/features/raw/classify.ts` are the hosted lists, and `artium-inventory.json` holds the same reads.
+  `DIRECT_WS_READS` is the longer list for runs outside a host.
 - **Actions and events:** `hassio` actions, `homeassistant.restart`, `homeassistant.stop` and events that Home Assistant fires itself are refused.
 - **Confirmation:** `--confirm` covers the exact body bytes, so the same fields in another order need a new preview.
 - **Hiding:** With `showSecrets: true` the rules are the same as outside hosted runs.
   In every other case, also with an explicit `false` or `0`, the alpha.7 rules and the current rules both apply to the original text and their matches are merged.
+  An `AccountKey` or `SharedAccessSignature` quote without its closing quote, or a private key without its `END` line, hides the rest of that value.
   In that case a refused write also keeps the alpha.7 code and text without Home Assistant's reason, and the journal records `failed` instead of `not_sent`.
+- **Defaults:** The exported classifiers and an unconfigured `Redactor` apply the hosted rules, so only the standalone command line opts out.
 - **Help:** `--help` describes `api`, `ws`, `actions call` and `events fire` with the hosted rules.
 
 ### Artium hosted contract (`S1f`)

@@ -53,8 +53,8 @@ const CHECKED_ROUTES: Readonly<Record<string, RegExp>> = {
   POST: /^\/api\/(?:hassio\/backups\/(?:[a-f0-9]{8}\/restore\/(?:full|partial)|new\/upload)|backup\/upload)$/,
 };
 const PENDING = "may create or return a credential and is refused until a decision on credential routes";
-export const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?|config\/config_entries\/(?:entry|flow_handlers))$/;
-const HOSTED_READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?)$/;
+const DIRECT_READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?|config\/config_entries\/(?:entry|flow_handlers))$/;
+export const READ_GETS = /^\/api\/(?:|config|states(?:\/[^/]+)?|services|history\/period\/[^/]+|logbook\/[^/]+|calendars(?:\/[^/]+)?)$/;
 const UNSAFE = /[?#\\]|\p{Cc}/u;
 
 const invalid = (problem: string, help: readonly string[] = []): AxiError =>
@@ -75,7 +75,7 @@ function decodeFully(path: string): string {
   throw invalid("is percent-encoded too many times");
 }
 
-export function classifyRest(method: string, raw: string, hasBody: boolean, hosted: boolean): RestTarget {
+export function classifyRest(method: string, raw: string, hasBody: boolean, hosted = true): RestTarget {
   if (/^[a-z][a-z\d+.-]*:/i.test(raw) || raw.startsWith("//") || raw.includes("://")) {
     throw invalid("is a full URL; pass a path under /api/ and keep the origin in the profile");
   }
@@ -101,7 +101,7 @@ export function classifyRest(method: string, raw: string, hasBody: boolean, host
   if (CHECKED_FAMILY.test(lower) && !CHECKED_ROUTES[method]?.test(decoded)) {
     throw invalid(`is a Supervisor, ingress, backup or HACS route outside the checked list, ${PENDING}`);
   }
-  if (method === "GET" && !hasBody && (hosted ? HOSTED_READ_GETS : READ_GETS).test(path)) return { kind: "read-get", path };
+  if (method === "GET" && !hasBody && (hosted ? READ_GETS : DIRECT_READ_GETS).test(path)) return { kind: "read-get", path };
   if (method === "POST" && isReadPost(path)) return { kind: "read-post", path };
   return { kind: "write", path };
 }
@@ -143,7 +143,7 @@ function hostedFamily(type: string, payload: WsPayload): boolean {
     || HOSTED_WS_FAMILIES.some((prefix) => family.startsWith(prefix));
 }
 
-export function classifyWs(type: string, payload: WsPayload, access: WsAccess, profileRead = true): WsTarget {
+export function classifyWs(type: string, payload: WsPayload, access: WsAccess = { hosted: true, showSecrets: undefined }, profileRead = true): WsTarget {
   if (type === "") {
     throw new AxiError("INVALID_ARGUMENT", "Command type must not be empty");
   }

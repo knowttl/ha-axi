@@ -6,6 +6,8 @@ import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { Redactor, redactPayload } from "../src/core/credentials/redact.ts";
+import { DIRECT_WS_READS, isWsRead, WS_READS } from "../src/core/transport/ws.ts";
+import { classifyRest, classifyWs } from "../src/features/raw/classify.ts";
 import { Redactor as EarlierRedactor, redactPayload as earlierPayload } from "./support/released/redact-alpha.7.ts";
 import { Redactor as LooserRedactor, redactPayload as looserPayload } from "./support/released/redact-alpha.8.ts";
 import type { FakeHa, Reply, WsReply } from "./support/fake-ha.ts";
@@ -238,6 +240,10 @@ const HIDDEN_BY_ALPHA_7 = [
   ["a private key right behind the own token", `${OWN}-----BEGIN PRIVATE KEY-----VISIBLE-----END PRIVATE KEY-----`],
   ["a password expiry field", { password_expiry: "VISIBLE" }],
   ["a flag under a secret name", { has_token: "VISIBLE", session_token: "VISIBLE" }],
+  ["an unclosed AccountKey before a header field", { message: 'failed AccountKey="VISIBLE', auth_header: 'Digest username="admin", realm="cam"' }],
+  ["an unclosed AccountKey before a Wi-Fi password", { message: 'failed AccountKey="VISIBLE', wifi_psk: 'my"wifi' }],
+  ["an unclosed SharedAccessSignature that starts with sig", { message: 'failed SharedAccessSignature="sig=x&se=VISIBLE', auth_header: 'Digest realm="cam"' }],
+  ["a private key whose end is in a secret field", { message: "-----BEGIN PRIVATE KEY-----VISIBLE", session_key: "VISIBLE-----END PRIVATE KEY-----" }],
 ] as const;
 
 describe("a hosted run hides what alpha.7 hid", () => {
@@ -262,6 +268,43 @@ describe("a hosted run hides what alpha.7 hid", () => {
       }
       await ha?.close();
     }
+  });
+
+  it("when a private key ends in a later plain field of the same line", async () => {
+    await serve({}, { get_config: result(true, [{ message: "-----BEGIN PRIVATE KEY-----VISIBLE", note: "VISIBLE-----END PRIVATE KEY-----" }]) });
+    profile();
+    expect((await runCli(["ws", "get_config"], hosted())).stdout).not.toContain("VISIBLE");
+  });
+});
+
+describe("what a host imports", () => {
+  const candidates = ["", "/config", "/states", "/states/sensor.probe", "/services", "/history/period/x", "/logbook/x", "/calendars", "/calendars/x", "/config/config_entries/entry", "/config/config_entries/flow_handlers", "/error_log", "/events"].map((path) => `/api/${path.slice(1)}`);
+
+  it("lists exactly the reads that a hosted run accepts", async () => {
+    const reads = z.object({ commands: z.array(z.object({ name: z.string(), callEffects: z.object({ read: z.array(output) }).optional() })) })
+      .parse(JSON.parse(readFileSync("artium-inventory.json", "utf8"))).commands;
+    const listed = (name: string): unknown => reads.find((command) => command.name === name)?.callEffects?.read[0];
+    const types = [...DIRECT_WS_READS, "call_service", "config/label_registry/create"];
+    await serve(Object.fromEntries(candidates.map((path) => [`GET ${path}`, { json: [] }])), Object.fromEntries(types.map((type) => [type, result(true, [])])));
+    profile();
+    const accepted = async (calls: readonly string[], args: (call: string) => string[]): Promise<string[]> => {
+      const open: string[] = [];
+      for (const call of calls) if ((await runCli(args(call), hosted({ HA_AXI_READ_ONLY: "true" }))).code === 0) open.push(call);
+      return open;
+    };
+    expect(await accepted(types, (type) => ["ws", type])).toEqual([...WS_READS]);
+    expect(listed("ws")).toEqual({ types: [...WS_READS] });
+    const { pathPattern } = z.object({ pathPattern: z.string() }).parse(listed("api"));
+    expect(await accepted(candidates, (path) => ["api", "GET", path])).toEqual(candidates.filter((path) => new RegExp(pathPattern).test(path)));
+  }, 60_000);
+
+  it("applies the hosted rules when nothing else is said", () => {
+    expect(["config/auth/list", "config_entries/get_single", "get_states"].map((type) => isWsRead(type))).toEqual([false, false, true]);
+    expect(classifyWs("config_entries/get_single", {})).toEqual({ kind: "write" });
+    expect(() => classifyWs("config/auth/list", {})).toThrow("is in a family deferred to v2");
+    expect(classifyRest("GET", "/api/config/config_entries/entry", false).kind).toBe("write");
+    expect(() => classifyRest("GET", "/api/hassio/core/logs", false)).toThrow(ROUTE_REFUSAL);
+    expect(redactPayload({ has_token: true }, new Redactor())).toEqual({ has_token: "[REDACTED]" });
   });
 });
 
@@ -375,7 +418,7 @@ describe("the hiding rules against the released ones", () => {
         return process.cpuUsage().user - start;
       }));
     };
-    for (const text of ["eyJa.", "-eyJ", "-----BEGIN PRIVATE KEY-----", "AccountKey=a;", "?sig=a&", "a", '"token":"x",', "://a:", "%26a%3d"]) {
+    for (const text of ["eyJa.", "-eyJ", "-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY----------END A-----", "AccountKey='", "AccountKey=a;", "?sig=a&", "a", '"token":"x",', "://a:", "%26a%3d"]) {
       expect(cost(text, 80_000), text).toBeLessThan(12 * Math.max(cost(text, 20_000), 5_000));
     }
   }, 60_000);

@@ -12,7 +12,7 @@ export const READ_POSTS = ["/api/config/core/check_config", "/api/template"] as 
 const MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export type ReadPost = (typeof READ_POSTS)[number];
-export type Session = { readonly origin: string; readonly token: string; readonly userAgent: string; readonly earlierRules?: boolean };
+export type Session = { readonly origin: string; readonly token: string; readonly userAgent: string; readonly earlierRules: boolean };
 export type Pairs = readonly (readonly [string, string])[];
 type Base = {
   readonly path: string;

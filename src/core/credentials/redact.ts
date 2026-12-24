@@ -60,6 +60,14 @@ const accountKeys: Finder = (text, emit) => {
   }
 };
 
+const unclosedSecrets: Finder = (text, emit) => {
+  const quoted = /(?:AccountKey|SharedAccessSignature)=(\\"|["'])(?!$|(?:(?!\1)[^\r\n])*\1)/gi;
+  if (quoted.test(text)) emit(quoted.lastIndex, text.length);
+  const key = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?!$)/g;
+  for (const { index, 0: end } of text.matchAll(/-----END [A-Z0-9 ]+-----/g)) key.lastIndex = index + end.length;
+  if (key.test(text)) emit(key.lastIndex, text.length);
+};
+
 const queryValues = (secretName: RegExp): Finder => (text, emit) => {
   const parameter = /(?:\?|\\u003f|(?:&|\\u0026)(?:amp;|#0*38;|#x0*26;)?)((?:[^&#?=\s"'<>\\]|\\(?:[\\/]|u(?!(?:000[9a-d]|002[02367]|003[c-f]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4}))+)(=|\\u003d)?/gi;
   const valuePart = /[^&#\s"'<>\\]+|&#(?!0*38;)\d+;|&#x(?!0*26;)[\da-f]+;|\\+(?:\/|u(?!(?:000[9a-d]|002[02367]|003[ce]|00a0|1680|200[\da]|202[89f]|205f|3000|feff))[\da-f]{4})/iy;
@@ -283,9 +291,9 @@ export class Redactor {
   #sorted: Sorted | undefined;
   #passes = 0;
   #shown = false;
-  #notice = true;
+  #notice = false;
   #hiding = false;
-  #earlier = false;
+  #earlier = true;
 
   placeholder(text: string): string {
     this.#placeholders.add(text);
@@ -431,6 +439,7 @@ export class Redactor {
     for (let at = value.indexOf(this.#marker); at !== -1; at = value.indexOf(this.#marker, at + 1)) cover.add(at, at + this.#marker.length, true);
     cover.inTurn([...(fields ? [textFields(FIELD_KEY, this.hide)] : []), ...forms.inTurn, ...PATTERNS]);
     if (cover.touched) for (const find of [...forms.everywhere, ...PATTERNS]) find(value, cover.add);
+    if (this.#earlier && fields) unclosedSecrets(value, cover.add);
     if (this.#earlier) cover.inTurn([...(fields ? [textFields(EARLIER_SECRET_KEY, () => REDACTED)] : []), ...earlier, ...EARLIER_PATTERNS]);
     return cover.print(this.#marker);
   }
