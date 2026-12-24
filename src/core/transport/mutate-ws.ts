@@ -93,13 +93,13 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
       socket.terminate();
       if (outcome instanceof AxiError) reject(invalidWriteReply
         ? new AxiError(outcome.code, outcome.message, [...outcome.help, UNKNOWN_OUTCOME])
-        : effect === "write" && !sent ? withheld(outcome) : outcome);
+        : effect === "write" && !sent && !session.earlierRules ? withheld(outcome) : outcome);
       else resolve(outcome);
     };
     const timeoutMs = request.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const deadline = performance.now() + timeoutMs;
     const timer = setTimeout(() => {
-      settle(transportError(undefined, session.origin, true, phase === "sent", effect));
+      settle(transportError(undefined, session, true, phase === "sent", effect));
     }, timeoutMs);
     const handle = (message: unknown): void => {
       if (phase === "settled") return;
@@ -153,7 +153,7 @@ export function mutateWs(session: Session, request: WsRequest, effect: "read" | 
       } else if (code === "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") {
         settle(new AxiError("UPSTREAM_ERROR", `${label} exceeded the ${String(MAX_WS_MESSAGE_BYTES)}-byte message limit`, unknownOutcome() ? [UNKNOWN_OUTCOME] : []));
       } else {
-        settle(transportError(error, session.origin, false, phase === "sent", effect));
+        settle(transportError(error, session, false, phase === "sent", effect));
       }
     });
     socket.on("close", (code) => {

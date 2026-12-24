@@ -222,7 +222,7 @@ This lifecycle applies to the dedicated write commands; the raw fallbacks follow
 - Fields whose names mark a secret, such as `password`, `secret`, `token`, `api_key`, `webhook_id`, `encryption_key` and `psk`, are hidden as `[REDACTED]` unless the profile sets `showSecrets: true`, or `HA_AXI_SHOW_SECRETS=true` for the environment profile.
   It is never a command line flag.
 - When such a value is hidden in the printed output, the output adds `secrets: { hidden: true, help }` once.
-  The notice does not appear when the field was not printed, and a hosted run without `showSecrets` adds no notice.
+  The notice does not appear when the field was not printed, and a hosted run without `showSecrets: true` adds no notice.
 - Previews and the write journal always hide these fields, also with `showSecrets: true`.
 - The tool's own token stays hidden in every form, including JSON-escaped, URL-encoded, base64 and base64url text in three byte alignments.
   Percent escapes match with hex digits in any case, without rewriting the text.
@@ -231,7 +231,8 @@ This lifecycle applies to the dedicated write commands; the raw fallbacks follow
 - Outside hosted runs, a number under a count, length, limit, size, expiry or `has_` style name stays readable.
 - A secret field the caller sends in `--payload-file`, `--stdin` or `--body-file` stays hidden when Home Assistant echoes it, also with `showSecrets: true`.
 - An empty `HA_AXI_SHOW_SECRETS` or `HA_AXI_HOSTED` counts as unset.
-  A hosted run without `showSecrets` leaves out the 401 or 403 reason, which earlier releases never printed, and `profile list` shows a profile without `writes` as `allowWrites: false`.
+  In a hosted run `profile list` shows a profile without `writes` as `allowWrites: false`.
+- A hosted run hides by two modes only, described under [hosted rules](#hosted-rules).
 - Credential routes follow the [credential route rules](#credential-routes-on-the-raw-fallbacks) whatever else `showSecrets` says.
 
 ### Write journal inspection
@@ -335,6 +336,28 @@ They map `unauthorized` or `home_assistant_error` with the exact message `Unauth
 Other vendor error results map to `UPSTREAM_ERROR`.
 The raw `ws` command follows the [passthrough result contract](#raw-api-fallbacks-passthrough-policy-single-classifier).
 
+### Hosted rules
+
+A run with `HA_AXI_HOSTED=1` keeps what `0.1.0-alpha.7` refused and hid, so a host can update without a change in access.
+`test/hosted-parity.test.ts` pins each rule.
+
+- **Settings:** A profile without `writes` refuses every dedicated write, and a `writes` object without `operations` is `CONFIG_INVALID`.
+- **Raw routes:** `/api/hassio`, `/api/hassio_ingress`, `/api/backup`, `/api/hacs`, the config entry flow routes and `/api/services/hassio` are refused for every method.
+  The WebSocket families `supervisor`, `hassio`, `backup`, `hacs`, `config_entries/flow`, `config/auth` and `config/auth_provider` are refused, and so is `call_service` for the `hassio` domain.
+  The one exception is `backup/config/info` with an explicit `showSecrets: true`.
+- **Reads:** Read commands and routes that a later release added to the allowlists stay writes, so `HA_AXI_READ_ONLY=true` refuses them.
+  `WS_READS` in `src/core/transport/ws.ts` and `READ_GETS` in `src/features/raw/classify.ts` are the hosted lists, and `artium-inventory.json` holds the same reads.
+  `DIRECT_WS_READS` is the longer list for runs outside a host.
+- **Actions and events:** `hassio` actions, `homeassistant.restart`, `homeassistant.stop` and events that Home Assistant fires itself are refused.
+- **Confirmation:** `--confirm` covers the exact body bytes, so the same fields in another order need a new preview.
+- **Hiding:** With `showSecrets: true` the rules are the same as outside hosted runs.
+  In every other case, also with an explicit `false` or `0`, the alpha.7 rules and the current rules both apply to the original text and their matches are merged.
+  An `AccountKey` or `SharedAccessSignature` quote without its closing quote, or a private key without its end, hides the rest of that value.
+  Certificates and public keys are not covered.
+  Without `showSecrets: true` a refused write also keeps the alpha.7 code and text without Home Assistant's reason, and the journal records `failed` instead of `not_sent`.
+- **Defaults:** The exported classifiers and an unconfigured `Redactor` apply the hosted rules, so only the standalone command line opts out.
+- **Help:** `--help` describes `api`, `ws`, `actions call` and `events fire` with the hosted rules.
+
 ### Artium hosted contract (`S1f`)
 
 - The npm package `@knowttl/ha-axi` ships the generated hosted [credential schema](../../axi-credential.schema.json), [command inventory](../../artium-inventory.json) and packaged skill guidance.
@@ -344,7 +367,7 @@ The raw `ws` command follows the [passthrough result contract](#raw-api-fallback
   The adapter blocks `--config`, `--profile`, `--header` and the inventory's blocked commands, restricts profiles to the hosted schema, strips caller-supplied `writes` and injects host-authorized `writes`.
   It uses `ha-axi doctor` as the fixed credential test.
 - **Hosted marker:** Artium sets `HA_AXI_HOSTED=1`.
-  With it, a profile without `writes` refuses every dedicated write as before, `allowWrites: true` without `operations` refuses, and a profile without `showSecrets` prints exactly what earlier releases printed.
+  With it the [hosted rules](#hosted-rules) apply.
 - **Hosted raw passthrough:** The generated inventory marks `api` and `ws` as `write` with no grant ID and a `callEffects` object that lists the calls that are reads.
   Artium runs them with `HA_AXI_READ_ONLY=true` unless its own host policy authorizes a write-capable invocation.
   In that case it sets `HA_AXI_READ_ONLY=false`.

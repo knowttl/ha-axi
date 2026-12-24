@@ -344,7 +344,7 @@ export const registry: Registry = {
             "read": [
               {
                 "method": "GET",
-                "pathPattern": "^\\/api\\/(?:|config|states(?:\\/[^/]+)?|services|history\\/period\\/[^/]+|logbook\\/[^/]+|calendars(?:\\/[^/]+)?|config\\/config_entries\\/(?:entry|flow_handlers))$",
+                "pathPattern": "^\\/api\\/(?:|config|states(?:\\/[^/]+)?|services|history\\/period\\/[^/]+|logbook\\/[^/]+|calendars(?:\\/[^/]+)?)$",
                 "body": false
               },
               {
@@ -367,17 +367,12 @@ export const registry: Registry = {
             "read": [
               {
                 "types": [
-                  "config/auth/list",
-                  "backup/config/info",
                   "get_config",
                   "get_states",
                   "get_services",
                   "system_log/list",
                   "repairs/list_issues",
                   "config_entries/get",
-                  "config_entries/get_single",
-                  "config_entries/flow/progress",
-                  "config_entries/subentries/list",
                   "trace/list",
                   "trace/get",
                   "automation/config",

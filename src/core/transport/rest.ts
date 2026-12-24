@@ -3,7 +3,7 @@ import { resolveToken, type Selection } from "../credentials/config.ts";
 import { AxiError } from "../credentials/errors.ts";
 import type { Host } from "../credentials/paths.ts";
 import type { PrivateFiles } from "../credentials/private-file.ts";
-import type { Redactor } from "../credentials/redact.ts";
+import { earlierRules, type Redactor } from "../credentials/redact.ts";
 import { CLOUDFLARE_HELP, mutateRest } from "./mutate.ts";
 
 export { MAX_REST_RESPONSE_BYTES } from "./mutate.ts";
@@ -12,7 +12,7 @@ export const READ_POSTS = ["/api/config/core/check_config", "/api/template"] as 
 const MAX_JSON_RESPONSE_BYTES = 16 * 1024 * 1024;
 
 export type ReadPost = (typeof READ_POSTS)[number];
-export type Session = { readonly origin: string; readonly token: string; readonly userAgent: string; readonly vendorText?: boolean };
+export type Session = { readonly origin: string; readonly token: string; readonly userAgent: string; readonly earlierRules: boolean };
 export type Pairs = readonly (readonly [string, string])[];
 type Base = {
   readonly path: string;
@@ -31,7 +31,7 @@ export function connect(selection: Selection, host: Host, files: PrivateFiles, r
   redactor.configure(selection);
   return {
     origin: selection.origin, token: resolveToken(selection.token, host, files, redactor, true), userAgent,
-    vendorText: !selection.hosted || selection.showSecrets !== undefined,
+    earlierRules: earlierRules(selection),
   };
 }
 

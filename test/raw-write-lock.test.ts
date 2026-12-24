@@ -129,7 +129,7 @@ describe("raw outcome appends", () => {
         host,
         files: new PrivateFiles(),
         redactor: new Redactor(),
-        session: { origin: ha.origin, token: TOKEN, userAgent: "ha-axi/test" },
+        session: { origin: ha.origin, token: TOKEN, userAgent: "ha-axi/test", earlierRules: false },
         readOnly: false,
         lockTiming: timing,
       };

@@ -77,14 +77,14 @@ function rejectReadRequestId(requestId: string | undefined): void {
   if (requestId !== undefined) throw new AxiError("INVALID_ARGUMENT", "--request-id applies to raw writes only; this request is a read", ["Remove --request-id"]);
 }
 
-const api: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
+const api: Handler = async (args, { host, hosted, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, OPTIONS, 2);
   const [verb = "", raw = ""] = positionals;
   if (!HTTP_TOKEN.test(verb)) throw new AxiError("INVALID_ARGUMENT", "Method must be a valid HTTP token");
   const method = verb.toUpperCase();
   if (method === "CONNECT") throw new AxiError("INVALID_ARGUMENT", "CONNECT is unavailable for raw REST requests");
   const file = values["body-file"];
-  const target = classifyRest(method, raw, file !== undefined || values.stdin === true);
+  const target = classifyRest(method, raw, file !== undefined || values.stdin === true, hosted);
   if (target.kind !== "write") rejectReadRequestId(values["request-id"]);
   const query = pairs(values.query, "=", "--query");
   const headers = pairs(values.header, ":", "--header");
@@ -130,14 +130,14 @@ function registerBodySecrets(body: Buffer | undefined, redactor: Redactor): void
   }
 }
 
-const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) => {
+const ws: Handler = async (args, { host, hosted, files, redactor, userAgent, stdin }) => {
   const { values, positionals } = parse(args, WS_OPTIONS, 1);
   const [type = ""] = positionals;
   const payload = (await readPayload(values, stdin, "raw", redactor)) ?? {};
   let early: WsTarget | undefined;
   let denied: unknown;
   try {
-    early = classifyWs(type, payload);
+    early = classifyWs(type, payload, { hosted, showSecrets: undefined }, false);
   } catch (error) {
     if (!opensWithProfile(type)) throw error;
     denied = error;
@@ -165,7 +165,7 @@ const ws: Handler = async (args, { host, files, redactor, userAgent, stdin }) =>
   }
   const logged = entryId === undefined ? {} : { entryId };
   if (reply.success) return { command: type, success: true, ...logged, result: redactPayload(reply.result, redactor) };
-  const refusal = target.kind === "write" ? wsRefusal(type, reply.error, redactor) : undefined;
+  const refusal = target.kind === "write" ? wsRefusal(session, type, reply.error, redactor) : undefined;
   return {
     command: type,
     success: false,

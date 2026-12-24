@@ -125,7 +125,7 @@ describe("showSecrets", () => {
     ["false", { showSecrets: false }, {}, hidden],
     ["true", { showSecrets: true }, {}, shown],
     ["absent in a hosted run", {}, { HA_AXI_HOSTED: "1" }, { webhook: "[REDACTED]", notice: undefined }],
-    ["false in a hosted run", { showSecrets: false }, { HA_AXI_HOSTED: "1" }, hidden],
+    ["false in a hosted run", { showSecrets: false }, { HA_AXI_HOSTED: "1" }, { webhook: "[REDACTED]", notice: undefined }],
     ["true in a hosted run", { showSecrets: true }, { HA_AXI_HOSTED: "1" }, shown],
   ])("profile setting %s", async (_label, fields, extra, expected) => {
     await serve();
@@ -161,6 +161,7 @@ describe("showSecrets", () => {
 
   it("never cuts the hidden marker and keeps it out of the output", async () => {
     const redactor = new Redactor();
+    redactor.configure({ showSecrets: undefined, hosted: false });
     const text = JSON.stringify(redactPayload({ password: "VENDOR-PASS-77", tail: "x".repeat(60) }, redactor));
     for (let limit = 1; limit < 60; limit++) {
       const settled = redactor.settle({ body: redactor.cut(text, limit) });
@@ -189,6 +190,7 @@ describe("showSecrets", () => {
   it("uses a random marker per process", () => {
     const first = new Redactor();
     const second = new Redactor();
+    for (const redactor of [first, second]) redactor.configure({ showSecrets: undefined, hosted: false });
     const a = z.object({ password: z.string() }).parse(redactPayload({ password: "VENDOR-PASS-77" }, first));
     const b = z.object({ password: z.string() }).parse(redactPayload({ password: "VENDOR-PASS-77" }, second));
     expect(a.password).not.toBe("[REDACTED]");

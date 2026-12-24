@@ -34,9 +34,9 @@ function vendorReason(text: string): string {
 
 export const CLOUDFLARE_HELP = "Cloudflare refused the request signature (Error 1010); allow the ha-axi User-Agent in front of Home Assistant";
 
-export function refusedWrite(status: number, text: string, label: string, vendorText = true): AxiError {
+export function refusedWrite(status: number, text: string, label: string): AxiError {
   if (status === 403 && /\b1010\b/.test(text)) return new AxiError("FORBIDDEN", `${label} returned HTTP 403`, [CLOUDFLARE_HELP]);
-  const message = `Home Assistant refused ${label} (HTTP ${String(status)}), so nothing changed${vendorText ? `: ${vendorReason(text)}` : ""}`;
+  const message = `Home Assistant refused ${label} (HTTP ${String(status)}), so nothing changed: ${vendorReason(text)}`;
   return status === 401
     ? new AxiError("AUTH_FAILED", message, ["Create a new long-lived access token and point the profile's SecretRef at it"])
     : new AxiError("FORBIDDEN", message, ["Use a token from a Home Assistant administrator account"]);
@@ -57,9 +57,9 @@ export const authFailed = (label: string, reason: string): AxiError =>
     "Create a new long-lived access token and point the profile's SecretRef at it",
   ]);
 
-export function transportError(error: unknown, origin: string, timedOut: boolean, dispatched: boolean, effect: "read" | "write"): AxiError {
+export function transportError(error: unknown, { origin, earlierRules }: Session, timedOut: boolean, dispatched: boolean, effect: "read" | "write"): AxiError {
   const unknownOutcome = dispatched && effect === "write";
-  const unsent = effect === "write" && !dispatched ? [NOT_SENT] : [];
+  const unsent = effect === "write" && !dispatched && !earlierRules ? [NOT_SENT] : [];
   const connectionHelp = ["Check the profile origin and that Home Assistant is running", ...unsent];
   if (timedOut) {
     const help = unknownOutcome ? [UNKNOWN_OUTCOME] : dispatched ? [] : connectionHelp;
@@ -126,9 +126,8 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     });
     const status = response.statusCode ?? 0;
     const rejected = rejectedStatus(response, label);
-    if (rejected !== undefined && effect === "write" && status === 401) {
-      if (session.vendorText === false) response.destroy();
-      throw refusedWrite(status, session.vendorText === false ? "" : await reasonText(response), label, session.vendorText);
+    if (rejected !== undefined && effect === "write" && status === 401 && !session.earlierRules) {
+      throw refusedWrite(status, await reasonText(response), label);
     }
     if (rejected !== undefined) {
       response.destroy();
@@ -155,6 +154,6 @@ export async function mutateRest(session: Session, request: RestRequest, effect:
     };
   } catch (error) {
     if (error instanceof AxiError) throw error;
-    throw transportError(error, session.origin, signal.aborted, dispatched, effect);
+    throw transportError(error, session, signal.aborted, dispatched, effect);
   }
 }
