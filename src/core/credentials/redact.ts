@@ -63,8 +63,8 @@ const accountKeys: Finder = (text, emit) => {
 const unclosedSecrets: Finder = (text, emit) => {
   const quoted = /(?:AccountKey|SharedAccessSignature)=(\\"|["'])(?!$|(?:(?!\1)[^\r\n])*\1)/gi;
   if (quoted.test(text)) emit(quoted.lastIndex, text.length);
-  const key = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?!$)/g;
-  for (const { index, 0: end } of text.matchAll(/-----END [A-Z0-9 ]+-----/g)) key.lastIndex = index + end.length;
+  const key = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?!$)/g;
+  for (const { index, 0: end } of text.matchAll(/-----END [A-Z0-9 ]+-----/g)) key.lastIndex = index + end.length - 5;
   if (key.test(text)) emit(key.lastIndex, text.length);
 };
 

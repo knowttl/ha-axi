@@ -244,6 +244,8 @@ const HIDDEN_BY_ALPHA_7 = [
   ["an unclosed AccountKey before a Wi-Fi password", { message: 'failed AccountKey="VISIBLE', wifi_psk: 'my"wifi' }],
   ["an unclosed SharedAccessSignature that starts with sig", { message: 'failed SharedAccessSignature="sig=x&se=VISIBLE', auth_header: 'Digest realm="cam"' }],
   ["a private key whose end is in a secret field", { message: "-----BEGIN PRIVATE KEY-----VISIBLE", session_key: "VISIBLE-----END PRIVATE KEY-----" }],
+  ["a PGP private key whose end is in a secret field", { message: "-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nVISIBLE", session_key: "VISIBLE-----END PGP PRIVATE KEY BLOCK-----" }],
+  ["a private key that shares its dashes with an end before it", { message: "a-----END X-----BEGIN PRIVATE KEY-----VISIBLE", session_key: "VISIBLE-----END PRIVATE KEY-----" }],
 ] as const;
 
 describe("a hosted run hides what alpha.7 hid", () => {
@@ -313,7 +315,7 @@ const NAMES = [
   "session_id", "wifi_psk", "authSig", "auth_header", "encryption_key", "credentials", "Authorization", "note", "state", "key", "url",
 ];
 const LITERALS = [
-  "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN\nPRIVATE KEY-----", "AccountKey=", 'SharedAccessSignature="', "?sig=", "&sig=", "?authSig=",
+  "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN\nPRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "AccountKey=", 'SharedAccessSignature="', "?sig=", "&sig=", "?authSig=",
   "&amp;token=", "&#38;key=", "\\u0026token\\u003d", "%3Ftoken%3D", "%26sig%3d", "%253Ftoken%253D", "/api/camera_proxy/camera.a?token=", "?access_token=", "https://user:", "https:\\/\\/user:", "@host/", "eyJa.eyJb.--.",
   "eyJ", "Bearer ", "Basic ", "[REDACTED]", "[REDACTED", '"token": "', '\\"api_key\\": \\"', '"session":"',
 ];

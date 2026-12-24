@@ -352,7 +352,8 @@ A run with `HA_AXI_HOSTED=1` keeps what `0.1.0-alpha.7` refused and hid, so a ho
 - **Confirmation:** `--confirm` covers the exact body bytes, so the same fields in another order need a new preview.
 - **Hiding:** With `showSecrets: true` the rules are the same as outside hosted runs.
   In every other case, also with an explicit `false` or `0`, the alpha.7 rules and the current rules both apply to the original text and their matches are merged.
-  An `AccountKey` or `SharedAccessSignature` quote without its closing quote, or a private key without its `END` line, hides the rest of that value.
+  An `AccountKey` or `SharedAccessSignature` quote without its closing quote, or a private key without its end, hides the rest of that value.
+  Certificates and public keys are not covered.
   In that case a refused write also keeps the alpha.7 code and text without Home Assistant's reason, and the journal records `failed` instead of `not_sent`.
 - **Defaults:** The exported classifiers and an unconfigured `Redactor` apply the hosted rules, so only the standalone command line opts out.
 - **Help:** `--help` describes `api`, `ws`, `actions call` and `events fire` with the hosted rules.
