@@ -55,6 +55,8 @@ const invalid = (message: string, help: readonly string[] = []): AxiError => new
 export const optionalEnvBoolean = (env: Environment, name: string): boolean | undefined =>
   env[name] === undefined || env[name] === "" ? undefined : envBoolean(env, name);
 
+export const hostedRun = (env: Environment): boolean => optionalEnvBoolean(env, "HA_AXI_HOSTED") ?? false;
+
 export function envBoolean(env: Environment, name: string): boolean {
   const value = env[name]?.toLowerCase();
   if (value === undefined || value === "0" || value === "false") return false;
@@ -154,6 +156,9 @@ function fromFile(config: Config, location: Located, name: string, selectedBy: S
   if (profile === undefined) {
     throw new AxiError("PROFILE_NOT_FOUND", `Profile ${name} is not defined in ${location.path}`, ["Run `ha-axi profile list` to see the defined profiles"]);
   }
+  if (hosted && profile.writes !== undefined && profile.writes.operations === undefined) {
+    throw invalid(`${location.path} field profiles.${name}.writes.operations: Invalid input: expected array, received undefined`);
+  }
   return {
     name,
     selectedBy,
@@ -170,7 +175,7 @@ function fromFile(config: Config, location: Located, name: string, selectedBy: S
 }
 
 export function selectProfile(options: { config?: string; profile?: string }, host: Host, files: PrivateFiles): Selection {
-  const flags = { readOnly: envBoolean(host.env, "HA_AXI_READ_ONLY"), hosted: optionalEnvBoolean(host.env, "HA_AXI_HOSTED") ?? false };
+  const flags = { readOnly: envBoolean(host.env, "HA_AXI_READ_ONLY"), hosted: hostedRun(host.env) };
   const location = configPath(host, options.config);
   const envName = host.env["HA_AXI_PROFILE"];
   const requested = options.profile ?? (envName === "" ? undefined : envName);
@@ -253,7 +258,7 @@ export function resolveToken(ref: SecretRef, host: Host, files: PrivateFiles, re
   if (raw === undefined || raw === "") {
     throw new AxiError("AUTH_REQUIRED", `No token found at ${source}`, ["Provide the Home Assistant long-lived access token through the profile's SecretRef"]);
   }
-  redactor.register(raw);
+  redactor.registerOwn(raw);
   if (!/^[\x21-\x7e]+$/.test(raw)) throw invalid(`The token from ${source} contains whitespace, control or non-ASCII characters`);
   return raw;
 }

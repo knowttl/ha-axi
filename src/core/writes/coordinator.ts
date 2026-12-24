@@ -71,8 +71,9 @@ const nowEpoch = (): number => Math.floor(Date.now() / 1000);
 
 export const jsonBody = (value: unknown): Buffer => Buffer.from(canonicalJson(value), "utf8");
 
-function normalizedBody(rest: RestRequest): string | null {
+function normalizedBody(rest: RestRequest, hosted: boolean): string | null {
   if (rest.body === undefined) return null;
+  if (hosted) return rest.body.toString("base64");
   const contentType = rest.headers?.find(([key]) => key.toLowerCase() === "content-type")?.[1]?.toLowerCase();
   if (contentType === undefined || contentType.includes("json")) {
     try {
@@ -85,10 +86,10 @@ function normalizedBody(rest: RestRequest): string | null {
   return rest.body.toString("base64");
 }
 
-function normalized(plan: WritePlan): unknown {
+function normalized(plan: WritePlan, hosted: boolean): unknown {
   if ("ws" in plan) return { transport: "ws", type: plan.ws.type, payload: plan.ws.payload };
   const { method, path, query = [], headers = [] } = plan.rest;
-  return { transport: "rest", method, path, query, headers, body: normalizedBody(plan.rest) };
+  return { transport: "rest", method, path, query, headers, body: normalizedBody(plan.rest, hosted) };
 }
 
 export function checkRequestId(requestId: string | undefined, redactor: Redactor): void {
@@ -114,9 +115,6 @@ function gate(plan: WritePlan, selection: Selection): void {
   if (selection.readOnly) throw refuse("HA_AXI_READ_ONLY is true", "Previews still work while HA_AXI_READ_ONLY is true");
   const { allowWrites, operations } = selection.writes;
   if (!allowWrites) throw refuse(`profile ${selection.name} does not allow writes`, `Set writes.allowWrites to true for profile ${selection.name}`);
-  if (operations === undefined && selection.hosted) {
-    throw refuse(`hosted profile ${selection.name} does not list its grants`, `List the granted operations in writes.operations for profile ${selection.name}`);
-  }
   if (operations !== undefined && !operations.includes(plan.grantId)) {
     throw refuse(`profile ${selection.name} does not grant it`, `Add ${plan.grantId} to writes.operations for profile ${selection.name}`);
   }
@@ -179,13 +177,13 @@ async function dispatch(plan: WritePlan, session: Session, redactor: Redactor): 
   if ("ws" in plan) {
     const request = plan.send?.() ?? plan.ws;
     const result = await mutateWs(session, request, "write");
-    if (!result.success) throw plan.onError?.(result.error) ?? wsRefusal(request.type, result.error, redactor) ?? wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
+    if (!result.success) throw plan.onError?.(result.error) ?? wsRefusal(session, request.type, result.error, redactor) ?? wsFailure(`WebSocket command ${request.type}`, result.error, redactor);
     return await readback(() => plan.verify(result));
   }
   const response = await mutateRest(session, plan.rest, "write");
   if (response.status < 200 || response.status > 299) {
     const label = `${plan.rest.method} ${plan.rest.path}`;
-    throw plan.onError?.(response) ?? (response.status === 403 ? refusedWrite(response.status, response.text, label, session.vendorText) : statusError(response.status, response.text, label));
+    throw plan.onError?.(response) ?? (response.status === 403 && !session.earlierRules ? refusedWrite(response.status, response.text, label) : statusError(response.status, response.text, label));
   }
   return await readback(() => plan.verify(response));
 }
@@ -272,7 +270,7 @@ async function coordinate(request: WritePlan, options: WriteOptions, context: Wr
   const { selection, session, redactor } = context;
   validate(options, redactor);
   const plan = { ...request, target: redactor.text(request.target) };
-  const input = { grantId: plan.grantId, origin: session.origin, normalizedRequest: normalized(plan) };
+  const input = { grantId: plan.grantId, origin: session.origin, normalizedRequest: normalized(plan, selection.hosted) };
   if (options.execute !== true) {
     const issuedAtEpoch = nowEpoch();
     const before = plan.preview === undefined ? await plan.before?.() : undefined;

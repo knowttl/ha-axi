@@ -255,7 +255,7 @@ More command groups arrive unit by unit; `ha-axi --help` is always the authorita
   `HA_AXI_READ_ONLY=true` always wins. In a hosted run (`HA_AXI_HOSTED=1`) a missing `writes` setting refuses every dedicated write, and `allowWrites: true` needs an `operations` list.
 - Secrets that Home Assistant returns, such as webhook IDs, integration passwords and API keys, show as `[REDACTED]` with one `secrets` notice unless the profile sets `showSecrets: true` (`HA_AXI_SHOW_SECRETS=true` for the environment profile).
   Previews and the write journal always hide them. The tool's own token, sessions and access tokens are never shown, and routes that mint or return them are always refused.
-  In a hosted run every credential route stays refused, except `backup/config/info` with an explicit `showSecrets: true`.
+  In a hosted run every credential route, every Supervisor, backup, HACS and config flow route, `hassio` actions, `homeassistant.restart` and `homeassistant.stop` are refused. The only exception is `backup/config/info` with an explicit `showSecrets: true`.
 - A definite HTTP 401 or 403 to a write means Home Assistant refused it and nothing changed. A write that fails before it reaches Home Assistant is journaled as `not_sent`.
 
 - Follow the [dedicated write lifecycle](https://github.com/knowttl/ha-axi/blob/main/docs/design/design.md#write-lifecycle-preview-confirmation-pre-dispatch-intent-and-crash-recovery) for preview, confirmation, authorization and request-ID replay.

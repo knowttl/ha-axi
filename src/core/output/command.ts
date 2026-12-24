@@ -12,6 +12,7 @@ export type Output = Record<string, unknown>;
 export type JsonObject = Readonly<Record<string, unknown>>;
 export type Context = {
   readonly host: Host;
+  readonly hosted: boolean;
   readonly files: PrivateFiles;
   readonly redactor: Redactor;
   readonly userAgent: string;

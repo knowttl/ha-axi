@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { encode } from "@toon-format/toon";
 import { z } from "zod";
 import { AxiError } from "./core/credentials/errors.ts";
+import { hostedRun } from "./core/credentials/config.ts";
 import { currentHost } from "./core/credentials/paths.ts";
 import { PrivateFiles } from "./core/credentials/private-file.ts";
 import { Redactor } from "./core/credentials/redact.ts";
@@ -43,9 +44,16 @@ function version(): string {
   return packageSchema.parse(raw).version;
 }
 
-function help(): string {
+const HOSTED_HELP: Readonly<Record<string, { readonly effect: string; readonly summary: string }>> = {
+  "actions call": { effect: "write", summary: "Call an action with an optional target and data, reading back targeted entities; hassio actions, restart and stop are refused" },
+  "events fire": { effect: "write", summary: "Fire a custom event with optional event data; Home Assistant only acknowledges it" },
+  api: { effect: "passthrough", summary: "Send a REST request under /api/; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused" },
+  ws: { effect: "passthrough", summary: "Send a WebSocket command; writes pass through unless HA_AXI_READ_ONLY=true, deferred v2 families are refused" },
+};
+
+function help(hosted: boolean): string {
   const commands = registry.features.flatMap((feature) =>
-    feature.commands.map((command) => ({ name: command.name, effect: command.effect, summary: command.summary })),
+    feature.commands.map(({ name, effect, summary }) => ({ name, effect, summary, ...(hosted ? HOSTED_HELP[name] : {}) })),
   );
   return encode({
     tool: "ha-axi",
@@ -66,10 +74,6 @@ export async function main(args: readonly string[], io: CliIo = {}): Promise<num
   const writeErr = io.stderr ?? ((chunk: string) => { process.stderr.write(chunk); });
   const readStdin = io.stdin ?? (() => buffer(process.stdin));
   const [first, ...rest] = args;
-  if (rest.length === 0 && (first === "help" || first === "--help" || first === "-h")) {
-    writeOut(`${help()}\n`);
-    return 0;
-  }
   if (rest.length === 0 && first === "--version") {
     writeOut(`ha-axi ${version()}\n`);
     return 0;
@@ -77,6 +81,10 @@ export async function main(args: readonly string[], io: CliIo = {}): Promise<num
   const redactor = new Redactor();
   const name = Object.keys(handlers).find((key) => key.split(" ").every((word, index) => args[index] === word));
   try {
+    if (rest.length === 0 && (first === "help" || first === "--help" || first === "-h")) {
+      writeOut(`${help(hostedRun(process.env))}\n`);
+      return 0;
+    }
     const bare = first === undefined || first.startsWith("-");
     const handler = name === undefined ? (bare ? home : undefined) : handlers[name];
     if (handler === undefined) {
@@ -84,7 +92,10 @@ export async function main(args: readonly string[], io: CliIo = {}): Promise<num
       if (flag !== undefined) throw refusedFlag(flag);
       throw new AxiError("INVALID_ARGUMENT", "Unknown command", ["Run `ha-axi --help` to list commands"]);
     }
-    const context = { host: currentHost(), files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: readStdin };
+    const host = currentHost();
+    const hosted = hostedRun(host.env);
+    redactor.configure({ hosted, showSecrets: undefined });
+    const context = { host, hosted, files: new PrivateFiles(), redactor, userAgent: `ha-axi/${version()}`, stdin: readStdin };
     writeOut(render(await handler(args.slice(name === undefined ? 0 : name.split(" ").length), context), redactor));
     return 0;
   } catch (error) {

@@ -144,18 +144,20 @@ describe("always refused", () => {
   });
 });
 
-describe("hosted runs keep today's refusals", () => {
+const HOSTED_REFUSAL = "is in a family deferred to v2 (Supervisor, backups, HACS, integration config flows, or user and auth management) and is refused for reads and writes";
+
+describe("hosted runs keep the alpha.7 refusals", () => {
   const cases = [
     ["config/auth/list", {}], ["config/auth/create", { name: "New" }], ["config/auth_provider/homeassistant/admin_change_password", { user_id: "u1", password: PASSWORD }],
     ["backup/config/update", { create_backup: { password: PASSWORD } }], ["supervisor/api", { endpoint: "/addons/core_mosquitto/info", method: "get" }],
   ] as const;
 
-  it.each([undefined, true])("refuses every opened command with main's text when showSecrets is %s", async (shown) => {
+  it.each([undefined, true])("refuses every opened command with the alpha.7 text when showSecrets is %s", async (shown) => {
     await serve();
     profile(shown === undefined ? {} : { showSecrets: shown });
     for (const [type, payload] of [...cases, ...(shown === undefined ? [["backup/config/info", {}] as const] : [])]) {
       const run = await ws(type, payload, { HA_AXI_HOSTED: "1" });
-      expect(run.value, type).toEqual({ error: { code: "INVALID_ARGUMENT", message: `Command ${type} ${MAIN_REFUSAL}` } });
+      expect(run.value, type).toEqual({ error: { code: "INVALID_ARGUMENT", message: `Command ${type} ${HOSTED_REFUSAL}` } });
     }
     expect(sent()).toEqual([]);
   });
@@ -221,7 +223,7 @@ describe("redaction rules from review", () => {
     const hosted = new Redactor();
     hosted.configure({ showSecrets: undefined, hosted: true });
     expect(hosted.settle(z.record(z.string(), z.unknown()).parse(redactPayload(value, hosted))).value)
-      .toEqual({ token_count: "[REDACTED]", max_password_length: "[REDACTED]", has_password: true, password: "[REDACTED]" });
+      .toEqual({ token_count: "[REDACTED]", max_password_length: "[REDACTED]", has_password: "[REDACTED]", password: "[REDACTED]" });
   });
 });
 

@@ -11,6 +11,27 @@ import { type Readback, runWrite, WRITE_OPTIONS, type WriteContext } from "../..
 
 const SLUG = /^[\p{Nd}a-z_]+$/u;
 const SELECTOR_UNICODE_SPACE = /\p{White_Space}/u;
+const HOSTED_DENIED_EVENTS = new Set([
+  "*",
+  "call_service",
+  "component_loaded",
+  "core_config_updated",
+  "labs_updated",
+  "logbook_entry",
+  "logging_changed",
+  "lovelace_updated",
+  "panels_updated",
+  "recorder_5min_statistics_generated",
+  "recorder_hourly_statistics_generated",
+  "service_registered",
+  "service_removed",
+  "shopping_list_updated",
+  "state_changed",
+  "state_reported",
+  "themes_updated",
+]);
+const HOSTED_DENIED_ACTIONS = new Set(["homeassistant.restart", "homeassistant.stop"]);
+const HOSTED_DENIED_DOMAINS = new Set(["hassio"]);
 const READBACK_WAIT_MS = 2_000;
 const READBACK_POLL_MS = 250;
 
@@ -136,18 +157,23 @@ const actionsList: Handler = async (args, context) => {
   };
 };
 
-function action(raw: string): { readonly domain: string; readonly service: string } {
+function action(raw: string, hosted: boolean): { readonly domain: string; readonly service: string } {
   const name = raw.toLowerCase();
   const [domain = "", service = "", ...rest] = name.split(".");
   if (rest.length > 0 || !isDomain(domain) || !SLUG.test(service)) {
     throw new AxiError("INVALID_ARGUMENT", "<action> must be <domain>.<action>, such as light.turn_on");
+  }
+  if (hosted && (HOSTED_DENIED_DOMAINS.has(domain) || HOSTED_DENIED_ACTIONS.has(name))) {
+    throw new AxiError("WRITE_DISABLED", `${name} is refused: ha-axi actions call never sends hassio actions, homeassistant.restart or homeassistant.stop; nothing was sent`, [
+      "Restart or stop Home Assistant from its own interface",
+    ]);
   }
   return { domain, service };
 }
 
 const actionsCall: Handler = async (args, context) => {
   const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS, "return-response": { type: "boolean" } }, 1);
-  const { domain, service } = action(positionals[0] ?? "");
+  const { domain, service } = action(positionals[0] ?? "", context.hosted);
   const parsed = callPayloadSchema.safeParse((await payload(values, context.stdin, "write", context.redactor)) ?? {});
   if (!parsed.success) {
     throw new AxiError("INVALID_ARGUMENT", "Use a JSON object with optional target and data objects. Target accepts entity_id, device_id, area_id, floor_id, label_id, and an exclude object with the same selectors.");
@@ -209,6 +235,9 @@ const eventsFire: Handler = async (args, context) => {
   const eventType = positionals[0] ?? "";
   if (eventType === "" || Array.from(eventType).length > 64 || eventType === "." || eventType === "..") {
     throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 characters and cannot be . or ..");
+  }
+  if (context.hosted && (eventType.startsWith("homeassistant_") || eventType.endsWith("_registry_updated") || HOSTED_DENIED_EVENTS.has(eventType))) {
+    throw new AxiError("WRITE_DISABLED", `${eventType} is reserved by Home Assistant; nothing was sent`);
   }
   const data = (await payload(values, context.stdin, "write", context.redactor)) ?? {};
   const write = open(values, context);

@@ -115,7 +115,7 @@ export async function passthroughRest(context: RawContext, request: RestRequest)
     () => mutateRest(context.session, request, "write"),
     (response) =>
       response.status >= 200 && response.status <= 299 ? undefined
-        : response.status === 403 ? refusedWrite(response.status, response.text, `${method} ${path}`, context.session.vendorText)
+        : response.status === 403 && !context.session.earlierRules ? refusedWrite(response.status, response.text, `${method} ${path}`)
           : new AxiError("UPSTREAM_ERROR", `${method} ${path} returned HTTP ${String(response.status)}`),
   );
 }
@@ -127,6 +127,6 @@ export async function passthroughWs(context: RawContext, request: WsRequest): Pr
     label,
     { transport: "ws", type: request.type, payload: wirePayload(request.payload) },
     () => mutateWs(context.session, request, "write"),
-    (reply) => (reply.success ? undefined : wsRefusal(request.type, reply.error, context.redactor) ?? wsFailure(label, reply.error, context.redactor)),
+    (reply) => (reply.success ? undefined : wsRefusal(context.session, request.type, reply.error, context.redactor) ?? wsFailure(label, reply.error, context.redactor)),
   );
 }

@@ -39,8 +39,8 @@ const delegatedBody = z.strictObject({ token: z.string() });
 function isWrite(args: readonly string[]): boolean {
   if (args.includes("--execute")) return true;
   try {
-    if (args[0] === "api") return classifyRest((args[1] ?? "").toUpperCase(), args[2] ?? "", args.includes("--body-file")).kind === "write";
-    if (args[0] === "ws") return classifyWs(args[1] ?? "", {}).kind === "write";
+    if (args[0] === "api") return classifyRest((args[1] ?? "").toUpperCase(), args[2] ?? "", args.includes("--body-file"), true).kind === "write";
+    if (args[0] === "ws") return classifyWs(args[1] ?? "", {}, { hosted: true, showSecrets: undefined }).kind === "write";
   } catch {
     return true;
   }

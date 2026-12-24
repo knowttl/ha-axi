@@ -125,7 +125,7 @@ describe("showSecrets", () => {
     ["false", { showSecrets: false }, {}, hidden],
     ["true", { showSecrets: true }, {}, shown],
     ["absent in a hosted run", {}, { HA_AXI_HOSTED: "1" }, { webhook: "[REDACTED]", notice: undefined }],
-    ["false in a hosted run", { showSecrets: false }, { HA_AXI_HOSTED: "1" }, hidden],
+    ["false in a hosted run", { showSecrets: false }, { HA_AXI_HOSTED: "1" }, { webhook: "[REDACTED]", notice: undefined }],
     ["true in a hosted run", { showSecrets: true }, { HA_AXI_HOSTED: "1" }, shown],
   ])("profile setting %s", async (_label, fields, extra, expected) => {
     await serve();
