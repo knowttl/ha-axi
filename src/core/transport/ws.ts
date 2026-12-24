@@ -1,10 +1,13 @@
 import type { z } from "zod";
 import { AxiError } from "../credentials/errors.ts";
 import type { Redactor } from "../credentials/redact.ts";
+import { UNKNOWN_OUTCOME } from "./mutate.ts";
 import { mutateWs } from "./mutate-ws.ts";
 import { type Session, validate } from "./rest.ts";
 
 export const WS_READS = [
+  "config/auth/list",
+  "backup/config/info",
   "get_config",
   "get_states",
   "get_services",
@@ -54,6 +57,18 @@ export async function readWsJson<T>(session: Session, request: WsReadRequest, sc
   const reply = await readWs(session, request);
   if (reply.success) return validate(reply.result, schema, label);
   throw wsFailure(label, reply.error, redactor);
+}
+
+const RUNS_ACTIONS = new Set(["call_service", "execute_script"]);
+
+export function wsRefusal(type: string, error: { readonly code: string; readonly message: string }, redactor: Redactor): AxiError | undefined {
+  const denied = error.code === "unauthorized" || (error.code === "home_assistant_error" && error.message === "Unauthorized");
+  if (!denied) return undefined;
+  const reason = redactor.untrustedText(error.message);
+  if (RUNS_ACTIONS.has(type)) return new AxiError("FORBIDDEN", `WebSocket command ${type} was refused (unauthorized) after it may have run earlier steps: ${reason}`, [UNKNOWN_OUTCOME]);
+  return error.code === "unauthorized"
+    ? new AxiError("FORBIDDEN", `Home Assistant refused WebSocket command ${type} (unauthorized), so nothing changed: ${reason}`, ["Use a token from a Home Assistant administrator account"])
+    : undefined;
 }
 
 export function wsFailure(label: string, error: { readonly code: string; readonly message: string }, redactor: Redactor): AxiError {

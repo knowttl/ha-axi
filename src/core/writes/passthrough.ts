@@ -3,10 +3,10 @@ import { AxiError } from "../credentials/errors.ts";
 import type { Host } from "../credentials/paths.ts";
 import type { PrivateFiles } from "../credentials/private-file.ts";
 import type { Redactor } from "../credentials/redact.ts";
-import { mutateRest, outcomeUnknown } from "../transport/mutate.ts";
+import { mutateRest, notSent, outcomeUnknown, refusedWrite } from "../transport/mutate.ts";
 import { mutateWs, wirePayload } from "../transport/mutate-ws.ts";
 import type { RestRequest, RestResponse, Session } from "../transport/rest.ts";
-import { type WsRequest, type WsResult, wsFailure } from "../transport/ws.ts";
+import { type WsRequest, type WsResult, wsFailure, wsRefusal } from "../transport/ws.ts";
 import { checkRequestId, replay, statusHelp, unknownWrite } from "./coordinator.ts";
 import { canonicalJson, sha256 } from "./digest.ts";
 import { type Entry, type Intent, Journal, type LockTiming, type Outcome } from "./journal.ts";
@@ -88,17 +88,18 @@ async function logged<T>(
   } catch (error) {
     if (!(error instanceof AxiError)) throw error;
     const unknown = outcomeUnknown(error);
+    const unsent = notSent(error);
     try {
       if (unknown) record("unknown_outcome");
-      else record("failed", error);
+      else record(unsent ? "not_sent" : "failed", error);
     } catch {
-      throw unknown ? error : unknownWrite(intent, "the outcome could not be journaled");
+      throw unknown || unsent ? error : unknownWrite(intent, "the outcome could not be journaled");
     }
     throw new AxiError(error.code, error.message, [...error.help, statusHelp(intent.entryId)]);
   }
   const rejected = rejection(result);
   try {
-    record(rejected === undefined ? "executed_unverified" : "failed", rejected);
+    record(rejected === undefined ? "executed_unverified" : outcomeUnknown(rejected) ? "unknown_outcome" : "failed", rejected);
   } catch {
     throw unknownWrite(intent, "the outcome could not be journaled");
   }
@@ -113,7 +114,9 @@ export async function passthroughRest(context: RawContext, request: RestRequest)
     { transport: "rest", method, path, query, headers, body: body?.toString("base64") ?? null },
     () => mutateRest(context.session, request, "write"),
     (response) =>
-      response.status >= 200 && response.status <= 299 ? undefined : new AxiError("UPSTREAM_ERROR", `${method} ${path} returned HTTP ${String(response.status)}`),
+      response.status >= 200 && response.status <= 299 ? undefined
+        : response.status === 403 ? refusedWrite(response.status, response.text, `${method} ${path}`, context.session.vendorText)
+          : new AxiError("UPSTREAM_ERROR", `${method} ${path} returned HTTP ${String(response.status)}`),
   );
 }
 
@@ -124,6 +127,6 @@ export async function passthroughWs(context: RawContext, request: WsRequest): Pr
     label,
     { transport: "ws", type: request.type, payload: wirePayload(request.payload) },
     () => mutateWs(context.session, request, "write"),
-    (reply) => (reply.success ? undefined : wsFailure(label, reply.error, context.redactor)),
+    (reply) => (reply.success ? undefined : wsRefusal(request.type, reply.error, context.redactor) ?? wsFailure(label, reply.error, context.redactor)),
   );
 }

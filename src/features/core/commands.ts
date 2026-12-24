@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   DEFAULT_TOKEN,
   loadConfig,
+  optionalEnvBoolean,
   type Profile,
   removeProfile,
   resolveToken,
@@ -62,7 +63,7 @@ const profileList: Handler = (args, { host, files }) => {
     origin: profile.origin,
     token: secretSource(profile.token ?? DEFAULT_TOKEN),
     default: config.defaultProfile === name,
-    allowWrites: profile.writes?.allowWrites ?? false,
+    allowWrites: profile.writes?.allowWrites ?? !(optionalEnvBoolean(host.env, "HA_AXI_HOSTED") ?? false),
   }));
   const help = profiles.length === 0 ? ["Run `ha-axi profile set <name> --origin <url> --token-env <VAR>` to add a profile"] : [];
   return { config: location.path, count: profiles.length, profiles, ...(help.length > 0 ? { help } : {}) };
@@ -99,7 +100,7 @@ const profileSet: Handler = (args, { host, files }) => {
     origin: values.origin,
     token,
     ...(values["allow-insecure-http"] === true ? { allowInsecureHttp: true } : {}),
-    ...(allowWrites || operations.length > 0 ? { writes: { allowWrites, operations } } : {}),
+    ...(operations.length > 0 ? { writes: { allowWrites, operations } } : allowWrites ? { writes: { allowWrites } } : {}),
   };
   const location = setProfile(selector(values), name, profile, host, files);
   return {

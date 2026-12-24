@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ const TOKEN = "test-live-commissioning-token";
 const PRIMARY = `artd_${"P".repeat(43)}`;
 const READ_ONLY = `artd_${"R".repeat(43)}`;
 const READ_GRANT = `artd_${"G".repeat(43)}`;
-const TOOL_VERSION = "0.1.0-alpha.7";
+const TOOL_VERSION = z.object({ version: z.string() }).parse(JSON.parse(readFileSync("package.json", "utf8"))).version;
 const summarySchema = z.object({
   completedCases: z.array(z.string()),
   backupId: z.string().optional(),

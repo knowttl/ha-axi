@@ -148,7 +148,7 @@ function action(raw: string): { readonly domain: string; readonly service: strin
 const actionsCall: Handler = async (args, context) => {
   const { values, positionals } = parse(args, { ...SELECT, ...PAYLOAD, ...WRITE_OPTIONS, "return-response": { type: "boolean" } }, 1);
   const { domain, service } = action(positionals[0] ?? "");
-  const parsed = callPayloadSchema.safeParse((await payload(values, context.stdin)) ?? {});
+  const parsed = callPayloadSchema.safeParse((await payload(values, context.stdin, "write", context.redactor)) ?? {});
   if (!parsed.success) {
     throw new AxiError("INVALID_ARGUMENT", "Use a JSON object with optional target and data objects. Target accepts entity_id, device_id, area_id, floor_id, label_id, and an exclude object with the same selectors.");
   }
@@ -210,7 +210,7 @@ const eventsFire: Handler = async (args, context) => {
   if (eventType === "" || Array.from(eventType).length > 64 || eventType === "." || eventType === "..") {
     throw new AxiError("INVALID_ARGUMENT", "<event_type> must be 1 to 64 characters and cannot be . or ..");
   }
-  const data = (await payload(values, context.stdin)) ?? {};
+  const data = (await payload(values, context.stdin, "write", context.redactor)) ?? {};
   const write = open(values, context);
   const verify = (response: { readonly text: string }): Promise<Readback> => {
     let json: unknown;

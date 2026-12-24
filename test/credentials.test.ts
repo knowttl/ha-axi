@@ -254,7 +254,7 @@ describe("profile and config commands", () => {
     });
     const listed = await cli(["profile", "list"]);
     expect(listed.stdout).toContain(
-      'profiles[2]{name,origin,token,default,allowWrites}:\n  home,"https://ha.example.test","env:HOME_TOKEN",false,true\n  lab,"http://homeassistant.local:8123","env:HA_AXI_TOKEN",false,false\n',
+      'profiles[2]{name,origin,token,default,allowWrites}:\n  home,"https://ha.example.test","env:HOME_TOKEN",false,true\n  lab,"http://homeassistant.local:8123","env:HA_AXI_TOKEN",false,true\n',
     );
     const removed = await cli(["profile", "remove", "home"]);
     expect(removed.code).toBe(0);

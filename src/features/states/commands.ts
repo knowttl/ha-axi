@@ -68,7 +68,7 @@ const statesSet: Handler = async (args, { host, files, redactor, userAgent, stdi
   const entity = entityId(positionals[0] ?? "", "<entity_id>");
   const value = positionals[1] ?? "";
   if (!STATE_VALUE.test(value)) throw new AxiError("INVALID_ARGUMENT", "<state> must be at most 255 characters");
-  const attributes = await payload(values, stdin);
+  const attributes = await payload(values, stdin, "write", redactor);
   const selection = selectProfile(selector(values), host, files);
   const session = connect(selection, host, files, redactor, userAgent);
   const path = `/api/states/${entity}`;

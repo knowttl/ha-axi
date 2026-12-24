@@ -78,7 +78,8 @@ To try a dedicated write, first preview the action.
 echo '{"target":{"entity_id":"light.porch"}}' | node dist/cli.js actions call light.toggle --stdin --profile home
 ```
 
-To apply it using the example profile above, save that profile again with the `actions.call` grant and replace `'<digest>'` with the preview's `confirm` value.
+A profile without a `writes` setting allows every dedicated write.
+To limit the example profile to the `actions.call` grant, save it again with that grant, then apply the preview by replacing `'<digest>'` with its `confirm` value.
 
 ```sh
 node dist/cli.js profile set home --origin https://ha.example.com:8123 --token-env HA_AXI_TOKEN --allow-writes --allow-op actions.call

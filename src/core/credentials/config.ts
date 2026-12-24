@@ -12,12 +12,13 @@ const secretRefSchema = z.union([
   z.strictObject({ env: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/) }),
   z.strictObject({ file: z.string().min(1) }),
 ]);
-const writesSchema = z.strictObject({ allowWrites: z.boolean(), operations: z.array(z.string()) });
+const writesSchema = z.strictObject({ allowWrites: z.boolean(), operations: z.array(z.string()).optional() });
 const profileSchema = z.strictObject({
   origin: z.string(),
   token: secretRefSchema.optional(),
   allowInsecureHttp: z.boolean().optional(),
   writes: writesSchema.optional(),
+  showSecrets: z.boolean().optional(),
 });
 const configSchema = z.strictObject({
   version: z.literal(1),
@@ -40,12 +41,19 @@ export type Selection = {
   readonly token: SecretRef;
   readonly writes: Writes;
   readonly readOnly: boolean;
+  readonly hosted: boolean;
+  readonly showSecrets: boolean | undefined;
 };
 
 export const DEFAULT_TOKEN: SecretRef = { env: "HA_AXI_TOKEN" };
 const READ_ONLY_WRITES: Writes = { allowWrites: false, operations: [] };
+const ALL_WRITES: Writes = { allowWrites: true };
+const defaultWrites = (hosted: boolean): Writes => (hosted ? READ_ONLY_WRITES : ALL_WRITES);
 
 const invalid = (message: string, help: readonly string[] = []): AxiError => new AxiError("CONFIG_INVALID", message, help);
+
+export const optionalEnvBoolean = (env: Environment, name: string): boolean | undefined =>
+  env[name] === undefined || env[name] === "" ? undefined : envBoolean(env, name);
 
 export function envBoolean(env: Environment, name: string): boolean {
   const value = env[name]?.toLowerCase();
@@ -139,7 +147,9 @@ export function loadConfig(location: Located, files: PrivateFiles, platform: Nod
   return { version: 1, profiles: {} };
 }
 
-function fromFile(config: Config, location: Located, name: string, selectedBy: SelectedBy, readOnly: boolean): Selection {
+type Flags = { readonly readOnly: boolean; readonly hosted: boolean };
+
+function fromFile(config: Config, location: Located, name: string, selectedBy: SelectedBy, { readOnly, hosted }: Flags): Selection {
   const profile = Object.hasOwn(config.profiles, name) ? config.profiles[name] : undefined;
   if (profile === undefined) {
     throw new AxiError("PROFILE_NOT_FOUND", `Profile ${name} is not defined in ${location.path}`, ["Run `ha-axi profile list` to see the defined profiles"]);
@@ -152,13 +162,15 @@ function fromFile(config: Config, location: Located, name: string, selectedBy: S
     origin: profile.origin,
     allowInsecureHttp: profile.allowInsecureHttp ?? false,
     token: profile.token ?? DEFAULT_TOKEN,
-    writes: profile.writes ?? READ_ONLY_WRITES,
+    writes: profile.writes ?? defaultWrites(hosted),
     readOnly,
+    hosted,
+    showSecrets: profile.showSecrets,
   };
 }
 
 export function selectProfile(options: { config?: string; profile?: string }, host: Host, files: PrivateFiles): Selection {
-  const readOnly = envBoolean(host.env, "HA_AXI_READ_ONLY");
+  const flags = { readOnly: envBoolean(host.env, "HA_AXI_READ_ONLY"), hosted: optionalEnvBoolean(host.env, "HA_AXI_HOSTED") ?? false };
   const location = configPath(host, options.config);
   const envName = host.env["HA_AXI_PROFILE"];
   const requested = options.profile ?? (envName === "" ? undefined : envName);
@@ -168,7 +180,7 @@ export function selectProfile(options: { config?: string; profile?: string }, ho
       const code = selectedBy === "flag" ? "INVALID_ARGUMENT" : "CONFIG_INVALID";
       throw new AxiError(code, `${selectedBy === "flag" ? "--profile" : "HA_AXI_PROFILE"} must match ^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`);
     }
-    return fromFile(loadConfig(location, files, host.platform, true), location, requested, selectedBy, readOnly);
+    return fromFile(loadConfig(location, files, host.platform, true), location, requested, selectedBy, flags);
   }
   const origin = host.env["HA_AXI_ORIGIN"];
   const allowInsecureHttp = envBoolean(host.env, "HA_AXI_ALLOW_INSECURE_HTTP");
@@ -178,13 +190,17 @@ export function selectProfile(options: { config?: string; profile?: string }, ho
     }
     const problem = originProblem(origin, allowInsecureHttp);
     if (problem !== undefined) throw invalid(`HA_AXI_ORIGIN ${problem}`);
-    return { name: "env", selectedBy: "env-profile", config: location, fromFile: false, origin, allowInsecureHttp, token: DEFAULT_TOKEN, writes: READ_ONLY_WRITES, readOnly };
+    const showSecrets = optionalEnvBoolean(host.env, "HA_AXI_SHOW_SECRETS");
+    return {
+      name: "env", selectedBy: "env-profile", config: location, fromFile: false, origin, allowInsecureHttp, token: DEFAULT_TOKEN,
+      writes: defaultWrites(flags.hosted), ...flags, showSecrets,
+    };
   }
   const config = loadConfig(location, files, host.platform, true);
-  if (config.defaultProfile !== undefined) return fromFile(config, location, config.defaultProfile, "defaultProfile", readOnly);
+  if (config.defaultProfile !== undefined) return fromFile(config, location, config.defaultProfile, "defaultProfile", flags);
   const names = Object.keys(config.profiles);
   const [sole] = names;
-  if (names.length === 1 && sole !== undefined) return fromFile(config, location, sole, "sole", readOnly);
+  if (names.length === 1 && sole !== undefined) return fromFile(config, location, sole, "sole", flags);
   const help = ["Run `ha-axi profile set <name> --origin <url> --token-env <VAR>`, or pass --profile <name>"];
   if (names.length === 0) throw new AxiError("PROFILE_REQUIRED", `No profile is configured in ${location.path} or the environment`, help);
   throw new AxiError("PROFILE_AMBIGUOUS", `${location.path} defines ${String(names.length)} profiles and no defaultProfile`, help);
@@ -195,7 +211,7 @@ export const secretSource = (ref: SecretRef): string => ("env" in ref ? `env:${r
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MIN_REDACT_LENGTH = 8;
 
-function registerFlowSecret(redactor: Redactor, value: string): void {
+export function registerFlowSecret(redactor: Redactor, value: string): void {
   if (value.length >= MIN_REDACT_LENGTH) redactor.register(value);
   else redactor.registerShort(value);
 }

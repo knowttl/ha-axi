@@ -5,6 +5,7 @@ import { decode } from "@toon-format/toon";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { type FakeHa, loadFixture, type Reply, startFakeHa, type WsReply } from "./support/fake-ha.ts";
+import { SECRETS_HINT } from "../src/core/credentials/redact.ts";
 import { isolatedEnv, runCli } from "./support/run.ts";
 
 const CANARY = "canary-diagnostics-token-5d1";
@@ -174,6 +175,7 @@ describe("AC-005 template render", () => {
         code: "INVALID_ARGUMENT",
         message: 'Home Assistant could not render the template: Error rendering template: TemplateSyntaxError near {"password":"[REDACTED]"}',
       },
+      secrets: { hidden: true, help: SECRETS_HINT },
     });
   });
 
@@ -186,6 +188,7 @@ describe("AC-005 template render", () => {
         code: "INVALID_ARGUMENT",
         message: 'Home Assistant could not render the template: Proxy response {"password":"[REDACTED]"}',
       },
+      secrets: { hidden: true, help: SECRETS_HINT },
     });
   });
 

@@ -72,13 +72,36 @@ Supervisor add-ons and OS management, backups and HACS have no dedicated command
 The raw fallbacks send their checked routes and commands to Home Assistant, whose own permissions decide, and refuse the rest until a decision on credential routes.
 Direct `/config/*.yaml` file edits are not exposed by the HA Core REST or WebSocket APIs.
 
-### Refused on the raw fallbacks because they can create or return a credential
+### Credential routes on the raw fallbacks
 
-- **Backup archives:** REST `/api/backup/download/*` and `/api/hassio/backups/*/download`, because a backup holds `secrets.yaml`, the auth store and every integration credential.
-- **User and auth management:** WS `auth/*`, `config/auth/*`, `config/auth_provider/*`.
-- **Backup encryption password:** WS `backup/config/*`.
-- **Any Supervisor endpoint:** WS `supervisor/api` and `supervisor/api/*`, which reach add-on options, discovery and service credentials, ingress sessions and password resets.
+Home Assistant's permissions decide which routes work.
+ha-axi refuses a route only if it mints, exchanges or reveals a credential of the tool's own account, or returns a vendor secret while `showSecrets` is off.
+Setting, changing or deleting a credential without getting a secret back is an ordinary write.
+
+Always refused:
+
+- **Backup archives:** REST `/api/backup/download/*` and `/api/hassio/backups/*/download`, because a backup holds `secrets.yaml`, Home Assistant's own auth store and every integration credential.
+- **The account's own tokens and sessions:** WS `auth/*`, which lists, mints, signs and deletes the account's tokens ([auth/__init__.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/auth/__init__.py)).
 - **Ingress:** REST `/api/hassio_ingress/*`, because the path carries an ingress session token.
+
+Outside hosted runs:
+
+- **User management:** WS `config/auth/list` is a read, and `config/auth/create`, `update` and `delete` are writes ([config/auth.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/config/auth.py)).
+  They return user records without secrets.
+- **Passwords of the Home Assistant auth provider:** WS `config/auth_provider/homeassistant/create`, `delete`, `change_password`, `admin_change_password` and `admin_change_username` are writes that return nothing ([config/auth_provider_homeassistant.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/config/auth_provider_homeassistant.py)).
+  Send the password in `--payload-file` or `--stdin`.
+  A payload value under a key containing `passw`, `secret` or `token` stays hidden in output and is never journaled, also with `showSecrets` on.
+- **Backup configuration:** WS `backup/config/info` returns the stored encryption password and is a read only with `showSecrets: true`.
+  `backup/config/update` sets it, returns nothing and is an ordinary write.
+- **Supervisor:** WS `supervisor/api` forwards any method to any Supervisor endpoint, so it needs `showSecrets: true` and is always a write.
+  The endpoint must start with `/` and use letters, digits, `.`, `_`, `~`, `-` and single slashes, with no trailing slash or dot segment.
+  `/ingress/*`, `/auth`, `/backups/<slug>/download` and the `/core/api*`, `/core/websocket`, `/homeassistant/api*` and `/homeassistant/websocket` proxies stay refused, matched case-insensitively.
+  They create or check ingress sessions, check a login, download a backup archive or call Home Assistant with the Supervisor's own token ([supervisor api](https://github.com/home-assistant/supervisor/blob/main/supervisor/api/__init__.py)).
+  Other unknown commands in these families stay refused.
+
+Hosted runs (`HA_AXI_HOSTED=1`) refuse every one of these as earlier releases did.
+The single exception is `backup/config/info`, which is refused only for its vendor secret, so a hosted profile with an explicit `showSecrets: true` may read it.
+The check is `opened` in `src/features/raw/classify.ts`.
 
 ### Checked lists for the Supervisor, backup and HACS families
 
@@ -101,7 +124,7 @@ A WebSocket command in these families must already be in canonical form: a type 
 - **REST `/api/hacs*`:** HACS registers no REST view under `/api/`, so nothing is sent.
 - **WS `supervisor/*` and `hassio/*`:** `supervisor/subscribe`, `supervisor/event`, `hassio/update/addon`, `hassio/update/core`, `hassio/update/config/info` and `hassio/update/config/update` ([hassio/websocket_api.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/hassio/websocket_api.py)).
   The `supervisor/ingress/*` commands create or check ingress sessions and are refused.
-- **WS `backup/*`:** every command in [backup/websocket.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/backup/websocket.py) except `backup/config/info`, which returns the stored encryption password, and `backup/config/update`, which sets it.
+- **WS `backup/*`:** every command in [backup/websocket.py](https://github.com/home-assistant/core/blob/d55651478b197908e44a2dd453da9b1ff9c29068/homeassistant/components/backup/websocket.py) except `backup/config/info` and `backup/config/update`, which follow the [credential route rules](#credential-routes-on-the-raw-fallbacks).
 - **WS `hacs/*`:** every command in [the HACS websocket package](https://github.com/hacs/integration/tree/79c9f2a436a03dc38e5ed91defa1b8421bacd396/custom_components/hacs/websocket) except `hacs/subscribe`, which subscribes to any dispatcher signal the caller names.
 
 ## 3. Live API findings and verification limits
@@ -169,7 +192,10 @@ This lifecycle applies to the dedicated write commands; the raw fallbacks follow
    Preview does not require `writes.allowWrites` or an operation grant.
 2. **Execute argument validation, authorization and replay:** `--confirm` and `--request-id` require `--execute`. A malformed confirmation or invalid request ID returns `INVALID_ARGUMENT` during argument validation.
    Request IDs must match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` and pass redaction unchanged.
-   After argument validation, execution checks `HA_AXI_READ_ONLY !== true`, `writes.allowWrites === true`, and exact `grantId` in `writes.operations`. Next, under the check-and-append journal lock, if `--request-id <id>` is present:
+   After argument validation, execution checks `HA_AXI_READ_ONLY !== true` and the profile's `writes` setting.
+   A profile without `writes` allows every grant, `writes.allowWrites: false` refuses every grant, `writes.operations` allows only the grants it lists (an empty list refuses all), and `allowWrites: true` without `operations` allows every grant.
+   In a hosted run, marked by `HA_AXI_HOSTED=1`, a missing `writes` setting refuses every grant as before, and `allowWrites: true` without `operations` also refuses.
+   Next, under the check-and-append journal lock, if `--request-id <id>` is present:
    - If the ID is already bound to a different grant, origin or normalized request, return `INVALID_ARGUMENT`.
    - If `requestId` matches a terminal outcome for the same write, replay it without re-dispatching even after confirmation expiry or state drift. Replay returns the recorded outcome for `executed_verified` and `executed_unverified`, and the recorded error code for `executed_mismatch` and `failed`.
    - If `requestId` matches an orphaned `intent` (no outcome) **or** a recorded `unknown_outcome`, **refuse duplicate dispatch**, exit with `UNKNOWN_OUTCOME` (exit `7`), and print the existing `entryId` plus `ha-axi writes status <entryId>` and the reconciliation hint.
@@ -185,9 +211,28 @@ This lifecycle applies to the dedicated write commands; the raw fallbacks follow
    - `executed_unverified`: write acknowledged (HTTP 2xx or WS `success: true`) when readback throws or cannot verify the result, such as for `events fire`, a non-entity `actions call`, or an async entity transition still in progress after a bounded wait. Prints a check hint.
    - `executed_mismatch`: write acknowledged but readback contradicted an expected result (exits `6` with `READBACK_MISMATCH`).
    - `unknown_outcome`: a transport error with the unknown-outcome hint or an unexpected dispatch error. Returns `UNKNOWN_OUTCOME` (exit `7`) with reconciliation guidance and never retries automatically. Process interruption or an outcome-append failure can leave only the intent, which has journal state `pending`. An outcome-append failure after dispatch also returns `UNKNOWN_OUTCOME`.
-   - `failed`: a known dispatch error, such as a connection failure before sending or a clean upstream rejection.
-   - (`preview` and `refused` complete the 7-member `TYPE-002` union for non-dispatched paths.)
+   - `failed`: a known dispatch error, such as a clean upstream rejection.
+     A definite HTTP `401` or `403` to the write says that Home Assistant refused it, so nothing changed, and passes on Home Assistant's reason.
+   - `not_sent`: an error before the write was handed to the network, decided from the one recorded fact that the connection was not yet open (REST) or the command was not yet sent (WebSocket). The error help says that the write was not sent.
+   - (`preview` and `refused` complete the 8-member `TYPE-002` union for non-dispatched paths.)
 6. **Idempotency rules:** The planned defaults for resource writes are `ALREADY_EXISTS` on create when the ID exists and `NOT_FOUND` on delete when it is missing, with `--if-exists` to make a missing delete target succeed. See the [automation command reference](../../skills/ha-axi/SKILL.md#commands) for the implemented resource checks and the [S4a as-built note](implementation-plan.md#amendments-2026-11-30) for the deferred option. Residual external race window where HA lacks server-side CAS is documented.
+
+### Secrets that Home Assistant returns
+
+- Fields whose names mark a secret, such as `password`, `secret`, `token`, `api_key`, `webhook_id`, `encryption_key` and `psk`, are hidden as `[REDACTED]` unless the profile sets `showSecrets: true`, or `HA_AXI_SHOW_SECRETS=true` for the environment profile.
+  It is never a command line flag.
+- When such a value is hidden in the printed output, the output adds `secrets: { hidden: true, help }` once.
+  The notice does not appear when the field was not printed, and a hosted run without `showSecrets` adds no notice.
+- Previews and the write journal always hide these fields, also with `showSecrets: true`.
+- The tool's own token stays hidden in every form, including JSON-escaped, URL-encoded, base64 and base64url text in three byte alignments.
+  Percent escapes match with hex digits in any case, without rewriting the text.
+  Access and refresh tokens, authorization headers, cookies, sessions, private keys, PEM blocks and JWTs also stay hidden.
+- A query value is left as it is only when it is exactly `[REDACTED]`, optionally quoted, and a `[SECRET ...]` value only when ha-axi wrote it.
+- Outside hosted runs, a number under a count, length, limit, size, expiry or `has_` style name stays readable.
+- A secret field the caller sends in `--payload-file`, `--stdin` or `--body-file` stays hidden when Home Assistant echoes it, also with `showSecrets: true`.
+- An empty `HA_AXI_SHOW_SECRETS` or `HA_AXI_HOSTED` counts as unset.
+  A hosted run without `showSecrets` leaves out the 401 or 403 reason, which earlier releases never printed, and `profile list` shows a profile without `writes` as `allowWrites: false`.
+- Credential routes follow the [credential route rules](#credential-routes-on-the-raw-fallbacks) whatever else `showSecrets` says.
 
 ### Write journal inspection
 
@@ -243,13 +288,16 @@ Connection failures before dispatch retain connection guidance.
     Responses over 64 MiB fail with `UPSTREAM_ERROR` before emitting a body.
 - **`ha-axi ws <type> [--payload-file <path> | --stdin] [--timeout <ms>]`**
   - Transport owns and reserves envelope fields `id` and `type`; caller payloads containing `id` or `type` are rejected with `INVALID_ARGUMENT`.
-  - **Refused for reads and writes because they can create or return a credential:** `supervisor/api`, `supervisor/api/*`, `auth/*`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*`.
+  - **Credential commands:** `auth/*` and `supervisor/api/*` are always refused, and the rest follow the [credential route rules](#credential-routes-on-the-raw-fallbacks).
+    A hosted run refuses `supervisor/api`, `config/auth/*`, `config/auth_provider/*` and `backup/config/*` for reads and writes, except `backup/config/info` with an explicit `showSecrets: true`.
     Other `supervisor/*`, `hassio/*`, `backup/*` and `hacs/*` commands are sent as writes only when they are on the [checked lists](#checked-lists-for-the-supervisor-backup-and-hacs-families), and `call_service` for the `hassio` domain passes through as a write.
   - **Guardrail note (also documented in Artium `docs/safety.md`):** Under the passthrough policy the raw fallbacks are not a safety boundary: a full HA admin token can perform any in-scope write through them, and the only operator control is `HA_AXI_READ_ONLY=true`. The credential refusal keeps stored credentials out of agent output, and is not a write boundary, because stored scripts and automations can still invoke services indirectly.
-  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `config_entries/get_single`, `config_entries/flow/progress`, `config_entries/subentries/list`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only).
+  - **Closed exact-string read-safe allowlist (zero overlap with the out-of-scope list):** `get_config`, `get_states`, `get_services`, `system_log/list`, `repairs/list_issues`, `config_entries/get`, `config_entries/get_single`, `config_entries/flow/progress`, `config_entries/subentries/list`, `trace/list`, `trace/get`, `automation/config`, `lovelace/dashboards/list`, `lovelace/config`, `lovelace/resources`, `config/entity_registry/list`, `config/device_registry/list`, `config/area_registry/list`, `config/floor_registry/list`, `config/label_registry/list`, `input_boolean/list`, `input_number/list`, `input_text/list`, `input_select/list`, `input_datetime/list`, `input_button/list`, `counter/list`, `timer/list`, `schedule/list`, `search/related` (documented read-only), and `config/auth/list` and `backup/config/info`, which the credential route rules gate.
   - Command types must be nonempty, and the optional payload must be one UTF-8 JSON object.
     Refused families match bare names and slash-prefixed descendants case-insensitively.
-    All of these checks run before credentials are resolved.
+    All of these checks run before credentials are resolved, except that a credential command that may open reads the selected profile's `showSecrets` and hosted marker first.
+  - A WebSocket `unauthorized` result to a write is a definite refusal and says nothing changed, because Home Assistant checks it before the handler runs.
+    For `call_service` and `execute_script` the outcome stays unknown, because a script can fail with it after an earlier step was done.
   - The client connects to `/api/websocket` on the profile origin (`wss://` for an HTTPS origin).
     It verifies certificates, connects directly without proxies, never follows redirects, disables compression and caps each incoming message at 16 MiB (`UPSTREAM_ERROR` beyond it).
     It sends the token resolved from the profile's SecretRef in the `auth` frame and dispatches the command with `id` `1` after authentication succeeds.
@@ -295,6 +343,8 @@ The raw `ws` command follows the [passthrough result contract](#raw-api-fallback
 - The [held Artium onboarding](implementation-plan.md#s1f---cross-repo-artium-admission-and-hosted-verification-400-loc) implements the host adapter.
   The adapter blocks `--config`, `--profile`, `--header` and the inventory's blocked commands, restricts profiles to the hosted schema, strips caller-supplied `writes` and injects host-authorized `writes`.
   It uses `ha-axi doctor` as the fixed credential test.
+- **Hosted marker:** Artium sets `HA_AXI_HOSTED=1`.
+  With it, a profile without `writes` refuses every dedicated write as before, `allowWrites: true` without `operations` refuses, and a profile without `showSecrets` prints exactly what earlier releases printed.
 - **Hosted raw passthrough:** The generated inventory marks `api` and `ws` as `write` with no grant ID and a `callEffects` object that lists the calls that are reads.
   Artium runs them with `HA_AXI_READ_ONLY=true` unless its own host policy authorizes a write-capable invocation.
   In that case it sets `HA_AXI_READ_ONLY=false`.

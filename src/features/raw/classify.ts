@@ -1,5 +1,6 @@
 import { unescape as decodePercentEscapes } from "node:querystring";
 import { AxiError } from "../../core/credentials/errors.ts";
+import { SECRETS_HINT } from "../../core/credentials/redact.ts";
 import { isReadPost, type ReadPost } from "../../core/transport/rest.ts";
 import { isWsRead, type WsPayload, type WsRead } from "../../core/transport/ws.ts";
 
@@ -9,6 +10,7 @@ export type RestTarget =
   | { readonly kind: "write"; readonly path: string };
 
 export type WsTarget = { readonly kind: "read"; readonly type: WsRead } | { readonly kind: "write" };
+export type WsAccess = { readonly hosted: boolean; readonly showSecrets: boolean | undefined };
 
 const WS_CREDENTIAL_PREFIXES = ["auth/", "config/auth/", "config/auth_provider/", "backup/config/", "supervisor/api/"];
 const WS_CHECKED_FAMILIES: Readonly<Record<string, readonly string[]>> = {
@@ -25,6 +27,13 @@ const WS_CHECKED_FAMILIES: Readonly<Record<string, readonly string[]>> = {
     "hacs/repository/refresh", "hacs/repository/release_notes", "hacs/repository/releases",
   ],
 };
+const ACCOUNT_WRITES = [
+  "config/auth/create", "config/auth/update", "config/auth/delete", "config/auth_provider/homeassistant/create",
+  "config/auth_provider/homeassistant/delete", "config/auth_provider/homeassistant/change_password",
+  "config/auth_provider/homeassistant/admin_change_password", "config/auth_provider/homeassistant/admin_change_username",
+  "backup/config/update",
+];
+const SUPERVISOR_SESSIONS = /^\/(?:ingress(?:\/|$)|auth$|backups\/[^/]+\/download$|(?:core|homeassistant)\/(?:api(?:\/|$)|websocket$))/;
 const RESERVED_FIELDS = ["id", "type"];
 const CREDENTIAL_PATHS = /^\/api\/(?:hassio\/backups\/[^/]+\/download|backup\/download)(?:\/|$)/;
 const CHECKED_FAMILY = /^\/api\/(?:hassio|hassio_ingress|backup|hacs)(?:\/|$)/;
@@ -83,7 +92,38 @@ export function classifyRest(method: string, raw: string, hasBody: boolean): Res
   return { kind: "write", path };
 }
 
-export function classifyWs(type: string, payload: WsPayload): WsTarget {
+function supervisorEndpoint(payload: WsPayload): void {
+  const endpoint = payload["endpoint"];
+  if (typeof endpoint !== "string" || !/^\/[\w.~/-]*$/.test(endpoint)) {
+    throw new AxiError("INVALID_ARGUMENT", "supervisor/api needs an endpoint path that starts with / and has no percent-encoding, query, whitespace or other special characters");
+  }
+  const normal = endpoint.replace(/\/{2,}/g, "/").replace(/(.)\/$/, "$1");
+  if (normal !== endpoint || endpoint.split("/").some((segment) => segment === "." || segment === "..")) {
+    throw new AxiError("INVALID_ARGUMENT", `supervisor/api endpoint ${endpoint} must be spelled without repeated or trailing slashes and dot segments, so that every check sees one form`);
+  }
+  if (SUPERVISOR_SESSIONS.test(endpoint.toLowerCase())) {
+    throw new AxiError("INVALID_ARGUMENT", `supervisor/api endpoint ${endpoint} creates or checks an ingress session, checks a login, downloads a backup archive or proxies Home Assistant with the Supervisor's own token, and is refused`);
+  }
+}
+
+export const opensWithProfile = (type: string): boolean =>
+  ["backup/config/info", "supervisor/api", "config/auth/list", ...ACCOUNT_WRITES].includes(type);
+
+function opened(lower: string, payload: WsPayload, access: WsAccess): WsTarget | undefined {
+  if (lower === "backup/config/info" && access.showSecrets === true) return { kind: "read", type: "backup/config/info" };
+  if (access.hosted) return undefined;
+  if (lower === "backup/config/info" || (lower === "supervisor/api" && access.showSecrets !== true)) {
+    throw new AxiError("INVALID_ARGUMENT", `Command ${lower} can return secrets that Home Assistant stores and needs showSecrets`, [SECRETS_HINT]);
+  }
+  if (lower === "supervisor/api") {
+    supervisorEndpoint(payload);
+    return { kind: "write" };
+  }
+  if (lower === "config/auth/list") return { kind: "read", type: "config/auth/list" };
+  return ACCOUNT_WRITES.includes(lower) ? { kind: "write" } : undefined;
+}
+
+export function classifyWs(type: string, payload: WsPayload, access: WsAccess = { hosted: true, showSecrets: undefined }): WsTarget {
   if (type === "") {
     throw new AxiError("INVALID_ARGUMENT", "Command type must not be empty");
   }
@@ -95,6 +135,8 @@ export function classifyWs(type: string, payload: WsPayload): WsTarget {
   }
   const lower = type.toLowerCase().replace(/\\/g, "/").replace(/\s+/gu, "");
   if (WS_CREDENTIAL_PREFIXES.some((prefix) => `${lower}/`.startsWith(prefix))) {
+    const target = type === lower ? opened(lower, payload, access) : undefined;
+    if (target !== undefined) return target;
     throw new AxiError("INVALID_ARGUMENT", `Command ${type} can create or return a credential (user and auth management, the backup encryption password, or any Supervisor endpoint) and is refused for reads and writes`);
   }
   const family = Object.keys(WS_CHECKED_FAMILIES).find((prefix) => `${lower}/`.startsWith(prefix));
